@@ -1,0 +1,1191 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  BoxSelect,
+  Crosshair,
+  Hand,
+  LocateFixed,
+  Minus,
+  Plus,
+} from 'lucide-react';
+import { EntityInstance, WorldSnapshot } from '../core/types.ts';
+import {
+  CameraState,
+  HUMAN_REF_HEIGHT_PX,
+  gridToScreen,
+  renderIsometricWorld,
+  screenToGrid,
+} from '../game/isometricRenderer.ts';
+import {
+  getBuildingFootprint,
+  validateBuildingPlacementShared,
+} from '../core/parameters.ts';
+import {
+  getEffectiveTerrainAt,
+  getRemainingTileReserve,
+  isDepletableTerrain,
+} from '../core/map/defaultTerrain.ts';
+
+export type TouchInteractionMode = 'pan' | 'box' | 'order';
+
+interface IsometricMapCanvasProps {
+  snapshot: WorldSnapshot;
+  currentUid: string;
+  selectedIds: Set<string>;
+  onSelectEntities: (ids: string[], additive?: boolean) => void;
+  editorMode: boolean;
+  pendingBuildModuleId: string | null;
+  pendingRallyBuildingId?: string | null;
+  pendingPatrolMode?: boolean;
+  editorPlacementLabel?: string | null;
+  onTileLeftClick: (
+    gx: number,
+    gy: number,
+    clickedEntity: EntityInstance | null,
+    shiftKey: boolean,
+  ) => void;
+  onTileRightClick: (
+    gx: number,
+    gy: number,
+    clickedEntity: EntityInstance | null,
+  ) => void;
+  onRecenter?: () => void;
+  focusTarget?: { x: number; y: number; seq: number } | null;
+}
+
+export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
+  snapshot,
+  currentUid,
+  selectedIds,
+  onSelectEntities,
+  editorMode,
+  pendingBuildModuleId,
+  pendingRallyBuildingId = null,
+  pendingPatrolMode = false,
+  editorPlacementLabel,
+  onTileLeftClick,
+  onTileRightClick,
+  onRecenter,
+  focusTarget,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const minimapTerrainCacheRef = useRef<{ sig: string; canvas: HTMLCanvasElement } | null>(null);
+  const minimapDraggingRef = useRef(false);
+  const [size, setSize] = useState({ width: 960, height: 540 });
+  const minZoom = Math.max(0.2, snapshot.parameters.general.minZoom ?? 0.25);
+  const maxZoom = Math.max(minZoom + 0.2, snapshot.parameters.general.maxZoom ?? 2.5);
+  const defaultZoom = Math.max(
+    minZoom,
+    Math.min(maxZoom, snapshot.parameters.general.defaultZoom ?? 1.0),
+  );
+
+  const cameraRef = useRef<CameraState>({ offsetX: 0, offsetY: -40, zoom: defaultZoom });
+  const initialZoomAppliedRef = useRef(false);
+  const [hoverTile, setHoverTile] = useState<{ x: number; y: number } | null>(null);
+  const [touchMode, setTouchMode] = useState<TouchInteractionMode>('pan');
+
+  // Keep camera zoom clamped within admin-configured minZoom..maxZoom (and apply defaultZoom once)
+  useEffect(() => {
+    if (!initialZoomAppliedRef.current) {
+      cameraRef.current.zoom = defaultZoom;
+      initialZoomAppliedRef.current = true;
+    } else {
+      cameraRef.current.zoom = Math.max(
+        minZoom,
+        Math.min(maxZoom, cameraRef.current.zoom),
+      );
+    }
+  }, [minZoom, maxZoom, defaultZoom]);
+
+  const selectionBoxRef = useRef<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+
+  const hasSelectedOwnedUnits = Array.from(selectedIds).some((id) => {
+    const ent = snapshot.entities[id];
+    return ent && ent.ownerUid === currentUid && ent.entityType === 'unit';
+  });
+
+  // Reset touch order mode if editor, building placement, rally placement, or patrol placement starts
+  useEffect(() => {
+    if (
+      editorMode ||
+      pendingBuildModuleId ||
+      pendingRallyBuildingId ||
+      pendingPatrolMode
+    ) {
+      setTouchMode('pan');
+      selectionBoxRef.current = null;
+    } else if (!hasSelectedOwnedUnits && touchMode === 'order') {
+      setTouchMode('pan');
+    }
+  }, [
+    editorMode,
+    pendingBuildModuleId,
+    pendingRallyBuildingId,
+    pendingPatrolMode,
+    hasSelectedOwnedUnits,
+    touchMode,
+  ]);
+
+  const mouseRef = useRef<{
+    kind: 'none' | 'box' | 'pan_left' | 'pan_right' | 'pan_mid';
+    moved: boolean;
+    startClientX: number;
+    startClientY: number;
+    startLocalX: number;
+    startLocalY: number;
+    origOffsetX: number;
+    origOffsetY: number;
+    suppressNextContextMenu: boolean;
+  }>({
+    kind: 'none',
+    moved: false,
+    startClientX: 0,
+    startClientY: 0,
+    startLocalX: 0,
+    startLocalY: 0,
+    origOffsetX: 0,
+    origOffsetY: 0,
+    suppressNextContextMenu: false,
+  });
+
+  const touchStateRef = useRef<{
+    mode: 'none' | 'pan' | 'box' | 'pinch';
+    moved: boolean;
+    longPressFired: boolean;
+    startX: number;
+    startY: number;
+    startLocalX: number;
+    startLocalY: number;
+    origOffsetX: number;
+    origOffsetY: number;
+    pinchStartDist: number;
+    pinchStartZoom: number;
+    pinchAnchorGx: number;
+    pinchAnchorGy: number;
+    longPressTimer: number | null;
+  }>({
+    mode: 'none',
+    moved: false,
+    longPressFired: false,
+    startX: 0,
+    startY: 0,
+    startLocalX: 0,
+    startLocalY: 0,
+    origOffsetX: 0,
+    origOffsetY: 0,
+    pinchStartDist: 0,
+    pinchStartZoom: 1,
+    pinchAnchorGx: 0,
+    pinchAnchorGy: 0,
+    longPressTimer: null,
+  });
+
+  // Resize observer
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setSize({
+          width: Math.max(240, Math.floor(entry.contentRect.width)),
+          height: Math.max(180, Math.floor(entry.contentRect.height)),
+        });
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Center camera when focusTarget changes
+  useEffect(() => {
+    if (!focusTarget) return;
+    const cam = cameraRef.current;
+    const zeroCam: CameraState = { offsetX: 0, offsetY: 0, zoom: cam.zoom };
+    const { sx, sy } = gridToScreen(
+      focusTarget.x,
+      focusTarget.y,
+      zeroCam,
+      size.width,
+      size.height,
+    );
+    cameraRef.current = {
+      ...cam,
+      offsetX: size.width / 2 - sx,
+      offsetY: size.height / 2 - sy,
+    };
+  }, [focusTarget, size.width, size.height]);
+
+  // Keyboard panning (WASD / Arrow keys)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      const step = 34;
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+        cameraRef.current.offsetY += step;
+      } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+        cameraRef.current.offsetY -= step;
+      } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+        cameraRef.current.offsetX += step;
+      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+        cameraRef.current.offsetX -= step;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Render loop
+  useEffect(() => {
+    let rafId = 0;
+    const draw = () => {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (
+          canvas.width !== Math.floor(size.width * dpr) ||
+          canvas.height !== Math.floor(size.height * dpr)
+        ) {
+          canvas.width = Math.floor(size.width * dpr);
+          canvas.height = Math.floor(size.height * dpr);
+        }
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+          let placementPreview = null;
+          if (hoverTile && (pendingBuildModuleId || editorPlacementLabel)) {
+            const bParams = pendingBuildModuleId
+              ? snapshot.parameters.buildings[pendingBuildModuleId]
+              : undefined;
+            const fp = pendingBuildModuleId
+              ? getBuildingFootprint(bParams)
+              : { w: 1, h: 1 };
+
+            let valid = true;
+            if (pendingBuildModuleId) {
+              const check = validateBuildingPlacementShared({
+                gx: hoverTile.x,
+                gy: hoverTile.y,
+                buildingModuleId: pendingBuildModuleId,
+                mapWidth: snapshot.mapWidth,
+                mapHeight: snapshot.mapHeight,
+                terrainOverrides: snapshot.terrainOverrides,
+                entities: snapshot.entities,
+                params: snapshot.parameters,
+                mapSeed: snapshot.mapSeed,
+                regionId: snapshot.regionId,
+              });
+              valid = check.ok;
+            }
+
+            placementPreview = {
+              moduleId: pendingBuildModuleId ?? 'editor',
+              entityType: 'building' as const,
+              footprintW: fp.w,
+              footprintH: fp.h,
+              valid,
+              label: editorPlacementLabel ?? pendingBuildModuleId ?? '',
+            };
+          }
+
+          renderIsometricWorld(ctx, size.width, size.height, {
+            snapshot,
+            camera: cameraRef.current,
+            selectedIds,
+            hoverTile,
+            placementPreview,
+            editorMode,
+            currentUid,
+            selectionBox: selectionBoxRef.current,
+            rallyPlacementBuildingId: pendingRallyBuildingId,
+          });
+        }
+      }
+
+      // Draw interactive isometric minimap (very lightweight — cached terrain base)
+      const mm = minimapCanvasRef.current;
+      if (mm) {
+        const mmW = mm.width;
+        const mmH = mm.height;
+        const mctx = mm.getContext('2d');
+        if (mctx) {
+          const mapW = snapshot.mapWidth;
+          const mapH = snapshot.mapHeight;
+          const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
+          const overrideCount = Object.keys(snapshot.terrainOverrides).length;
+          const terrainSig = `${mapW}x${mapH}|${mapSeed}|${snapshot.regionId ?? ''}|${overrideCount}`;
+
+          let base = minimapTerrainCacheRef.current;
+          if (!base || base.sig !== terrainSig) {
+            const off = document.createElement('canvas');
+            off.width = mmW;
+            off.height = mmH;
+            const octx = off.getContext('2d')!;
+            octx.fillStyle = '#131812';
+            octx.fillRect(0, 0, mmW, mmH);
+
+            const step = mapW > 96 ? 2 : 1;
+            const halfW = (mmW - 12) / (mapW + mapH);
+            const halfH = (mmH - 12) / (mapW + mapH);
+            const ox = mmW * 0.5;
+            const oy = 6;
+
+            for (let y = 0; y < mapH; y += step) {
+              for (let x = 0; x < mapW; x += step) {
+                const t = getEffectiveTerrainAt(
+                  x,
+                  y,
+                  mapW,
+                  mapH,
+                  snapshot.terrainOverrides,
+                  mapSeed,
+                  snapshot.parameters.mapGeneration,
+                  snapshot.regionId,
+                );
+                let col = '#6E9A30';
+                if (t === 'forest') col = '#2C5E22';
+                else if (t === 'hill') col = '#8DAE47';
+                else if (t === 'quarry') col = '#B7AFA0';
+                else if (t === 'gold_deposit') col = '#EAB308';
+                else if (t === 'coal_deposit') col = '#292624';
+                else if (t === 'iron_deposit') col = '#7C93A6';
+
+                const px = ox + (x - y) * halfW;
+                const py = oy + (x + y) * halfH;
+                octx.fillStyle = col;
+                octx.fillRect(px - 1, py - 1, Math.max(1.8, step * 1.4), Math.max(1.4, step * 1.1));
+              }
+            }
+            base = { sig: terrainSig, canvas: off };
+            minimapTerrainCacheRef.current = base;
+          }
+
+          mctx.drawImage(base.canvas, 0, 0);
+
+          const halfW = (mmW - 12) / (mapW + mapH);
+          const halfH = (mmH - 12) / (mapW + mapH);
+          const ox = mmW * 0.5;
+          const oy = 6;
+          const toMM = (gx: number, gy: number) => ({
+            x: ox + (gx - gy) * halfW,
+            y: oy + (gx + gy) * halfH,
+          });
+
+          // Draw entities on minimap
+          for (const ent of Object.values(snapshot.entities)) {
+            if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) continue;
+            const p = toMM(ent.x, ent.y);
+            const isMine = ent.ownerUid === currentUid;
+            const isNeutral = ent.ownerUid === 'neutral';
+            mctx.fillStyle = isMine ? '#38BDF8' : isNeutral ? '#D6C7A9' : '#EF4444';
+            const sz = ent.entityType === 'building' ? 3.2 : 1.8;
+            mctx.fillRect(p.x - sz / 2, p.y - sz / 2, sz, sz);
+          }
+
+          // Draw live viewport camera quadrilateral
+          const cam = cameraRef.current;
+          const v0 = screenToGrid(0, 0, cam, size.width, size.height);
+          const v1 = screenToGrid(size.width, 0, cam, size.width, size.height);
+          const v2 = screenToGrid(size.width, size.height, cam, size.width, size.height);
+          const v3 = screenToGrid(0, size.height, cam, size.width, size.height);
+          const m0 = toMM(v0.gx, v0.gy);
+          const m1 = toMM(v1.gx, v1.gy);
+          const m2 = toMM(v2.gx, v2.gy);
+          const m3 = toMM(v3.gx, v3.gy);
+
+          mctx.strokeStyle = '#F7E7B8';
+          mctx.lineWidth = 1.25;
+          mctx.beginPath();
+          mctx.moveTo(m0.x, m0.y);
+          mctx.lineTo(m1.x, m1.y);
+          mctx.lineTo(m2.x, m2.y);
+          mctx.lineTo(m3.x, m3.y);
+          mctx.closePath();
+          mctx.stroke();
+        }
+      }
+
+      rafId = requestAnimationFrame(draw);
+    };
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    snapshot,
+    size,
+    selectedIds,
+    hoverTile,
+    pendingBuildModuleId,
+    pendingRallyBuildingId,
+    editorPlacementLabel,
+    editorMode,
+    currentUid,
+  ]);
+
+  const pickEntityAtScreen = (sx: number, sy: number): EntityInstance | null => {
+    const cam = cameraRef.current;
+    const entities = Object.values(snapshot.entities).sort(
+      (a, b) => b.x + b.y - (a.x + a.y),
+    );
+    for (const ent of entities) {
+      if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) {
+        continue;
+      }
+      const pos = gridToScreen(ent.x, ent.y, cam, size.width, size.height);
+      if (ent.entityType === 'building') {
+        const bParams = snapshot.parameters.buildings[ent.moduleId];
+        const fp = getBuildingFootprint(bParams);
+        const visualH = HUMAN_REF_HEIGHT_PX * cam.zoom * (bParams?.visualScale ?? 4.0);
+        const rx = Math.max(30, fp.w * 20 + 8) * cam.zoom;
+        const ry = Math.max(26, visualH * 0.48);
+        const centerY = pos.sy - visualH * 0.34;
+        const nx = (sx - pos.sx) / rx;
+        const ny = (sy - centerY) / ry;
+        if (nx * nx + ny * ny <= 1) {
+          return ent;
+        }
+      } else {
+        const hitRadius = 15 * cam.zoom;
+        const dy = sy - (pos.sy - 7 * cam.zoom);
+        const dx = sx - pos.sx;
+        if (Math.hypot(dx, dy) <= hitRadius) {
+          return ent;
+        }
+      }
+    }
+    return null;
+  };
+
+  const selectEntitiesInBox = (
+    box: { x1: number; y1: number; x2: number; y2: number },
+    additive: boolean,
+  ) => {
+    const minX = Math.min(box.x1, box.x2);
+    const maxX = Math.max(box.x1, box.x2);
+    const minY = Math.min(box.y1, box.y2);
+    const maxY = Math.max(box.y1, box.y2);
+    const cam = cameraRef.current;
+
+    const matchedUnits: string[] = [];
+    const matchedBuildings: string[] = [];
+
+    for (const ent of Object.values(snapshot.entities)) {
+      if (ent.ownerUid !== currentUid) continue;
+      if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) continue;
+      const pos = gridToScreen(ent.x, ent.y, cam, size.width, size.height);
+      const cy = pos.sy - 7 * cam.zoom;
+      if (pos.sx >= minX && pos.sx <= maxX && cy >= minY && cy <= maxY) {
+        if (ent.entityType === 'unit') {
+          matchedUnits.push(ent.id);
+        } else {
+          matchedBuildings.push(ent.id);
+        }
+      }
+    }
+
+    // Classic RTS marquee priority: select all owned units inside box; fallback to buildings if no units
+    const chosen = matchedUnits.length > 0 ? matchedUnits : matchedBuildings;
+    onSelectEntities(chosen, additive);
+  };
+
+  const getLocalCoordsFromClient = (clientX: number, clientY: number) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return { sx: 0, sy: 0 };
+    return {
+      sx: clientX - rect.left,
+      sy: clientY - rect.top,
+    };
+  };
+
+  const resolveTileAction = (
+    clientX: number,
+    clientY: number,
+    action: 'left' | 'right',
+    shiftKey = false,
+  ) => {
+    const { sx, sy } = getLocalCoordsFromClient(clientX, clientY);
+    const { gx, gy } = screenToGrid(
+      sx,
+      sy,
+      cameraRef.current,
+      size.width,
+      size.height,
+    );
+    const rx = Math.round(gx);
+    const ry = Math.round(gy);
+    if (rx < 0 || ry < 0 || rx >= snapshot.mapWidth || ry >= snapshot.mapHeight) {
+      return;
+    }
+    setHoverTile({ x: rx, y: ry });
+    const clickedEntity = pickEntityAtScreen(sx, sy);
+    if (action === 'right') {
+      onTileRightClick(rx, ry, clickedEntity);
+    } else {
+      onTileLeftClick(rx, ry, clickedEntity, shiftKey);
+    }
+  };
+
+  /**
+   * Zooms smoothly around any screen pivot point (mouse cursor, pinch midpoint, or viewport center)
+   * so the exact world tile beneath the pivot stays stationary on screen.
+   */
+  const zoomAtPoint = (nextZoomRaw: number, pivotX: number, pivotY: number) => {
+    const prevCam = cameraRef.current;
+    const clampedZoom = Math.max(minZoom, Math.min(maxZoom, nextZoomRaw));
+    if (Math.abs(clampedZoom - prevCam.zoom) < 1e-5) return;
+    const { gx, gy } = screenToGrid(pivotX, pivotY, prevCam, size.width, size.height);
+    const { sx: sx0, sy: sy0 } = gridToScreen(
+      gx,
+      gy,
+      { offsetX: 0, offsetY: 0, zoom: clampedZoom },
+      size.width,
+      size.height,
+    );
+    cameraRef.current = {
+      zoom: clampedZoom,
+      offsetX: pivotX - sx0,
+      offsetY: pivotY - sy0,
+    };
+  };
+
+  const adjustZoom = (factor: number) => {
+    zoomAtPoint(cameraRef.current.zoom * factor, size.width / 2, size.height / 2);
+  };
+
+  const panCameraToGrid = (gx: number, gy: number) => {
+    const cam = cameraRef.current;
+    const clampedX = Math.max(0, Math.min(snapshot.mapWidth - 1, gx));
+    const clampedY = Math.max(0, Math.min(snapshot.mapHeight - 1, gy));
+    const { sx, sy } = gridToScreen(
+      clampedX,
+      clampedY,
+      { offsetX: 0, offsetY: 0, zoom: cam.zoom },
+      size.width,
+      size.height,
+    );
+    cameraRef.current = {
+      ...cam,
+      offsetX: size.width / 2 - sx,
+      offsetY: size.height / 2 - sy,
+    };
+  };
+
+  const handleMinimapPointer = (clientX: number, clientY: number) => {
+    const mm = minimapCanvasRef.current;
+    if (!mm) return;
+    const rect = mm.getBoundingClientRect();
+    const px = ((clientX - rect.left) / Math.max(1, rect.width)) * mm.width;
+    const py = ((clientY - rect.top) / Math.max(1, rect.height)) * mm.height;
+    const mapW = snapshot.mapWidth;
+    const mapH = snapshot.mapHeight;
+    const halfW = (mm.width - 12) / (mapW + mapH);
+    const halfH = (mm.height - 12) / (mapW + mapH);
+    const rx = px - mm.width * 0.5;
+    const ry = py - 6;
+    const gx = (rx / halfW + ry / halfH) * 0.5;
+    const gy = (ry / halfH - rx / halfW) * 0.5;
+    panCameraToGrid(gx, gy);
+  };
+
+  // Mouse handlers (PC: Left-drag = Marquee Box Selection; Right/Middle-drag = Map Pan; Right-click = Action)
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const { sx, sy } = getLocalCoordsFromClient(e.clientX, e.clientY);
+
+    if (e.button === 0) {
+      const canBoxSelect =
+        !editorMode &&
+        !pendingBuildModuleId &&
+        !pendingRallyBuildingId &&
+        !pendingPatrolMode;
+      mouseRef.current = {
+        kind: canBoxSelect ? 'box' : 'pan_left',
+        moved: false,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startLocalX: sx,
+        startLocalY: sy,
+        origOffsetX: cameraRef.current.offsetX,
+        origOffsetY: cameraRef.current.offsetY,
+        suppressNextContextMenu: false,
+      };
+    } else if (e.button === 1) {
+      e.preventDefault();
+      mouseRef.current = {
+        kind: 'pan_mid',
+        moved: false,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startLocalX: sx,
+        startLocalY: sy,
+        origOffsetX: cameraRef.current.offsetX,
+        origOffsetY: cameraRef.current.offsetY,
+        suppressNextContextMenu: false,
+      };
+    } else if (e.button === 2) {
+      mouseRef.current = {
+        kind: 'pan_right',
+        moved: false,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startLocalX: sx,
+        startLocalY: sy,
+        origOffsetX: cameraRef.current.offsetX,
+        origOffsetY: cameraRef.current.offsetY,
+        suppressNextContextMenu: false,
+      };
+    }
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const { sx, sy } = getLocalCoordsFromClient(e.clientX, e.clientY);
+    const m = mouseRef.current;
+
+    if (m.kind !== 'none') {
+      const dx = e.clientX - m.startClientX;
+      const dy = e.clientY - m.startClientY;
+      if (Math.hypot(dx, dy) > 8) {
+        m.moved = true;
+        if (m.kind === 'box') {
+          selectionBoxRef.current = {
+            x1: m.startLocalX,
+            y1: m.startLocalY,
+            x2: sx,
+            y2: sy,
+          };
+        } else {
+          cameraRef.current.offsetX = m.origOffsetX + dx;
+          cameraRef.current.offsetY = m.origOffsetY + dy;
+          if (m.kind === 'pan_right') {
+            m.suppressNextContextMenu = true;
+          }
+        }
+      }
+    }
+
+    const { gx, gy } = screenToGrid(
+      sx,
+      sy,
+      cameraRef.current,
+      size.width,
+      size.height,
+    );
+    const rx = Math.round(gx);
+    const ry = Math.round(gy);
+    if (rx >= 0 && ry >= 0 && rx < snapshot.mapWidth && ry < snapshot.mapHeight) {
+      setHoverTile({ x: rx, y: ry });
+    } else {
+      setHoverTile(null);
+    }
+  };
+
+  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const m = mouseRef.current;
+    const prevKind = m.kind;
+    const wasMoved = m.moved;
+    const box = selectionBoxRef.current;
+
+    mouseRef.current.kind = 'none';
+    mouseRef.current.moved = false;
+    selectionBoxRef.current = null;
+
+    if (e.button === 0) {
+      if (prevKind === 'box' && wasMoved && box) {
+        selectEntitiesInBox(box, e.shiftKey);
+        if (touchMode === 'box') {
+          setTouchMode('pan');
+        }
+        return;
+      }
+      if (!wasMoved) {
+        if (
+          touchMode === 'order' &&
+          hasSelectedOwnedUnits &&
+          !editorMode &&
+          !pendingBuildModuleId &&
+          !pendingRallyBuildingId &&
+          !pendingPatrolMode
+        ) {
+          resolveTileAction(e.clientX, e.clientY, 'right', false);
+        } else {
+          resolveTileAction(e.clientX, e.clientY, 'left', e.shiftKey);
+          if (touchMode === 'box') {
+            setTouchMode('pan');
+          }
+        }
+      }
+    } else if (e.button === 2 && prevKind === 'pan_right' && !wasMoved) {
+      mouseRef.current.suppressNextContextMenu = true;
+      resolveTileAction(e.clientX, e.clientY, 'right', false);
+    }
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    if (mouseRef.current.suppressNextContextMenu) {
+      mouseRef.current.suppressNextContextMenu = false;
+      return;
+    }
+    resolveTileAction(e.clientX, e.clientY, 'right', false);
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    const { sx, sy } = getLocalCoordsFromClient(e.clientX, e.clientY);
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    zoomAtPoint(cameraRef.current.zoom * factor, sx, sy);
+  };
+
+  // Touch handlers (Mobile / Tablet / Foldable: toggle between Pan, Box Select, and Order + Long-Press Empty Terrain Box Select + Pinch Zoom)
+  const clearLongPressTimer = () => {
+    if (touchStateRef.current.longPressTimer !== null) {
+      window.clearTimeout(touchStateRef.current.longPressTimer);
+      touchStateRef.current.longPressTimer = null;
+    }
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    clearLongPressTimer();
+    if (e.touches.length === 2) {
+      selectionBoxRef.current = null;
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const mid = getLocalCoordsFromClient(
+        (t0.clientX + t1.clientX) * 0.5,
+        (t0.clientY + t1.clientY) * 0.5,
+      );
+      const anchor = screenToGrid(mid.sx, mid.sy, cameraRef.current, size.width, size.height);
+      touchStateRef.current = {
+        ...touchStateRef.current,
+        mode: 'pinch',
+        moved: true,
+        longPressFired: false,
+        pinchStartDist: Math.max(1, dist),
+        pinchStartZoom: cameraRef.current.zoom,
+        pinchAnchorGx: anchor.gx,
+        pinchAnchorGy: anchor.gy,
+      };
+      return;
+    }
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const { sx, sy } = getLocalCoordsFromClient(t.clientX, t.clientY);
+      const canBoxSelect =
+        !editorMode &&
+        !pendingBuildModuleId &&
+        !pendingRallyBuildingId &&
+        !pendingPatrolMode;
+      const isBox = touchMode === 'box' && canBoxSelect;
+
+      touchStateRef.current = {
+        ...touchStateRef.current,
+        mode: isBox ? 'box' : 'pan',
+        moved: false,
+        longPressFired: false,
+        startX: t.clientX,
+        startY: t.clientY,
+        startLocalX: sx,
+        startLocalY: sy,
+        origOffsetX: cameraRef.current.offsetX,
+        origOffsetY: cameraRef.current.offsetY,
+      };
+
+      if (isBox) {
+        selectionBoxRef.current = { x1: sx, y1: sy, x2: sx, y2: sy };
+      }
+
+      // Long-press on empty terrain activates Marquee Box ('ჩარჩო') mode starting from that exact point!
+      // Long-press directly on an entity while units are selected fires contextual right-click action.
+      if (canBoxSelect) {
+        const cx = t.clientX;
+        const cy = t.clientY;
+        const touchedEntity = pickEntityAtScreen(sx, sy);
+        touchStateRef.current.longPressTimer = window.setTimeout(() => {
+          if (
+            (touchStateRef.current.mode === 'pan' ||
+              touchStateRef.current.mode === 'box') &&
+            !touchStateRef.current.moved
+          ) {
+            if (!touchedEntity) {
+              // Empty terrain long-press -> activate marquee box mode from this point!
+              touchStateRef.current.mode = 'box';
+              touchStateRef.current.longPressFired = false;
+              setTouchMode('box');
+              selectionBoxRef.current = {
+                x1: sx,
+                y1: sy,
+                x2: sx,
+                y2: sy,
+              };
+            } else if (hasSelectedOwnedUnits) {
+              touchStateRef.current.longPressFired = true;
+              selectionBoxRef.current = null;
+              resolveTileAction(cx, cy, 'right', false);
+            }
+          }
+        }, 360);
+      }
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (e.touches.length === 2 && touchStateRef.current.mode === 'pinch') {
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const scale = dist / touchStateRef.current.pinchStartDist;
+      const nextZoom = Math.max(
+        minZoom,
+        Math.min(maxZoom, touchStateRef.current.pinchStartZoom * scale),
+      );
+      const mid = getLocalCoordsFromClient(
+        (t0.clientX + t1.clientX) * 0.5,
+        (t0.clientY + t1.clientY) * 0.5,
+      );
+      const { sx: sx0, sy: sy0 } = gridToScreen(
+        touchStateRef.current.pinchAnchorGx,
+        touchStateRef.current.pinchAnchorGy,
+        { offsetX: 0, offsetY: 0, zoom: nextZoom },
+        size.width,
+        size.height,
+      );
+      cameraRef.current = {
+        zoom: nextZoom,
+        offsetX: mid.sx - sx0,
+        offsetY: mid.sy - sy0,
+      };
+      return;
+    }
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const dx = t.clientX - touchStateRef.current.startX;
+      const dy = t.clientY - touchStateRef.current.startY;
+      if (Math.hypot(dx, dy) > 8) {
+        clearLongPressTimer();
+        touchStateRef.current.moved = true;
+        if (touchStateRef.current.mode === 'box') {
+          const { sx, sy } = getLocalCoordsFromClient(t.clientX, t.clientY);
+          selectionBoxRef.current = {
+            x1: touchStateRef.current.startLocalX,
+            y1: touchStateRef.current.startLocalY,
+            x2: sx,
+            y2: sy,
+          };
+        } else if (touchStateRef.current.mode === 'pan') {
+          cameraRef.current.offsetX = touchStateRef.current.origOffsetX + dx;
+          cameraRef.current.offsetY = touchStateRef.current.origOffsetY + dy;
+        }
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    clearLongPressTimer();
+    const state = touchStateRef.current;
+    const box = selectionBoxRef.current;
+    selectionBoxRef.current = null;
+
+    if (state.mode === 'box' && !state.longPressFired) {
+      if (
+        box &&
+        (state.moved || Math.hypot(box.x2 - box.x1, box.y2 - box.y1) > 4)
+      ) {
+        selectEntitiesInBox(box, false);
+      } else if (e.changedTouches.length > 0) {
+        const t = e.changedTouches[0];
+        resolveTileAction(t.clientX, t.clientY, 'left', false);
+      }
+      // Automatically turn off box ('ჩარჩო') mode and return to map ('რუკა') after selection!
+      setTouchMode('pan');
+    } else if (
+      state.mode === 'pan' &&
+      !state.moved &&
+      !state.longPressFired &&
+      e.changedTouches.length > 0
+    ) {
+      const t = e.changedTouches[0];
+      if (
+        touchMode === 'order' &&
+        hasSelectedOwnedUnits &&
+        !editorMode &&
+        !pendingBuildModuleId &&
+        !pendingRallyBuildingId &&
+        !pendingPatrolMode
+      ) {
+        resolveTileAction(t.clientX, t.clientY, 'right', false);
+      } else {
+        resolveTileAction(t.clientX, t.clientY, 'left', false);
+      }
+    }
+
+    if (e.touches.length === 0) {
+      touchStateRef.current.mode = 'none';
+      touchStateRef.current.moved = false;
+      touchStateRef.current.longPressFired = false;
+    }
+  };
+
+  return (
+    <div ref={containerRef} className="relative w-full h-full overflow-hidden select-none">
+      <canvas
+        ref={canvasRef}
+        style={{ width: size.width, height: size.height }}
+        className={`block touch-none ${
+          pendingBuildModuleId ||
+          pendingRallyBuildingId ||
+          pendingPatrolMode ||
+          editorMode ||
+          touchMode === 'box' ||
+          touchMode === 'order'
+            ? 'cursor-crosshair'
+            : 'cursor-default'
+        }`}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={() => {
+          mouseRef.current.kind = 'none';
+          selectionBoxRef.current = null;
+          setHoverTile(null);
+        }}
+        onContextMenu={handleContextMenu}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={() => {
+          clearLongPressTimer();
+          selectionBoxRef.current = null;
+        }}
+      />
+
+      {/* Camera Zoom & Recenter Controls (top-left) */}
+      <div className="absolute top-2.5 left-2.5 flex flex-col gap-0.5 bg-[#24201B]/92 border border-[#DAC8A8]/20 rounded p-1 z-10">
+        <button
+          type="button"
+          onClick={() => adjustZoom(1.16)}
+          title="მიახლოება"
+          className="p-1.5 sm:p-2 rounded text-[#F2E9D8] hover:bg-[#2E2923] active:bg-[#3A342C] transition-colors cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => adjustZoom(0.86)}
+          title="დაშორება"
+          className="p-1.5 sm:p-2 rounded text-[#F2E9D8] hover:bg-[#2E2923] active:bg-[#3A342C] transition-colors cursor-pointer"
+        >
+          <Minus className="w-4 h-4" />
+        </button>
+        {onRecenter && (
+          <button
+            type="button"
+            onClick={onRecenter}
+            title="ჩემს სამფლობელოზე დაბრუნება"
+            className="p-1.5 sm:p-2 rounded text-[#C89B3C] hover:bg-[#2E2923] active:bg-[#3A342C] transition-colors cursor-pointer border-t border-[#DAC8A8]/15"
+          >
+            <LocateFixed className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      {/* Touch / Pointer Interaction Mode Switcher (top-right on play mode: Pan | Marquee Box | Order) */}
+      {!editorMode && !pendingBuildModuleId && (
+        <div className="absolute top-2.5 right-2.5 flex items-center bg-[#24201B]/92 border border-[#DAC8A8]/22 rounded p-0.5 gap-0.5 z-10">
+          <button
+            type="button"
+            onClick={() => setTouchMode('pan')}
+            title="რუკის გადაადგილება"
+            className={`px-2 py-1.5 rounded text-[11px] sm:text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+              touchMode === 'pan'
+                ? 'bg-[#2E2923] text-[#F2E9D8]'
+                : 'text-[#B8AA92] hover:text-[#F2E9D8]'
+            }`}
+          >
+            <Hand className="w-3.5 h-3.5 shrink-0" />
+            <span>რუკა</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTouchMode('box')}
+            title="არეალის ჩარჩოთი მონიშვნა"
+            className={`px-2 py-1.5 rounded text-[11px] sm:text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+              touchMode === 'box'
+                ? 'bg-[#C89B3C] text-[#1A1612]'
+                : 'text-[#B8AA92] hover:text-[#F2E9D8]'
+            }`}
+          >
+            <BoxSelect className="w-3.5 h-3.5 shrink-0" />
+            <span>ჩარჩო</span>
+          </button>
+          {hasSelectedOwnedUnits && (
+            <button
+              type="button"
+              onClick={() => setTouchMode('order')}
+              title="ერთი შეხებით მოქმედება (მოძრაობა, შეგროვება, შეტევა)"
+              className={`px-2 py-1.5 rounded text-[11px] sm:text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                touchMode === 'order'
+                  ? 'bg-[#9E2A2B] text-[#F2E9D8]'
+                  : 'text-[#B8AA92] hover:text-[#F2E9D8]'
+              }`}
+            >
+              <Crosshair className="w-3.5 h-3.5 shrink-0" />
+              <span>ბრძანება</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Pending build / rally placement banner with live placement validation feedback */}
+      {pendingBuildModuleId && !editorMode && (() => {
+        const hoverCheck = hoverTile
+          ? validateBuildingPlacementShared({
+              gx: hoverTile.x,
+              gy: hoverTile.y,
+              buildingModuleId: pendingBuildModuleId,
+              mapWidth: snapshot.mapWidth,
+              mapHeight: snapshot.mapHeight,
+              terrainOverrides: snapshot.terrainOverrides,
+              entities: snapshot.entities,
+              params: snapshot.parameters,
+              mapSeed: snapshot.mapSeed,
+              regionId: snapshot.regionId,
+            })
+          : null;
+        const bInfo = snapshot.parameters.buildings[pendingBuildModuleId];
+        const reqT = bInfo?.requiredTerrain
+          ? snapshot.parameters.terrain[bInfo.requiredTerrain]?.name
+          : null;
+        const isInvalid = hoverCheck != null && !hoverCheck.ok;
+        const message = isInvalid
+          ? hoverCheck.error ?? 'აქ მშენებლობა შეუძლებელია.'
+          : reqT
+            ? `${bInfo?.shortName ?? ''} — დააყენე ${reqT}-ზე`
+            : 'შეეხე რუკას შენობის დასადგმელად';
+        return (
+          <div
+            className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border px-3.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap z-10 max-w-[92vw] truncate ${
+              isInvalid
+                ? 'border-[#EF4444] text-[#FCA5A5]'
+                : 'border-[#C89B3C] text-[#C89B3C]'
+            }`}
+          >
+            {message}
+          </div>
+        );
+      })()}
+      {pendingRallyBuildingId && !pendingBuildModuleId && !editorMode && (
+        <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#F2C94C] px-3.5 py-1.5 rounded text-xs font-semibold text-[#F7DC8C] whitespace-nowrap z-10">
+          შეეხე რუკას „შეკრების ადგილის“ დროშის დასაყენებლად
+        </div>
+      )}
+      {pendingPatrolMode && !pendingRallyBuildingId && !pendingBuildModuleId && !editorMode && (
+        <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#60A5FA] px-3.5 py-1.5 rounded text-xs font-semibold text-[#93C5FD] whitespace-nowrap z-10">
+          შეეხე რუკას პატრულირების მეორე წერტილის დასანიშნად
+        </div>
+      )}
+
+      {/* Compact coordinate, terrain & depletable reserve readout in bottom-left */}
+      {hoverTile && (() => {
+        const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
+        const terrain = getEffectiveTerrainAt(
+          hoverTile.x,
+          hoverTile.y,
+          snapshot.mapWidth,
+          snapshot.mapHeight,
+          snapshot.terrainOverrides,
+          mapSeed,
+          snapshot.parameters.mapGeneration,
+          snapshot.regionId,
+        );
+        const remReserve = isDepletableTerrain(terrain)
+          ? Math.round(
+              getRemainingTileReserve(
+                hoverTile.x,
+                hoverTile.y,
+                terrain,
+                snapshot.tileReserves,
+                mapSeed,
+                snapshot.parameters,
+              ),
+            )
+          : null;
+        return (
+          <div className="pointer-events-none absolute bottom-2 left-2.5 bg-[#24201B]/90 border border-[#DAC8A8]/20 px-2.5 py-1 rounded text-[11px] text-[#F2E9D8] flex items-center gap-2">
+            <span className="font-numeric tabular-nums text-[#C89B3C]">
+              {hoverTile.x}, {hoverTile.y}
+            </span>
+            <span className="text-[#DAC8A8]/40">·</span>
+            <span>{snapshot.parameters.terrain[terrain]?.name}</span>
+            {remReserve !== null && (
+              <>
+                <span className="text-[#DAC8A8]/40">·</span>
+                <span className="font-numeric tabular-nums text-[#E5D3A6]">
+                  მარაგი: {remReserve}
+                </span>
+              </>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Interactive Minimap for fast navigation across 128x128 estate */}
+      <div className="absolute bottom-2 lg:bottom-9 right-2.5 z-10 bg-[#1B1713]/92 border border-[#DAC8A8]/25 rounded p-1 shadow-lg">
+        <canvas
+          ref={minimapCanvasRef}
+          width={168}
+          height={96}
+          className="w-[126px] h-[72px] sm:w-[168px] sm:h-[96px] block cursor-pointer rounded-sm"
+          title="მინირუკა — დააწკაპუნე ან გაათრიე კამერის გადასაადგილებლად"
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            minimapDraggingRef.current = true;
+            handleMinimapPointer(e.clientX, e.clientY);
+          }}
+          onMouseMove={(e) => {
+            if (!minimapDraggingRef.current) return;
+            e.stopPropagation();
+            handleMinimapPointer(e.clientX, e.clientY);
+          }}
+          onMouseUp={() => {
+            minimapDraggingRef.current = false;
+          }}
+          onMouseLeave={() => {
+            minimapDraggingRef.current = false;
+          }}
+          onTouchStart={(e) => {
+            e.stopPropagation();
+            if (e.touches[0]) {
+              handleMinimapPointer(e.touches[0].clientX, e.touches[0].clientY);
+            }
+          }}
+          onTouchMove={(e) => {
+            e.stopPropagation();
+            if (e.touches[0]) {
+              handleMinimapPointer(e.touches[0].clientX, e.touches[0].clientY);
+            }
+          }}
+        />
+      </div>
+
+      {/* Desktop RTS control hint in bottom-right */}
+      <div className="hidden lg:block pointer-events-none absolute bottom-2 right-2.5 bg-[#24201B]/85 border border-[#DAC8A8]/15 px-3 py-1 rounded text-[11px] text-[#B8AA92]">
+        {editorMode
+          ? 'მარცხენა კლიკი: დამატება/წაშლა · ჩათრევა: რუკის მოძრაობა · გორგოლაჭი: ზუმი მაუსზე'
+          : 'მარცხენა ჩათრევა: ჩარჩოთი მონიშვნა · მარჯვენა კლიკი: მოქმედება · გორგოლაჭი: ზუმი მაუსზე'}
+      </div>
+    </div>
+  );
+};

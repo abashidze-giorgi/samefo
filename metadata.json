@@ -1,0 +1,6 @@
+{
+  "name": "ფეოდალები",
+  "description": "შუასაუკუნეების საქართველოს მოდულური 2.5D იზომეტრიული მულტიფლეიერ სტრატეგია ადმინის რედაქტორით, ცოცხალი პარამეტრების მართვითა და სავაზირეო შეფასებით.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

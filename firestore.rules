@@ -1,0 +1,302 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'gabashidze99@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'houseColor', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'houseColor', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.houseColor is string
+        && data.houseColor.size() <= 16
+        && data.houseColor.matches('^#[0-9a-fA-F]{6}$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: WorldMapMeta
+    function isValidWorldMapMeta(data) {
+      return data.keys().hasAll(['name', 'gridWidth', 'gridHeight', 'terrainOverrides', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'gridWidth', 'gridHeight', 'terrainOverrides', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && data.gridWidth is number
+        && data.gridWidth >= 12
+        && data.gridWidth <= 256
+        && data.gridHeight is number
+        && data.gridHeight >= 12
+        && data.gridHeight <= 256
+        && data.terrainOverrides is map
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PermanentMapElement
+    function isValidPermanentMapElement(data) {
+      return data.keys().hasAll(['id', 'moduleId', 'entityType', 'faction', 'gender', 'gridX', 'gridY', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'moduleId', 'entityType', 'faction', 'gender', 'gridX', 'gridY', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.moduleId is string
+        && data.moduleId.size() >= 1
+        && data.moduleId.size() <= 64
+        && data.moduleId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.entityType in ['building', 'unit']
+        && data.faction in ['enemy', 'neutral', 'admin', 'ally']
+        && data.gender in ['male', 'female', 'none']
+        && data.gridX is number
+        && data.gridX >= 0
+        && data.gridX <= 256
+        && data.gridY is number
+        && data.gridY >= 0
+        && data.gridY <= 256
+        && isValidId(data.createdBy)
+        && data.createdBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: GameConfigLive
+    function isValidGameConfig(data) {
+      return data.keys().hasAll(['version', 'general', 'limits', 'resources', 'terrain', 'buildings', 'units', 'modifiers', 'factions', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['version', 'general', 'limits', 'resources', 'terrain', 'buildings', 'units', 'technologies', 'modifiers', 'factions', 'mapGeneration', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.version is number
+        && data.version >= 1
+        && data.general is map
+        && data.limits is map
+        && data.resources is map
+        && data.terrain is map
+        && data.buildings is map
+        && data.units is map
+        && (!('technologies' in data) || data.technologies is map)
+        && (!('mapGeneration' in data) || data.mapGeneration is map)
+        && data.modifiers is map
+        && data.factions is map
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: GlobalSector
+    function isValidGlobalSector(data) {
+      return data.keys().hasAll(['sectorId', 'regionId', 'ownerUid', 'ownerName', 'ownerColor', 'buildingsCount', 'unitsCount', 'underRaid', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sectorId', 'regionId', 'ownerUid', 'ownerName', 'ownerColor', 'buildingsCount', 'unitsCount', 'underRaid', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && isValidId(data.sectorId)
+        && data.sectorId.size() <= 80
+        && isValidId(data.regionId)
+        && data.regionId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && data.ownerColor is string
+        && data.ownerColor.size() <= 16
+        && data.ownerColor.matches('^#[0-9a-fA-F]{6}$')
+        && data.buildingsCount is number
+        && data.buildingsCount >= 0
+        && data.buildingsCount <= 1000
+        && data.unitsCount is number
+        && data.unitsCount >= 0
+        && data.unitsCount <= 2000
+        && data.underRaid is bool
+        && data.updatedAtMs is number
+        && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PlayerEstate
+    function isValidPlayerEstate(data) {
+      return data.keys().hasAll(['sectorId', 'regionId', 'ownerUid', 'ownerName', 'mapWidth', 'mapHeight', 'mapSeed', 'savedAtMs', 'payloadJson', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sectorId', 'regionId', 'ownerUid', 'ownerName', 'mapWidth', 'mapHeight', 'mapSeed', 'savedAtMs', 'payloadJson', 'createdAt', 'updatedAt'])
+        && isValidId(data.sectorId)
+        && data.sectorId.size() <= 80
+        && isValidId(data.regionId)
+        && data.regionId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && data.mapWidth is number
+        && data.mapWidth >= 24
+        && data.mapWidth <= 256
+        && data.mapHeight is number
+        && data.mapHeight >= 24
+        && data.mapHeight <= 256
+        && data.mapSeed is number
+        && data.savedAtMs is number
+        && data.savedAtMs >= 0
+        && data.payloadJson is string
+        && data.payloadJson.size() >= 2
+        && data.payloadJson.size() <= 800000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection: /users/{userId}
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && (request.auth.uid == userId || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'houseColor', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Collection: /worldMaps/{mapId}
+    match /worldMaps/{mapId} {
+      allow get: if isSignedIn() && isValidId(mapId);
+      allow create: if isAdmin()
+        && isValidId(mapId)
+        && isValidWorldMapMeta(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(mapId)
+        && isValidWorldMapMeta(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'gridWidth', 'gridHeight', 'terrainOverrides', 'updatedBy', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(mapId);
+
+      // Subcollection: /worldMaps/{mapId}/elements/{elementId}
+      match /elements/{elementId} {
+        allow get: if isSignedIn() && isValidId(mapId) && isValidId(elementId);
+        allow list: if isSignedIn()
+          && isValidId(mapId)
+          && resource.data.entityType in ['building', 'unit'];
+        allow create: if isAdmin()
+          && isValidId(mapId)
+          && isValidId(elementId)
+          && isValidPermanentMapElement(incoming())
+          && incoming().id == elementId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/worldMaps/$(mapId));
+        allow update: if isAdmin()
+          && isValidId(mapId)
+          && isValidId(elementId)
+          && isValidPermanentMapElement(incoming())
+          && incoming().id == existing().id
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['moduleId', 'entityType', 'faction', 'gender', 'gridX', 'gridY', 'updatedAt']);
+        allow delete: if isAdmin() && isValidId(mapId) && isValidId(elementId);
+      }
+    }
+
+    // Collection: /gameConfig/{configId}
+    match /gameConfig/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && isValidGameConfig(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && isValidGameConfig(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['version', 'general', 'limits', 'resources', 'terrain', 'buildings', 'units', 'technologies', 'modifiers', 'factions', 'mapGeneration', 'updatedBy', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    // Collection: /globalSectors/{sectorId}
+    match /globalSectors/{sectorId} {
+      allow get: if isSignedIn() && isValidId(sectorId);
+      allow list: if isSignedIn() && request.query.limit <= 100;
+      allow create: if isVerified()
+        && isValidId(sectorId)
+        && isValidGlobalSector(incoming())
+        && incoming().sectorId == sectorId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(sectorId)
+        && isValidGlobalSector(incoming())
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().sectorId == existing().sectorId
+        && incoming().regionId == existing().regionId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'ownerColor', 'buildingsCount', 'unitsCount', 'underRaid', 'updatedAtMs', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(sectorId);
+    }
+
+    // Collection: /estates/{sectorId}
+    match /estates/{sectorId} {
+      allow get: if isSignedIn() && isValidId(sectorId);
+      allow create: if isVerified()
+        && isValidId(sectorId)
+        && isValidPlayerEstate(incoming())
+        && incoming().sectorId == sectorId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(sectorId)
+        && isValidPlayerEstate(incoming())
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().sectorId == existing().sectorId
+        && incoming().regionId == existing().regionId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'mapWidth', 'mapHeight', 'mapSeed', 'savedAtMs', 'payloadJson', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(sectorId);
+    }
+  }
+}

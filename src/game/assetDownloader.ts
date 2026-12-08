@@ -1,0 +1,1018 @@
+/**
+ * Hybrid High-Capacity Local Disk Asset Sync Engine (OPFS + Cache Storage + IndexedDB)
+ * Engineered for 500 MB – 2 GB+ game assets (sprites, audio/music, video, configs).
+ * - OPFS (Origin Private File System): Primary disk file system with chunked streaming (zero RAM bloat).
+ * - Cache Storage: 0ms HTTP/Canvas interception via Workbox Service Worker for images/audio/config.
+ * - IndexedDB: Per-file resumable SHA-256 checkpoints & game-parameters.json snapshot.
+ * - Pre-flight StorageManager quota check + live MB/s speed & ETA calculation.
+ * - Primary source: Same-origin Render server; automatic fallback: GitHub Raw (abashidze-giorgi/samefo).
+ */
+
+import {
+  clearOpfsRoot,
+  formatBytesHuman,
+  getOpfsFile,
+  getOpfsObjectUrl,
+  getOpfsRelativePath,
+  getStorageQuotaInfo,
+  hasOpfsFile,
+  isOpfsSupported,
+  pruneOpfsFiles,
+  requestPersistentStorage,
+  writeBlobToOpfs,
+  writeStreamToOpfs,
+  type StorageQuotaInfo,
+} from './opfsStorage.ts';
+
+export { formatBytesHuman, requestPersistentStorage, type StorageQuotaInfo };
+
+export const ASSET_CACHE_NAME = 'feodalebi-assets-v1';
+const IDB_NAME = 'feodalebi-local-store';
+const IDB_VERSION = 1;
+const STORE_META = 'meta';
+const STORE_CONFIGS = 'configs';
+
+const DEFAULT_GITHUB_RAW_BASE =
+  'https://raw.githubusercontent.com/abashidze-giorgi/samefo/main';
+
+// Files larger than 25 MB (or any video) stream directly into OPFS without duplicating into Cache Storage.
+const LARGE_OPFS_ONLY_BYTES = 25 * 1024 * 1024;
+
+export type AssetCategory = 'image' | 'audio' | 'video' | 'config';
+export type SyncSource = 'cache' | 'server' | 'github' | 'hybrid';
+export type StorageEngineMode = 'opfs+cache' | 'cache';
+
+export type CategoryStorageBreakdown = Record<
+  AssetCategory,
+  { count: number; bytes: number }
+>;
+
+export interface ManifestAssetEntry {
+  id: string;
+  category: AssetCategory;
+  url: string;
+  githubPath: string;
+  size: number;
+  hash: string;
+}
+
+export interface VersionManifest {
+  version: string;
+  baseVersion?: string;
+  buildTimestamp: number;
+  minClientVersion?: string;
+  githubBaseUrl?: string;
+  totalBytes?: number;
+  assetCount?: number;
+  assets: ManifestAssetEntry[];
+}
+
+export interface SyncProgress {
+  statusText: string;
+  progressPercent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  completedFiles: number;
+  totalFiles: number;
+  currentCategory: 'manifest' | AssetCategory | 'done';
+  activeSource: SyncSource;
+  storageMode: StorageEngineMode;
+  bytesPerSec: number;
+  etaSeconds: number | null;
+  version: string;
+  isComplete: boolean;
+  wasUpToDate: boolean;
+  resumedFiles?: number;
+  hasError?: boolean;
+  insufficientSpace?: boolean;
+  requiredBytes?: number;
+  availableBytes?: number;
+  errorMessage?: string;
+  canContinueOffline?: boolean;
+}
+
+export interface LocalCacheStats {
+  version: string | null;
+  cachedFileCount: number;
+  totalBytes: number;
+  lastSyncedAt: number | null;
+  persistentGranted: boolean;
+  opfsActive: boolean;
+  storageMode: StorageEngineMode;
+  quota: StorageQuotaInfo;
+  categories: CategoryStorageBreakdown;
+}
+
+interface StoredFileMeta {
+  hash: string;
+  size: number;
+  cachedAt: number;
+  source: 'server' | 'github';
+  category: AssetCategory;
+  opfsPath?: string;
+  storedInOpfs?: boolean;
+  storedInCache?: boolean;
+}
+
+interface StoredManifestMeta {
+  version: string;
+  lastSyncedAt: number;
+  totalBytes: number;
+  files: Record<string, StoredFileMeta>;
+}
+
+function emptyCategoryBreakdown(): CategoryStorageBreakdown {
+  return {
+    image: { count: 0, bytes: 0 },
+    audio: { count: 0, bytes: 0 },
+    video: { count: 0, bytes: 0 },
+    config: { count: 0, bytes: 0 },
+  };
+}
+
+function openLocalDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_META)) {
+          db.createObjectStore(STORE_META);
+        }
+        if (!db.objectStoreNames.contains(STORE_CONFIGS)) {
+          db.createObjectStore(STORE_CONFIGS);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbGet<T>(storeName: string, key: string): Promise<T | null> {
+  const db = await openLocalDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).get(key);
+      req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbSet(
+  storeName: string,
+  key: string,
+  value: unknown,
+): Promise<void> {
+  const db = await openLocalDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function fetchWithHeaderTimeout(
+  url: string,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return res;
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+}
+
+async function fetchVersionManifestHybrid(): Promise<{
+  manifest: VersionManifest;
+  source: 'server' | 'github';
+} | null> {
+  const cacheBust = `t=${Date.now()}`;
+
+  // 1. Primary: Same-origin Render / local server
+  try {
+    const res = await fetchWithHeaderTimeout(`/version.json?${cacheBust}`, 5000);
+    if (res.ok) {
+      const parsed = (await res.json()) as VersionManifest;
+      if (
+        parsed &&
+        typeof parsed.version === 'string' &&
+        Array.isArray(parsed.assets)
+      ) {
+        return { manifest: parsed, source: 'server' };
+      }
+    }
+  } catch {
+    // Fall through to GitHub Raw
+  }
+
+  // 2. Fallback: GitHub Raw repository manifest
+  try {
+    const ghRes = await fetchWithHeaderTimeout(
+      `${DEFAULT_GITHUB_RAW_BASE}/public/version.json?${cacheBust}`,
+      7000,
+    );
+    if (ghRes.ok) {
+      const parsed = (await ghRes.json()) as VersionManifest;
+      if (
+        parsed &&
+        typeof parsed.version === 'string' &&
+        Array.isArray(parsed.assets)
+      ) {
+        return { manifest: parsed, source: 'github' };
+      }
+    }
+  } catch {
+    // Both sources unreachable
+  }
+
+  return null;
+}
+
+function guessContentType(url: string, fallback: string): string {
+  const lower = url.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
+  return fallback || 'application/octet-stream';
+}
+
+function isOpfsOnlyAsset(
+  asset: ManifestAssetEntry,
+  opfsSupported: boolean,
+): boolean {
+  return (
+    opfsSupported &&
+    (asset.category === 'video' || asset.size >= LARGE_OPFS_ONLY_BYTES)
+  );
+}
+
+async function openAssetResponseHybrid(
+  asset: ManifestAssetEntry,
+  githubBaseUrl: string,
+): Promise<{ response: Response; contentType: string; source: 'server' | 'github' }> {
+  // Primary: same-origin server
+  try {
+    const res = await fetchWithHeaderTimeout(`${asset.url}?v=${asset.hash}`, 12000);
+    if (res.ok) {
+      return {
+        response: res,
+        contentType: guessContentType(
+          asset.url,
+          res.headers.get('content-type') || '',
+        ),
+        source: 'server',
+      };
+    }
+  } catch {
+    // Fall through to GitHub Raw
+  }
+
+  // Secondary: GitHub Raw
+  const cleanBase = (githubBaseUrl || DEFAULT_GITHUB_RAW_BASE).replace(/\/+$/, '');
+  const cleanPath = asset.githubPath.replace(/^\/+/, '');
+  const ghUrl = `${cleanBase}/${cleanPath}?v=${asset.hash}`;
+  const ghRes = await fetchWithHeaderTimeout(ghUrl, 15000);
+  if (!ghRes.ok) {
+    throw new Error(`HTTP ${ghRes.status} (${asset.url})`);
+  }
+  return {
+    response: ghRes,
+    contentType: guessContentType(
+      asset.url,
+      ghRes.headers.get('content-type') || '',
+    ),
+    source: 'github',
+  };
+}
+
+/**
+ * Reads a Response stream with live chunk progress callbacks and assembles a Blob.
+ */
+async function readResponseToBlobWithProgress(
+  response: Response,
+  contentType: string,
+  onChunkBytes: (bytes: number) => void,
+): Promise<Blob> {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const blob = await response.blob();
+    if (blob.size > 0) onChunkBytes(blob.size);
+    return blob;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: ArrayBuffer[] = [];
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        const copy = new Uint8Array(value.byteLength);
+        copy.set(value);
+        chunks.push(copy.buffer);
+        onChunkBytes(value.byteLength);
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore already released
+    }
+  }
+
+  return new Blob(chunks, { type: contentType });
+}
+
+function categoryLabelKa(category: AssetCategory): string {
+  if (category === 'image') return 'სპრაიტებისა და რუკების ჩაწერა დისკზე...';
+  if (category === 'audio') return 'აუდიო და მუსიკის ჩაწერა დისკზე...';
+  if (category === 'video') return 'ვიდეო რესურსების ნაკადური ჩაწერა OPFS-ში...';
+  return 'თამაშის კონფიგურაციის სინქრონიზაცია...';
+}
+
+export async function loadCachedGameParameters<T = unknown>(): Promise<T | null> {
+  return idbGet<T>(STORE_CONFIGS, 'game-parameters');
+}
+
+/**
+ * Reads an asset directly from local OPFS disk (zero-copy ObjectURL) or Cache Storage.
+ * Ideal for large videos, background music, and high-res textures.
+ * Callers should revoke the returned ObjectURL via URL.revokeObjectURL() when done.
+ */
+export async function readLocalAssetUrl(
+  url: string,
+  category?: AssetCategory,
+): Promise<string | null> {
+  const opfsActive = await isOpfsSupported();
+  if (opfsActive) {
+    const inferredCategory: AssetCategory =
+      category ??
+      (/\.(mp4|webm|mov)$/i.test(url)
+        ? 'video'
+        : /\.(mp3|ogg|wav|m4a)$/i.test(url)
+          ? 'audio'
+          : /\.json$/i.test(url)
+            ? 'config'
+            : 'image');
+    const relPath = getOpfsRelativePath(inferredCategory, url);
+    const opfsUrl = await getOpfsObjectUrl(relPath);
+    if (opfsUrl) return opfsUrl;
+  }
+
+  if (typeof caches !== 'undefined') {
+    const cache = await caches.open(ASSET_CACHE_NAME).catch(() => null);
+    if (cache) {
+      const matched = await cache.match(url).catch(() => undefined);
+      if (matched) {
+        const blob = await matched.blob();
+        if (blob.size > 0) return URL.createObjectURL(blob);
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Reads an asset's raw File/Blob from OPFS first, then Cache Storage.
+ */
+export async function readLocalAssetBlob(
+  url: string,
+  category?: AssetCategory,
+): Promise<Blob | null> {
+  const opfsActive = await isOpfsSupported();
+  if (opfsActive) {
+    const inferredCategory: AssetCategory =
+      category ??
+      (/\.(mp4|webm|mov)$/i.test(url)
+        ? 'video'
+        : /\.(mp3|ogg|wav|m4a)$/i.test(url)
+          ? 'audio'
+          : /\.json$/i.test(url)
+            ? 'config'
+            : 'image');
+    const relPath = getOpfsRelativePath(inferredCategory, url);
+    const opfsFile = await getOpfsFile(relPath);
+    if (opfsFile) return opfsFile;
+  }
+
+  if (typeof caches !== 'undefined') {
+    const cache = await caches.open(ASSET_CACHE_NAME).catch(() => null);
+    if (cache) {
+      const matched = await cache.match(url).catch(() => undefined);
+      if (matched) {
+        const blob = await matched.blob();
+        if (blob.size > 0) return blob;
+      }
+    }
+  }
+
+  return null;
+}
+
+export async function getLocalCacheStats(): Promise<LocalCacheStats> {
+  const [stored, quota] = await Promise.all([
+    idbGet<StoredManifestMeta>(STORE_META, 'manifest'),
+    getStorageQuotaInfo(),
+  ]);
+
+  const storageMode: StorageEngineMode = quota.opfsSupported
+    ? 'opfs+cache'
+    : 'cache';
+  const categories = emptyCategoryBreakdown();
+
+  if (!stored || !stored.files) {
+    return {
+      version: null,
+      cachedFileCount: 0,
+      totalBytes: 0,
+      lastSyncedAt: null,
+      persistentGranted: quota.persistentGranted,
+      opfsActive: quota.opfsSupported,
+      storageMode,
+      quota,
+      categories,
+    };
+  }
+
+  let computedBytes = 0;
+  const entries = Object.values(stored.files);
+  for (const meta of entries) {
+    const cat: AssetCategory =
+      meta.category === 'audio' ||
+      meta.category === 'video' ||
+      meta.category === 'config'
+        ? meta.category
+        : 'image';
+    const sz = Math.max(0, Number(meta.size || 0));
+    categories[cat].count += 1;
+    categories[cat].bytes += sz;
+    computedBytes += sz;
+  }
+
+  return {
+    version: stored.version,
+    cachedFileCount: entries.length,
+    totalBytes: computedBytes || stored.totalBytes || 0,
+    lastSyncedAt: stored.lastSyncedAt || null,
+    persistentGranted: quota.persistentGranted,
+    opfsActive: quota.opfsSupported,
+    storageMode,
+    quota,
+    categories,
+  };
+}
+
+export async function clearLocalAssetCache(): Promise<void> {
+  await Promise.all([
+    typeof caches !== 'undefined'
+      ? caches.delete(ASSET_CACHE_NAME).catch(() => {})
+      : Promise.resolve(),
+    clearOpfsRoot().catch(() => {}),
+    idbSet(STORE_META, 'manifest', null),
+    idbSet(STORE_CONFIGS, 'game-parameters', null),
+  ]);
+}
+
+export async function checkAndDownloadAssets(
+  onProgress: (progress: SyncProgress) => void,
+  options?: { forceCheck?: boolean },
+): Promise<SyncProgress> {
+  void requestPersistentStorage();
+
+  const [storedMeta, quotaBefore] = await Promise.all([
+    idbGet<StoredManifestMeta>(STORE_META, 'manifest'),
+    getStorageQuotaInfo(),
+  ]);
+
+  const opfsSupported = quotaBefore.opfsSupported;
+  const storageMode: StorageEngineMode = opfsSupported ? 'opfs+cache' : 'cache';
+  const previousFiles = storedMeta?.files ?? {};
+
+  onProgress({
+    statusText: 'ვერსიისა და ლოკალური დისკის შემოწმება...',
+    progressPercent: 4,
+    downloadedBytes: 0,
+    totalBytes: storedMeta?.totalBytes ?? 0,
+    completedFiles: 0,
+    totalFiles: Object.keys(previousFiles).length,
+    currentCategory: 'manifest',
+    activeSource: 'cache',
+    storageMode,
+    bytesPerSec: 0,
+    etaSeconds: null,
+    version: storedMeta?.version ?? '—',
+    isComplete: false,
+    wasUpToDate: false,
+  });
+
+  const fetched = await fetchVersionManifestHybrid();
+
+  // Offline / unreachable handling
+  if (!fetched) {
+    if (storedMeta && Object.keys(previousFiles).length > 0) {
+      const offlineDone: SyncProgress = {
+        statusText: 'ოფლაინ რეჟიმი — იტვირთება ლოკალური დისკიდან',
+        progressPercent: 100,
+        downloadedBytes: storedMeta.totalBytes,
+        totalBytes: storedMeta.totalBytes,
+        completedFiles: Object.keys(previousFiles).length,
+        totalFiles: Object.keys(previousFiles).length,
+        currentCategory: 'done',
+        activeSource: 'cache',
+        storageMode,
+        bytesPerSec: 0,
+        etaSeconds: 0,
+        version: storedMeta.version,
+        isComplete: true,
+        wasUpToDate: true,
+        canContinueOffline: true,
+      };
+      onProgress(offlineDone);
+      return offlineDone;
+    }
+
+    const failedState: SyncProgress = {
+      statusText: 'ვერ მოხერხდა სერვერთან ან GitHub-თან დაკავშირება.',
+      progressPercent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      completedFiles: 0,
+      totalFiles: 0,
+      currentCategory: 'manifest',
+      activeSource: 'server',
+      storageMode,
+      bytesPerSec: 0,
+      etaSeconds: null,
+      version: '—',
+      isComplete: false,
+      wasUpToDate: false,
+      hasError: true,
+      errorMessage:
+        'შეამოწმეთ ინტერნეტ-კავშირი და სცადეთ თავიდან რესურსების ჩამოსატვირთად.',
+      canContinueOffline: false,
+    };
+    onProgress(failedState);
+    return failedState;
+  }
+
+  const { manifest, source: manifestSource } = fetched;
+  const assets = manifest.assets;
+  const totalFiles = assets.length;
+  const totalBytes =
+    manifest.totalBytes || assets.reduce((acc, a) => acc + (a.size || 0), 0);
+  const githubBaseUrl = manifest.githubBaseUrl || DEFAULT_GITHUB_RAW_BASE;
+
+  const cache =
+    typeof caches !== 'undefined'
+      ? await caches.open(ASSET_CACHE_NAME).catch(() => null)
+      : null;
+
+  // Determine which assets are already intact on disk (Resumable SHA-256 delta check)
+  const toDownload: ManifestAssetEntry[] = [];
+  const nextFiles: Record<string, StoredFileMeta> = {};
+  let baselineBytes = 0;
+  let completedFiles = 0;
+
+  for (const asset of assets) {
+    const prev = previousFiles[asset.url];
+    const opfsPath = getOpfsRelativePath(asset.category, asset.url);
+    const opfsOnly = isOpfsOnlyAsset(asset, opfsSupported);
+    let intact = false;
+
+    if (!options?.forceCheck && prev && prev.hash === asset.hash) {
+      if (opfsOnly) {
+        intact = await hasOpfsFile(opfsPath);
+      } else {
+        const hasCache = cache
+          ? Boolean(await cache.match(asset.url).catch(() => undefined))
+          : false;
+        const hasOpfs = opfsSupported ? await hasOpfsFile(opfsPath) : true;
+        intact = (cache ? hasCache : true) && hasOpfs;
+      }
+    }
+
+    if (intact && prev) {
+      nextFiles[asset.url] = {
+        ...prev,
+        opfsPath: opfsSupported ? opfsPath : prev.opfsPath,
+        storedInOpfs: opfsSupported,
+        storedInCache: !opfsOnly && Boolean(cache),
+      };
+      baselineBytes += asset.size;
+      completedFiles += 1;
+    } else {
+      toDownload.push(asset);
+    }
+  }
+
+  const resumedFiles = completedFiles;
+
+  // Fast path: everything is already intact on local disk with matching hashes
+  if (toDownload.length === 0) {
+    await idbSet(STORE_META, 'manifest', {
+      version: manifest.version,
+      lastSyncedAt: Date.now(),
+      totalBytes,
+      files: nextFiles,
+    } satisfies StoredManifestMeta);
+
+    const upToDateState: SyncProgress = {
+      statusText: 'ლოკალური დისკის რესურსები განახლებულია',
+      progressPercent: 100,
+      downloadedBytes: totalBytes,
+      totalBytes,
+      completedFiles: totalFiles,
+      totalFiles,
+      currentCategory: 'done',
+      activeSource: 'cache',
+      storageMode,
+      bytesPerSec: 0,
+      etaSeconds: 0,
+      version: manifest.version,
+      isComplete: true,
+      wasUpToDate: true,
+    };
+    onProgress(upToDateState);
+    return upToDateState;
+  }
+
+  // Pre-flight disk quota verification before downloading potentially large packs
+  const requiredDownloadBytes = toDownload.reduce(
+    (sum, item) => sum + Math.max(0, item.size || 0),
+    0,
+  );
+  // Require ~5% headroom (or dual-store factor for non-video assets when both OPFS+Cache are used)
+  const estimatedDiskNeed = toDownload.reduce((sum, item) => {
+    const sz = Math.max(0, item.size || 0);
+    return sum + (isOpfsOnlyAsset(item, opfsSupported) ? sz : opfsSupported && cache ? sz * 2 : sz);
+  }, 0);
+  const safetyRequiredBytes = Math.round(estimatedDiskNeed * 1.05);
+
+  if (
+    quotaBefore.quotaBytes > 0 &&
+    requiredDownloadBytes > 0 &&
+    quotaBefore.availableBytes < safetyRequiredBytes
+  ) {
+    const lowSpaceState: SyncProgress = {
+      statusText: 'მოწყობილობის დისკზე საკმარისი ადგილი არ არის.',
+      progressPercent: Math.round((baselineBytes / Math.max(1, totalBytes)) * 100),
+      downloadedBytes: baselineBytes,
+      totalBytes,
+      completedFiles,
+      totalFiles,
+      currentCategory: 'manifest',
+      activeSource: manifestSource,
+      storageMode,
+      bytesPerSec: 0,
+      etaSeconds: null,
+      version: manifest.version,
+      isComplete: false,
+      wasUpToDate: false,
+      hasError: true,
+      insufficientSpace: true,
+      requiredBytes: safetyRequiredBytes,
+      availableBytes: quotaBefore.availableBytes,
+      errorMessage: `საჭიროა ${formatBytesHuman(safetyRequiredBytes)}, ხოლო ბრაუზერის საცავში თავისუფალია ${formatBytesHuman(quotaBefore.availableBytes)}. გაათავისუფლეთ ადგილი მოწყობილობაზე და სცადეთ თავიდან.`,
+      canContinueOffline: Object.keys(previousFiles).length > 0,
+    };
+    onProgress(lowSpaceState);
+    return lowSpaceState;
+  }
+
+  let usedServer = manifestSource === 'server';
+  let usedGithub = manifestSource === 'github';
+  let failedCount = 0;
+  let liveSessionBytes = 0;
+  let lastProgressEmitMs = 0;
+
+  // Sliding window for accurate live download speed (MB/s) & ETA
+  const speedWindow: Array<{ t: number; bytes: number }> = [];
+  const computeSpeedAndEta = (
+    currentDownloaded: number,
+  ): { bytesPerSec: number; etaSeconds: number | null } => {
+    const now = performance.now();
+    const cutoff = now - 3000;
+    while (speedWindow.length > 0 && speedWindow[0].t < cutoff) {
+      speedWindow.shift();
+    }
+    if (speedWindow.length === 0) {
+      return { bytesPerSec: 0, etaSeconds: null };
+    }
+    const sumBytes = speedWindow.reduce((s, item) => s + item.bytes, 0);
+    const elapsedMs = Math.max(250, now - speedWindow[0].t);
+    const bytesPerSec = Math.round((sumBytes / elapsedMs) * 1000);
+    const remaining = Math.max(0, totalBytes - currentDownloaded);
+    const etaSeconds =
+      bytesPerSec > 0 ? Math.max(1, Math.ceil(remaining / bytesPerSec)) : null;
+    return { bytesPerSec, etaSeconds };
+  };
+
+  const resolveActiveSource = (): SyncSource => {
+    if (usedServer && usedGithub) return 'hybrid';
+    if (usedGithub) return 'github';
+    return 'server';
+  };
+
+  const emitProgress = (category: AssetCategory, force = false) => {
+    const now = performance.now();
+    if (!force && now - lastProgressEmitMs < 110) return;
+    lastProgressEmitMs = now;
+
+    const currentDownloaded = Math.min(
+      totalBytes,
+      baselineBytes + liveSessionBytes,
+    );
+    const { bytesPerSec, etaSeconds } = computeSpeedAndEta(currentDownloaded);
+    const pct = Math.min(
+      99,
+      Math.max(
+        5,
+        Math.round((currentDownloaded / Math.max(1, totalBytes)) * 100),
+      ),
+    );
+
+    onProgress({
+      statusText: categoryLabelKa(category),
+      progressPercent: pct,
+      downloadedBytes: currentDownloaded,
+      totalBytes,
+      completedFiles,
+      totalFiles,
+      currentCategory: category,
+      activeSource: resolveActiveSource(),
+      storageMode,
+      bytesPerSec,
+      etaSeconds,
+      resumedFiles,
+      version: manifest.version,
+      isComplete: false,
+      wasUpToDate: false,
+    });
+  };
+
+  // Serialized per-file IndexedDB checkpointing so interruptions never lose progress
+  let checkpointChain: Promise<void> = Promise.resolve();
+  const persistCheckpoint = () => {
+    const snapshotFiles = { ...nextFiles };
+    const snapshotBytes = Object.values(snapshotFiles).reduce(
+      (sum, f) => sum + (f.size || 0),
+      0,
+    );
+    checkpointChain = checkpointChain
+      .then(() =>
+        idbSet(STORE_META, 'manifest', {
+          version: storedMeta?.version ?? manifest.version,
+          lastSyncedAt: Date.now(),
+          totalBytes: snapshotBytes,
+          files: snapshotFiles,
+        } satisfies StoredManifestMeta),
+      )
+      .catch(() => {});
+  };
+
+  emitProgress(toDownload[0].category, true);
+
+  // Stream & persist missing/updated files with bounded concurrency
+  const queue = [...toDownload];
+  const workerCount = Math.min(4, queue.length);
+
+  const runWorker = async () => {
+    while (queue.length > 0) {
+      const asset = queue.shift();
+      if (!asset) break;
+
+      const opfsPath = getOpfsRelativePath(asset.category, asset.url);
+      const opfsOnly = isOpfsOnlyAsset(asset, opfsSupported);
+      let fileStreamedBytes = 0;
+
+      const onChunk = (chunkBytes: number) => {
+        fileStreamedBytes += chunkBytes;
+        liveSessionBytes += chunkBytes;
+        speedWindow.push({ t: performance.now(), bytes: chunkBytes });
+        emitProgress(asset.category, false);
+      };
+
+      try {
+        const opened = await openAssetResponseHybrid(asset, githubBaseUrl);
+        if (opened.source === 'server') usedServer = true;
+        if (opened.source === 'github') usedGithub = true;
+
+        let finalSize = 0;
+
+        if (opfsOnly && opened.response.body) {
+          // Pure streaming directly to OPFS disk (zero RAM spike for large videos/packs)
+          finalSize = await writeStreamToOpfs(
+            opfsPath,
+            opened.response.body,
+            onChunk,
+          );
+          if (finalSize <= 0) {
+            throw new Error(`Empty OPFS stream (${asset.url})`);
+          }
+        } else {
+          // Stream chunks with live speed telemetry, then persist to Cache Storage + OPFS
+          const blob = await readResponseToBlobWithProgress(
+            opened.response,
+            opened.contentType,
+            onChunk,
+          );
+          if (blob.size <= 0) {
+            throw new Error(`Empty response (${asset.url})`);
+          }
+          finalSize = blob.size;
+
+          if (cache && !opfsOnly) {
+            const responseToStore = new Response(blob, {
+              status: 200,
+              statusText: 'OK',
+              headers: {
+                'Content-Type': opened.contentType,
+                'Content-Length': String(blob.size),
+                'X-Feodalebi-Hash': asset.hash,
+                'X-Feodalebi-Source': opened.source,
+              },
+            });
+            await cache.put(asset.url, responseToStore);
+          }
+
+          if (opfsSupported) {
+            await writeBlobToOpfs(opfsPath, blob).catch((opfsErr) => {
+              console.warn(`OPFS write fallback for ${asset.url}:`, opfsErr);
+            });
+          }
+
+          if (
+            asset.category === 'config' &&
+            asset.url.endsWith('game-parameters.json')
+          ) {
+            try {
+              const text = await blob.text();
+              const parsedJson = JSON.parse(text);
+              await idbSet(STORE_CONFIGS, 'game-parameters', parsedJson);
+            } catch {
+              // Non-fatal JSON parse failure
+            }
+          }
+        }
+
+        // Reconcile any minor difference between manifest expected size and actual streamed size
+        if (fileStreamedBytes < asset.size) {
+          liveSessionBytes += asset.size - fileStreamedBytes;
+        }
+
+        nextFiles[asset.url] = {
+          hash: asset.hash,
+          size: finalSize || asset.size,
+          cachedAt: Date.now(),
+          source: opened.source,
+          category: asset.category,
+          opfsPath: opfsSupported ? opfsPath : undefined,
+          storedInOpfs: opfsSupported,
+          storedInCache: !opfsOnly && Boolean(cache),
+        };
+
+        // Immediately checkpoint this file in IndexedDB so resume picks up right here
+        persistCheckpoint();
+      } catch (err) {
+        console.warn(`Failed to sync asset ${asset.url}:`, err);
+        failedCount += 1;
+        // Roll back partial bytes from failed attempt
+        liveSessionBytes = Math.max(0, liveSessionBytes - fileStreamedBytes);
+        if (previousFiles[asset.url]) {
+          nextFiles[asset.url] = previousFiles[asset.url];
+        }
+      } finally {
+        completedFiles += 1;
+        emitProgress(asset.category, true);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  await checkpointChain;
+
+  // Prune obsolete files from both Cache Storage and OPFS so old versions don't bloat disk
+  if (cache) {
+    const validCacheUrls = new Set(
+      assets
+        .filter((a) => !isOpfsOnlyAsset(a, opfsSupported))
+        .map((a) => new URL(a.url, window.location.origin).href),
+    );
+    try {
+      const existingRequests = await cache.keys();
+      for (const req of existingRequests) {
+        if (!validCacheUrls.has(req.url)) {
+          await cache.delete(req);
+        }
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  if (opfsSupported) {
+    const validOpfsPaths = new Set(
+      assets.map((a) => getOpfsRelativePath(a.category, a.url)),
+    );
+    await pruneOpfsFiles(validOpfsPaths).catch(() => {});
+  }
+
+  // Finalize persisted metadata
+  if (Object.keys(nextFiles).length > 0) {
+    const finalStoredBytes = Object.values(nextFiles).reduce(
+      (sum, f) => sum + (f.size || 0),
+      0,
+    );
+    await idbSet(STORE_META, 'manifest', {
+      version:
+        failedCount === 0
+          ? manifest.version
+          : storedMeta?.version ?? manifest.version,
+      lastSyncedAt: Date.now(),
+      totalBytes: finalStoredBytes || totalBytes,
+      files: nextFiles,
+    } satisfies StoredManifestMeta);
+  }
+
+  if (failedCount > 0 && Object.keys(nextFiles).length === 0) {
+    const errState: SyncProgress = {
+      statusText: 'რესურსების ჩამოტვირთვა შეწყდა.',
+      progressPercent: 0,
+      downloadedBytes: 0,
+      totalBytes,
+      completedFiles: 0,
+      totalFiles,
+      currentCategory: 'manifest',
+      activeSource: resolveActiveSource(),
+      storageMode,
+      bytesPerSec: 0,
+      etaSeconds: null,
+      version: manifest.version,
+      isComplete: false,
+      wasUpToDate: false,
+      hasError: true,
+      errorMessage: `ვერ ჩამოიტვირთა ${failedCount} ფაილი. სცადეთ თავიდან.`,
+      canContinueOffline: false,
+    };
+    onProgress(errState);
+    return errState;
+  }
+
+  const finalState: SyncProgress = {
+    statusText:
+      failedCount > 0
+        ? `სინქრონიზაცია დასრულდა (${failedCount} ფაილი გადაიდო)`
+        : opfsSupported
+          ? 'ყველა რესურსი შენახულია ლოკალურ OPFS დისკზე'
+          : 'ყველა რესურსი შენახულია მოწყობილობაზე',
+    progressPercent: 100,
+    downloadedBytes: totalBytes,
+    totalBytes,
+    completedFiles: totalFiles,
+    totalFiles,
+    currentCategory: 'done',
+    activeSource: resolveActiveSource(),
+    storageMode,
+    bytesPerSec: 0,
+    etaSeconds: 0,
+    version: manifest.version,
+    isComplete: true,
+    wasUpToDate: false,
+  };
+  onProgress(finalState);
+  return finalState;
+}

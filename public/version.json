@@ -1,0 +1,179 @@
+{
+  "version": "2.0.0-af5bdc3d",
+  "baseVersion": "2.0.0",
+  "buildTimestamp": 1796731876968,
+  "minClientVersion": "1.0.0",
+  "githubBaseUrl": "https://raw.githubusercontent.com/abashidze-giorgi/samefo/main",
+  "totalBytes": 12122299,
+  "assetCount": 21,
+  "assets": [
+    {
+      "id": "image:adjara_academy_1796536069893.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_academy_1796536069893.jpg",
+      "githubPath": "src/assets/images/adjara_academy_1796536069893.jpg",
+      "size": 740950,
+      "hash": "0c3cd8c4be71526f"
+    },
+    {
+      "id": "image:adjara_archer_barracks_1796536071252.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_archer_barracks_1796536071252.jpg",
+      "githubPath": "src/assets/images/adjara_archer_barracks_1796536071252.jpg",
+      "size": 738667,
+      "hash": "931706b68c30a7a8"
+    },
+    {
+      "id": "image:adjara_cavalry_barracks_1796536071811.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_cavalry_barracks_1796536071811.jpg",
+      "githubPath": "src/assets/images/adjara_cavalry_barracks_1796536071811.jpg",
+      "size": 759000,
+      "hash": "300762eca68d7395"
+    },
+    {
+      "id": "image:adjara_farm_1796535402500.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_farm_1796535402500.jpg",
+      "githubPath": "src/assets/images/adjara_farm_1796535402500.jpg",
+      "size": 563819,
+      "hash": "84f8dce60307a266"
+    },
+    {
+      "id": "image:adjara_house_1796536067844.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_house_1796536067844.jpg",
+      "githubPath": "src/assets/images/adjara_house_1796536067844.jpg",
+      "size": 657925,
+      "hash": "c4964ff1e07cca6f"
+    },
+    {
+      "id": "image:adjara_infantry_barracks_1796536070065.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_infantry_barracks_1796536070065.jpg",
+      "githubPath": "src/assets/images/adjara_infantry_barracks_1796536070065.jpg",
+      "size": 635584,
+      "hash": "4fda19f4e9911daa"
+    },
+    {
+      "id": "image:adjara_infantry_barracks_melee_1796536919782.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_infantry_barracks_melee_1796536919782.jpg",
+      "githubPath": "src/assets/images/adjara_infantry_barracks_melee_1796536919782.jpg",
+      "size": 639023,
+      "hash": "944d7ea59e673f9a"
+    },
+    {
+      "id": "image:adjara_landscape_concept_1796535406730.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_landscape_concept_1796535406730.jpg",
+      "githubPath": "src/assets/images/adjara_landscape_concept_1796535406730.jpg",
+      "size": 1054070,
+      "hash": "a0e4f22bf7fa026a"
+    },
+    {
+      "id": "image:adjara_mine_1796535401723.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_mine_1796535401723.jpg",
+      "githubPath": "src/assets/images/adjara_mine_1796535401723.jpg",
+      "size": 607584,
+      "hash": "acbaaf47ec3337bf"
+    },
+    {
+      "id": "image:adjara_samamasakhliso_1796535398782.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_samamasakhliso_1796535398782.jpg",
+      "githubPath": "src/assets/images/adjara_samamasakhliso_1796535398782.jpg",
+      "size": 748017,
+      "hash": "efe41b4625526d3a"
+    },
+    {
+      "id": "image:adjara_smithy_1796535404172.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_smithy_1796535404172.jpg",
+      "githubPath": "src/assets/images/adjara_smithy_1796535404172.jpg",
+      "size": 585540,
+      "hash": "951aa34eaf935aa5"
+    },
+    {
+      "id": "image:adjara_warehouse_1796535401712.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_warehouse_1796535401712.jpg",
+      "githubPath": "src/assets/images/adjara_warehouse_1796535401712.jpg",
+      "size": 725374,
+      "hash": "c19efe45f43cf965"
+    },
+    {
+      "id": "image:feodalebi_app_icon_1796731087711.jpg",
+      "category": "image",
+      "url": "/src/assets/images/feodalebi_app_icon_1796731087711.jpg",
+      "githubPath": "src/assets/images/feodalebi_app_icon_1796731087711.jpg",
+      "size": 440457,
+      "hash": "76a3d7255f9b5026"
+    },
+    {
+      "id": "image:feodalebi_title_fortress_1796493755787.jpg",
+      "category": "image",
+      "url": "/src/assets/images/feodalebi_title_fortress_1796493755787.jpg",
+      "githubPath": "src/assets/images/feodalebi_title_fortress_1796493755787.jpg",
+      "size": 1035162,
+      "hash": "619a11375a56472a"
+    },
+    {
+      "id": "image:unit_archer_1796539665846.jpg",
+      "category": "image",
+      "url": "/src/assets/images/unit_archer_1796539665846.jpg",
+      "githubPath": "src/assets/images/unit_archer_1796539665846.jpg",
+      "size": 379322,
+      "hash": "41a0f9a2e7ef034c"
+    },
+    {
+      "id": "image:unit_cavalry_1796539666230.jpg",
+      "category": "image",
+      "url": "/src/assets/images/unit_cavalry_1796539666230.jpg",
+      "githubPath": "src/assets/images/unit_cavalry_1796539666230.jpg",
+      "size": 394051,
+      "hash": "42c759e5521f716a"
+    },
+    {
+      "id": "image:unit_spearman_1796539664678.jpg",
+      "category": "image",
+      "url": "/src/assets/images/unit_spearman_1796539664678.jpg",
+      "githubPath": "src/assets/images/unit_spearman_1796539664678.jpg",
+      "size": 375703,
+      "hash": "3eaeae3f27a265b6"
+    },
+    {
+      "id": "image:unit_swordsman_1796539663660.jpg",
+      "category": "image",
+      "url": "/src/assets/images/unit_swordsman_1796539663660.jpg",
+      "githubPath": "src/assets/images/unit_swordsman_1796539663660.jpg",
+      "size": 377048,
+      "hash": "30a52bc5654474ed"
+    },
+    {
+      "id": "image:unit_worker_female_1796539662609.jpg",
+      "category": "image",
+      "url": "/src/assets/images/unit_worker_female_1796539662609.jpg",
+      "githubPath": "src/assets/images/unit_worker_female_1796539662609.jpg",
+      "size": 324428,
+      "hash": "c8b6bb8e9db0c4f2"
+    },
+    {
+      "id": "image:unit_worker_male_1796539659951.jpg",
+      "category": "image",
+      "url": "/src/assets/images/unit_worker_male_1796539659951.jpg",
+      "githubPath": "src/assets/images/unit_worker_male_1796539659951.jpg",
+      "size": 306021,
+      "hash": "7771f67f92f59db8"
+    },
+    {
+      "id": "config:game-parameters.json",
+      "category": "config",
+      "url": "/config/game-parameters.json",
+      "githubPath": "config/game-parameters.json",
+      "size": 34554,
+      "hash": "73a0905531e1e81d"
+    }
+  ]
+}

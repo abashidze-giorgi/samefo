@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ka">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>ფეოდალები — შუასაუკუნეების საქართველოს სტრატეგია</title>
+    <meta
+      name="description"
+      content="შუასაუკუნეების საქართველოს მოდულური 2.5D იზომეტრიული მულტიფლეიერ სტრატეგია ადმინის რედაქტორით, ცოცხალი პარამეტრების მართვითა და სავაზირეო შეფასებით."
+    />
+    <meta property="og:title" content="ფეოდალები — შუასაუკუნეების საქართველოს სტრატეგია" />
+    <meta
+      property="og:description"
+      content="შუასაუკუნეების საქართველოს მოდულური 2.5D იზომეტრიული მულტიფლეიერ სტრატეგია."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+Georgian:wght@400;600;700&family=Noto+Serif+Georgian:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <meta name="theme-color" content="#1B241E" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="ფეოდალები" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <script>
+      // Capture beforeinstallprompt early before React mounts so it is never missed
+      window.__feodalebiDeferredPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (event) {
+        event.preventDefault();
+        window.__feodalebiDeferredPrompt = event;
+        window.dispatchEvent(new CustomEvent('feodalebi:pwa-prompt-ready'));
+      });
+      window.addEventListener('appinstalled', function () {
+        window.__feodalebiDeferredPrompt = null;
+        window.dispatchEvent(new CustomEvent('feodalebi:pwa-installed'));
+      });
+    </script>
+  </head>
+  <body class="bg-[#1B241E] text-[#F2E9D8] antialiased selection:bg-[#9E2A2B] selection:text-[#F2E9D8]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

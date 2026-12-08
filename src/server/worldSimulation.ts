@@ -1,0 +1,3058 @@
+import type {
+  ActiveRaidInfo,
+  ClientCommand,
+  CombatEffect,
+  EntityInstance,
+  GameParameters,
+  GlobalRegionId,
+  PermanentMapElement,
+  PlayerState,
+  SavedEstateSnapshot,
+  TerrainType,
+  UnitCombatStance,
+  WorkerGender,
+  WorldSnapshot,
+} from '../core/types.ts';
+import {
+  addResources,
+  canAfford,
+  createStartingResources,
+  getBuildingFootprint,
+  getBuildingRadius,
+  getBuildingUpgradeCost,
+  getDefaultParameters,
+  getDefaultUnitStance,
+  getFootprintCells,
+  getTechBonusTotal,
+  hasNonZeroResources,
+  resolveDiplomaticRelation,
+  sanitizeParameters,
+  subtractResources,
+  UNIT_STANCE_LABELS,
+  validateBuildingPlacementShared,
+} from '../core/parameters.ts';
+import { registerAllModules } from '../core/modules/registerAllModules.ts';
+import { EntityRegistry } from '../core/registry/entityRegistry.ts';
+import {
+  getEffectiveTerrainAt,
+  getRaidEntryPoint,
+  getRemainingTileReserve,
+  getSpawnCenter,
+  isDepletableTerrain,
+  isOreDepositTerrain,
+  normalizeTerrainType,
+  tileKey,
+} from '../core/map/defaultTerrain.ts';
+import {
+  DEFAULT_REGION_ID,
+  DEFAULT_SECTOR_ID,
+  getSectorById,
+} from '../core/map/georgiaGlobalMap.ts';
+import { calculateCost } from '../core/actions/cost.action.ts';
+import { calculateBuildDuration } from '../core/actions/build.action.ts';
+import { calculateSpeed } from '../core/actions/speed.action.ts';
+import { calculateAttack } from '../core/actions/attack.action.ts';
+import { calculateProduction } from '../core/actions/production.action.ts';
+import { calculateGather } from '../core/actions/gather.action.ts';
+import { checkLimitsAndUnlocks } from '../core/actions/limits.action.ts';
+
+registerAllModules();
+
+const ADMIN_EMAIL = (
+  process.env.ADMIN_EMAIL ||
+  process.env.VITE_ADMIN_EMAIL ||
+  'gabashidze99@gmail.com'
+).toLowerCase();
+
+let nextIdCounter = 1;
+function genId(prefix: string): string {
+  nextIdCounter += 1;
+  return `${prefix}_${Date.now().toString(36)}_${nextIdCounter}`;
+}
+
+export class WorldSimulationEngine {
+  private parameters: GameParameters;
+  private tick = 0;
+  private paused = false;
+  private speed = 1;
+  private sectorId: string;
+  private regionId: GlobalRegionId;
+  private estateOwnerUid: string | null = null;
+  private estateOwnerName: string | null = null;
+  private mapSeed: number;
+  private terrainOverrides: Record<string, TerrainType> = {};
+  private tileReserves: Record<string, number> = {};
+  private players: Record<string, PlayerState> = {};
+  private entities: Record<string, EntityInstance> = {};
+  private recentEffects: CombatEffect[] = [];
+  private activeRaid: ActiveRaidInfo | null = null;
+  private bootstrapped = false;
+  private hydratedFromSave = false;
+
+  constructor(
+    initialParams?: GameParameters,
+    sectorId: string = DEFAULT_SECTOR_ID,
+    regionId: GlobalRegionId = DEFAULT_REGION_ID,
+  ) {
+    this.parameters = sanitizeParameters(initialParams ?? getDefaultParameters());
+    this.sectorId = sectorId;
+    this.regionId = regionId;
+    const secDef = getSectorById(sectorId);
+    this.mapSeed = secDef.defaultSeed || this.parameters.mapGeneration.seed || 1011;
+  }
+
+  public getSectorId(): string {
+    return this.sectorId;
+  }
+
+  public getEstateOwnerUid(): string | null {
+    return this.estateOwnerUid;
+  }
+
+  public getParameters(): GameParameters {
+    return this.parameters;
+  }
+
+  private terrainAt(x: number, y: number): TerrainType {
+    return getEffectiveTerrainAt(
+      x,
+      y,
+      this.parameters.general.mapWidth,
+      this.parameters.general.mapHeight,
+      this.terrainOverrides,
+      this.mapSeed,
+      this.parameters.mapGeneration,
+      this.regionId,
+    );
+  }
+
+  public getSnapshot(): WorldSnapshot {
+    return {
+      tick: this.tick,
+      paused: this.paused,
+      speed: this.speed,
+      sectorId: this.sectorId,
+      regionId: this.regionId,
+      estateOwnerUid: this.estateOwnerUid,
+      estateOwnerName: this.estateOwnerName,
+      mapSeed: this.mapSeed,
+      mapWidth: this.parameters.general.mapWidth,
+      mapHeight: this.parameters.general.mapHeight,
+      terrainOverrides: { ...this.terrainOverrides },
+      tileReserves: { ...this.tileReserves },
+      players: this.players,
+      entities: this.entities,
+      recentEffects: this.recentEffects,
+      activeRaid: this.activeRaid,
+      parameters: this.parameters,
+    };
+  }
+
+  public isAdminCredentials(email: string, emailVerified: boolean): boolean {
+    return emailVerified && email.toLowerCase() === ADMIN_EMAIL;
+  }
+
+  public hydrateFromSavedEstate(saved: SavedEstateSnapshot): boolean {
+    if (this.hydratedFromSave || Object.keys(this.entities).length > 0) {
+      return false;
+    }
+    if (!saved || !saved.ownerUid) return false;
+
+    this.sectorId = saved.sectorId || this.sectorId;
+    this.regionId = saved.regionId || this.regionId;
+    this.estateOwnerUid = saved.ownerUid;
+    this.estateOwnerName = saved.ownerName || 'ფეოდალი';
+    if (Number.isFinite(saved.mapSeed) && saved.mapSeed > 0) {
+      this.mapSeed = Math.round(saved.mapSeed);
+    }
+
+    const cleanOverrides: Record<string, TerrainType> = {};
+    for (const [k, v] of Object.entries(saved.terrainOverrides ?? {})) {
+      cleanOverrides[k] = normalizeTerrainType(v);
+    }
+    this.terrainOverrides = cleanOverrides;
+
+    const cleanReserves: Record<string, number> = {};
+    for (const [k, v] of Object.entries(saved.tileReserves ?? {})) {
+      if (Number.isFinite(v) && v >= 0) {
+        cleanReserves[k] = Math.round(v);
+      }
+    }
+    this.tileReserves = cleanReserves;
+
+    const spawn = getSpawnCenter(
+      this.parameters.general.mapWidth,
+      this.parameters.general.mapHeight,
+    );
+    this.players[saved.ownerUid] = {
+      uid: saved.ownerUid,
+      displayName: saved.ownerName || 'ფეოდალი',
+      color: saved.houseColor || this.parameters.factions.playerHouseColors[0] || '#9E2A2B',
+      regionalStyle:
+        this.regionId ??
+        this.parameters.general.defaultRegionalStyle ??
+        'adjara',
+      isAdmin: false,
+      connected: false,
+      resources: {
+        ...createStartingResources(this.parameters),
+        ...(saved.resources ?? {}),
+      },
+      researchedTechs: Array.isArray(saved.researchedTechs) ? [...saved.researchedTechs] : [],
+      alliedUids: [],
+      spawnX: Number.isFinite(saved.spawnX) ? saved.spawnX : spawn.x,
+      spawnY: Number.isFinite(saved.spawnY) ? saved.spawnY : spawn.y,
+      joinedAt: saved.savedAtMs || Date.now(),
+    };
+
+    const maxW = this.parameters.general.mapWidth - 1;
+    const maxH = this.parameters.general.mapHeight - 1;
+    const farmMax = this.parameters.mapGeneration.farmEconomy.initialFoodReserve;
+    for (const rawEnt of saved.entities ?? []) {
+      if (!rawEnt || !rawEnt.id || !rawEnt.moduleId) continue;
+      const isFarm = rawEnt.entityType === 'building' && rawEnt.moduleId === 'farm';
+      const uParams =
+        rawEnt.entityType === 'unit' ? this.parameters.units[rawEnt.moduleId] : undefined;
+      const clampedX = clamp(rawEnt.x, 0, maxW);
+      const clampedY = clamp(rawEnt.y, 0, maxH);
+      this.entities[rawEnt.id] = {
+        ...rawEnt,
+        x: clampedX,
+        y: clampedY,
+        stance:
+          rawEnt.entityType === 'unit'
+            ? (rawEnt.stance ?? getDefaultUnitStance(uParams?.branch))
+            : undefined,
+        stanceAnchor:
+          rawEnt.entityType === 'unit'
+            ? (rawEnt.stanceAnchor ?? { x: clampedX, y: clampedY })
+            : undefined,
+        farmFoodMax: isFarm ? (rawEnt.farmFoodMax ?? farmMax) : rawEnt.farmFoodMax,
+        farmFoodRemaining: isFarm
+          ? (rawEnt.farmFoodRemaining ?? farmMax)
+          : rawEnt.farmFoodRemaining,
+        farmDepleted: isFarm ? Boolean(rawEnt.farmDepleted) : rawEnt.farmDepleted,
+        reseeding: rawEnt.reseeding ?? null,
+        trainingQueue: Array.isArray(rawEnt.trainingQueue) ? rawEnt.trainingQueue : [],
+      };
+    }
+
+    this.hydratedFromSave = true;
+    return true;
+  }
+
+  public handlePlayerJoin(
+    uid: string,
+    displayName: string,
+    email: string,
+    emailVerified: boolean,
+  ): { player: PlayerState; isNew: boolean } {
+    const isAdmin = this.isAdminCredentials(email, emailVerified);
+    if (!this.estateOwnerUid) {
+      this.estateOwnerUid = uid;
+      this.estateOwnerName = displayName || 'ფეოდალი';
+    }
+
+    const existing = this.players[uid];
+    if (existing) {
+      existing.connected = true;
+      existing.displayName = displayName || existing.displayName;
+      existing.isAdmin = isAdmin;
+      if (this.estateOwnerUid === uid) {
+        this.estateOwnerName = existing.displayName;
+      }
+      return { player: existing, isNew: false };
+    }
+
+    const playerIndex = Object.keys(this.players).length;
+    const colors = this.parameters.factions.playerHouseColors;
+    const color = colors[playerIndex % colors.length] || '#9E2A2B';
+    const spawn = this.pickSpawnPoint(playerIndex);
+
+    const player: PlayerState = {
+      uid,
+      displayName: displayName || 'ფეოდალი',
+      color,
+      regionalStyle:
+        this.regionId ??
+        this.parameters.general.defaultRegionalStyle ??
+        'adjara',
+      isAdmin,
+      connected: true,
+      resources: createStartingResources(this.parameters),
+      researchedTechs: [],
+      alliedUids: [],
+      spawnX: spawn.x,
+      spawnY: spawn.y,
+      joinedAt: Date.now(),
+    };
+
+    this.players[uid] = player;
+    this.spawnInitialWorkersForPlayer(player);
+
+    return { player, isNew: true };
+  }
+
+  public enterAsRaider(
+    attackerUid: string,
+    attackerName: string,
+    email: string,
+    emailVerified: boolean,
+    raidForce?: Array<{ moduleId: string; count: number }>,
+  ): { entryX: number; entryY: number } {
+    const isAdmin = this.isAdminCredentials(email, emailVerified);
+    const entry = getRaidEntryPoint(
+      this.parameters.general.mapWidth,
+      this.parameters.general.mapHeight,
+    );
+
+    const existing = this.players[attackerUid];
+    if (existing) {
+      existing.connected = true;
+      existing.displayName = attackerName || existing.displayName;
+      existing.isAdmin = isAdmin;
+      existing.spawnX = entry.x;
+      existing.spawnY = entry.y;
+    } else {
+      this.players[attackerUid] = {
+        uid: attackerUid,
+        displayName: attackerName || 'ლაშქარი',
+        color: this.parameters.factions.enemyColor || '#DC2626',
+        regionalStyle:
+          this.regionId ??
+          this.parameters.general.defaultRegionalStyle ??
+          'adjara',
+        isAdmin,
+        connected: true,
+        resources: createStartingResources(this.parameters),
+        researchedTechs: [],
+        alliedUids: [],
+        spawnX: entry.x,
+        spawnY: entry.y,
+        joinedAt: Date.now(),
+      };
+    }
+
+    // Clear any stale units of this attacker before deploying fresh expedition
+    const existingAttackerUnits = Object.values(this.entities).filter(
+      (e) => e.ownerUid === attackerUid && e.entityType === 'unit',
+    );
+    if (existingAttackerUnits.length === 0) {
+      const force =
+        raidForce && raidForce.length > 0
+          ? raidForce
+          : [
+              { moduleId: 'swordsman', count: 5 },
+              { moduleId: 'archer', count: 4 },
+              { moduleId: 'cavalry', count: 3 },
+            ];
+      const attackerPlayer = this.players[attackerUid];
+      for (const group of force) {
+        const uParams = this.parameters.units[group.moduleId];
+        if (!uParams) continue;
+        const count = Math.max(1, Math.min(20, Math.round(group.count)));
+        for (let i = 0; i < count; i++) {
+          const spot = this.findFreeSpawnNear(entry.x, entry.y, group.moduleId);
+          const id = genId('raid');
+          this.entities[id] = {
+            id,
+            moduleId: group.moduleId,
+            entityType: 'unit',
+            ownerUid: attackerUid,
+            ownerName: attackerPlayer.displayName,
+            faction: 'player',
+            regionalStyle: attackerPlayer.regionalStyle,
+            color: attackerPlayer.color,
+            x: spot.x,
+            y: spot.y,
+            hp: uParams.maxHp,
+            maxHp: uParams.maxHp,
+            level: 1,
+            completed: true,
+            buildProgress: 1,
+            stance: getDefaultUnitStance(uParams.branch),
+            stanceAnchor: { x: spot.x, y: spot.y },
+            upgrading: null,
+            researching: null,
+            carriedResource: null,
+            carriedAmount: 0,
+            attackCooldown: 0,
+            productionTimer: 0,
+            gatherTimer: 0,
+            trainingQueue: [],
+          };
+        }
+      }
+    }
+
+    this.activeRaid = {
+      attackerUid,
+      attackerName: attackerName || 'ფეოდალი',
+      startedAt: Date.now(),
+    };
+    return { entryX: entry.x, entryY: entry.y };
+  }
+
+  public retreatRaider(attackerUid: string): void {
+    if (attackerUid !== this.estateOwnerUid) {
+      for (const [id, ent] of Object.entries(this.entities)) {
+        if (ent.ownerUid === attackerUid && ent.entityType === 'unit') {
+          delete this.entities[id];
+        }
+      }
+      if (this.players[attackerUid]) {
+        this.players[attackerUid].connected = false;
+      }
+    }
+    if (this.activeRaid?.attackerUid === attackerUid) {
+      this.activeRaid = null;
+    }
+  }
+
+  public handlePlayerDisconnect(uid: string): void {
+    if (this.players[uid]) {
+      this.players[uid].connected = false;
+    }
+    if (this.activeRaid?.attackerUid === uid) {
+      this.retreatRaider(uid);
+    }
+  }
+
+  private pickSpawnPoint(index: number): { x: number; y: number } {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    if (index === 0) {
+      return getSpawnCenter(w, h);
+    }
+    return getRaidEntryPoint(w, h);
+  }
+
+  private getEffectiveCarryCapacity(ownerUid: string, unitModuleId: string): number {
+    const uParams = this.parameters.units[unitModuleId];
+    const base = Math.max(1, uParams?.carryCapacity ?? 25);
+    const techs = this.players[ownerUid]?.researchedTechs ?? [];
+    const flatBonus = getTechBonusTotal(techs, 'carry_capacity_flat', this.parameters);
+    return Math.max(1, Math.round(base + flatBonus));
+  }
+
+  private computeBuildingMaxHp(
+    buildingModuleId: string,
+    level: number,
+    ownerUid: string,
+  ): number {
+    const bParams = this.parameters.buildings[buildingModuleId];
+    if (!bParams) return 200;
+    const lvl = Math.max(1, level || 1);
+    const levelMult = 1 + ((lvl - 1) * (bParams.hpBonusPerLevelPercent || 0)) / 100;
+    const techs = this.players[ownerUid]?.researchedTechs ?? [];
+    const techPct = getTechBonusTotal(techs, 'building_hp_percent', this.parameters);
+    return Math.max(20, Math.round(bParams.maxHp * levelMult * (1 + techPct / 100)));
+  }
+
+  private validateBuildingPlacement(
+    gx: number,
+    gy: number,
+    buildingModuleId: string,
+  ): { ok: boolean; error?: string } {
+    return validateBuildingPlacementShared({
+      gx,
+      gy,
+      buildingModuleId,
+      mapWidth: this.parameters.general.mapWidth,
+      mapHeight: this.parameters.general.mapHeight,
+      terrainOverrides: this.terrainOverrides,
+      entities: this.entities,
+      params: this.parameters,
+      mapSeed: this.mapSeed,
+      regionId: this.regionId,
+    });
+  }
+
+  private findNearestGatherTile(
+    originX: number,
+    originY: number,
+    targetTerrain: 'forest' | 'quarry',
+    maxRadius = 14,
+  ): { x: number; y: number } | null {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    let best: { x: number; y: number } | null = null;
+    let bestDist = Infinity;
+
+    const minX = Math.max(0, Math.round(originX) - maxRadius);
+    const maxX = Math.min(w - 1, Math.round(originX) + maxRadius);
+    const minY = Math.max(0, Math.round(originY) - maxRadius);
+    const maxY = Math.min(h - 1, Math.round(originY) + maxRadius);
+
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        if (this.terrainAt(x, y) !== targetTerrain) continue;
+        const d = Math.hypot(x - originX, y - originY);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { x, y };
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Tight collision bounds centered accurately on the building's rendered base
+   * (scaled by buildingCollisionScale so units never bump into empty meadow outside walls).
+   */
+  private getBuildingBounds(building: EntityInstance): {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } {
+    const { w, h } = getBuildingFootprint(this.parameters.buildings[building.moduleId]);
+    const scale = clamp(this.parameters.general.buildingCollisionScale ?? 0.72, 0.4, 1.0);
+    const halfW = w * 0.5 * scale;
+    const halfH = h * 0.5 * scale;
+    return {
+      minX: building.x - halfW,
+      maxX: building.x + halfW,
+      minY: building.y - halfH,
+      maxY: building.y + halfH,
+    };
+  }
+
+  private isInsideBuilding(
+    px: number,
+    py: number,
+    building: EntityInstance,
+    pad = 0,
+  ): boolean {
+    const b = this.getBuildingBounds(building);
+    return (
+      px > b.minX - pad &&
+      px < b.maxX + pad &&
+      py > b.minY - pad &&
+      py < b.maxY + pad
+    );
+  }
+
+  private getPerimeterDistance(
+    unitX: number,
+    unitY: number,
+    target: EntityInstance,
+  ): number {
+    if (target.entityType !== 'building') {
+      return Math.hypot(target.x - unitX, target.y - unitY);
+    }
+    const b = this.getBuildingBounds(target);
+    const dx = Math.max(b.minX - unitX, 0, unitX - b.maxX);
+    const dy = Math.max(b.minY - unitY, 0, unitY - b.maxY);
+    return Math.hypot(dx, dy);
+  }
+
+  private getExteriorStandPoint(
+    unitX: number,
+    unitY: number,
+    building: EntityInstance,
+    margin = 0.35,
+    unitId?: string,
+  ): { x: number; y: number } {
+    const b = this.getBuildingBounds(building);
+    const outMinX = b.minX - margin;
+    const outMaxX = b.maxX + margin;
+    const outMinY = b.minY - margin;
+    const outMaxY = b.maxY + margin;
+
+    const maxW = this.parameters.general.mapWidth - 1;
+    const maxH = this.parameters.general.mapHeight - 1;
+
+    // Slight deterministic spread per worker so multiple workers stand neatly around exterior walls
+    let jitter = 0;
+    if (unitId) {
+      let hash = 0;
+      for (let i = 0; i < unitId.length; i++) {
+        hash = (hash * 31 + unitId.charCodeAt(i)) | 0;
+      }
+      jitter = ((Math.abs(hash) % 9) - 4) * 0.14;
+    }
+
+    const inside =
+      unitX >= outMinX && unitX <= outMaxX && unitY >= outMinY && unitY <= outMaxY;
+
+    if (!inside) {
+      const clampedX = clamp(unitX, outMinX, outMaxX);
+      const clampedY = clamp(unitY, outMinY, outMaxY);
+      return {
+        x: clamp(clampedX, 0.1, maxW - 0.1),
+        y: clamp(clampedY, 0.1, maxH - 0.1),
+      };
+    }
+
+    // If inside or on edge, project cleanly to nearest exterior wall
+    const dLeft = Math.abs(unitX - outMinX);
+    const dRight = Math.abs(outMaxX - unitX);
+    const dTop = Math.abs(unitY - outMinY);
+    const dBottom = Math.abs(outMaxY - unitY);
+    const minD = Math.min(dLeft, dRight, dTop, dBottom);
+
+    let sx = unitX;
+    let sy = unitY;
+    if (minD === dBottom) {
+      sy = outMaxY;
+      sx = clamp(unitX + jitter, outMinX, outMaxX);
+    } else if (minD === dRight) {
+      sx = outMaxX;
+      sy = clamp(unitY + jitter, outMinY, outMaxY);
+    } else if (minD === dTop) {
+      sy = outMinY;
+      sx = clamp(unitX + jitter, outMinX, outMaxX);
+    } else {
+      sx = outMinX;
+      sy = clamp(unitY + jitter, outMinY, outMaxY);
+    }
+
+    return {
+      x: clamp(sx, 0.1, maxW - 0.1),
+      y: clamp(sy, 0.1, maxH - 0.1),
+    };
+  }
+
+  private pushUnitOutsideBuilding(
+    unit: EntityInstance,
+    building: EntityInstance,
+    margin = 0.18,
+  ): void {
+    if (this.isInsideBuilding(unit.x, unit.y, building, 0.02)) {
+      const p = this.getExteriorStandPoint(unit.x, unit.y, building, margin, unit.id);
+      unit.x = p.x;
+      unit.y = p.y;
+    }
+  }
+
+  private getUnitSpacingRadius(moduleId: string): number {
+    const base = Math.max(0.24, this.parameters.general.unitMinSpacing ?? 0.42);
+    if (moduleId === 'cavalry' || moduleId === 'heavy_cavalry') {
+      return base * 1.35;
+    }
+    return base;
+  }
+
+  /**
+   * Front arched doorway coordinate right outside the south-front wall of a building.
+   */
+  private getBuildingDoorPoint(building: EntityInstance): { x: number; y: number } {
+    const b = this.getBuildingBounds(building);
+    const maxW = this.parameters.general.mapWidth - 1;
+    const maxH = this.parameters.general.mapHeight - 1;
+    return {
+      x: clamp(building.x - 0.08, 0.2, maxW - 0.2),
+      y: clamp(b.maxY + 0.2, 0.2, maxH - 0.2),
+    };
+  }
+
+  /**
+   * Finds the nearest non-overlapping point outside buildings and clear of other visible units.
+   */
+  private findFreeSpawnNear(
+    originX: number,
+    originY: number,
+    unitModuleId: string,
+    ignoreUnitId?: string,
+  ): { x: number; y: number } {
+    const maxW = this.parameters.general.mapWidth - 1;
+    const maxH = this.parameters.general.mapHeight - 1;
+    const mySpacing = this.getUnitSpacingRadius(unitModuleId);
+
+    const isClear = (cx: number, cy: number): boolean => {
+      if (cx < 0.15 || cy < 0.15 || cx > maxW - 0.15 || cy > maxH - 0.15) return false;
+      if (this.findBlockingBuilding(cx, cy)) return false;
+      for (const other of Object.values(this.entities)) {
+        if (
+          other.entityType !== 'unit' ||
+          other.hp <= 0 ||
+          other.id === ignoreUnitId ||
+          other.dropoffInsideBuildingId
+        ) {
+          continue;
+        }
+        const minDist = (mySpacing + this.getUnitSpacingRadius(other.moduleId)) * 0.5;
+        if (Math.hypot(other.x - cx, other.y - cy) < minDist * 0.95) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const startX = clamp(originX, 0.2, maxW - 0.2);
+    const startY = clamp(originY, 0.2, maxH - 0.2);
+    if (isClear(startX, startY)) {
+      return { x: startX, y: startY };
+    }
+
+    const ringStep = Math.max(0.38, mySpacing * 1.05);
+    for (let ring = 1; ring <= 6; ring++) {
+      const r = ring * ringStep;
+      const samples = 8 + ring * 4;
+      for (let i = 0; i < samples; i++) {
+        const ang = (i / samples) * Math.PI * 2 + ring * 0.35;
+        const cx = clamp(startX + Math.cos(ang) * r, 0.2, maxW - 0.2);
+        const cy = clamp(startY + Math.sin(ang) * r, 0.2, maxH - 0.2);
+        if (isClear(cx, cy)) {
+          return { x: cx, y: cy };
+        }
+      }
+    }
+
+    return { x: startX, y: startY };
+  }
+
+  /**
+   * Game Bible Law 4:
+   * Every player starts with 0 buildings and ONLY `startingWorkersCount` (default 3)
+   * male/female workers, and starting wood & food from parameters.
+   */
+  private spawnInitialWorkersForPlayer(player: PlayerState): void {
+    const count = this.parameters.general.startingWorkersCount;
+    const workerParams = this.parameters.units.worker;
+    const offsets = [
+      { dx: 0, dy: 0 },
+      { dx: 1, dy: 0 },
+      { dx: 0, dy: 1 },
+      { dx: 1, dy: 1 },
+      { dx: -1, dy: 0 },
+      { dx: 0, dy: -1 },
+    ];
+
+    for (let i = 0; i < count; i++) {
+      const off = offsets[i % offsets.length];
+      const gender: WorkerGender = i % 2 === 0 ? 'male' : 'female';
+      const x = clamp(player.spawnX + off.dx, 0, this.parameters.general.mapWidth - 1);
+      const y = clamp(player.spawnY + off.dy, 0, this.parameters.general.mapHeight - 1);
+      const id = genId('wrk');
+      this.entities[id] = {
+        id,
+        moduleId: 'worker',
+        entityType: 'unit',
+        ownerUid: player.uid,
+        ownerName: player.displayName,
+        faction: 'player',
+        regionalStyle: player.regionalStyle,
+        color: player.color,
+        gender,
+        x,
+        y,
+        hp: workerParams.maxHp,
+        maxHp: workerParams.maxHp,
+        level: 1,
+        completed: true,
+        buildProgress: 1,
+        stance: getDefaultUnitStance(workerParams.branch),
+        stanceAnchor: { x, y },
+        upgrading: null,
+        researching: null,
+        carriedResource: null,
+        carriedAmount: 0,
+        attackCooldown: 0,
+        productionTimer: 0,
+        gatherTimer: 0,
+        trainingQueue: [],
+      };
+    }
+  }
+
+  private clearUnitOrders(unit: EntityInstance): void {
+    if (unit.dropoffInsideBuildingId) {
+      const insideB = this.entities[unit.dropoffInsideBuildingId];
+      if (insideB) {
+        const door = this.getBuildingDoorPoint(insideB);
+        const spot = this.findFreeSpawnNear(door.x, door.y, unit.moduleId, unit.id);
+        unit.x = spot.x;
+        unit.y = spot.y;
+      }
+      unit.dropoffInsideBuildingId = null;
+      unit.dropoffTimer = 0;
+    }
+    unit.targetX = null;
+    unit.targetY = null;
+    unit.targetEntityId = null;
+    unit.hasExplicitAttackOrder = false;
+    unit.patrolRoute = null;
+    if (unit.stance === 'patrol') {
+      const uParams = this.parameters.units[unit.moduleId];
+      unit.stance = getDefaultUnitStance(uParams?.branch);
+    }
+    unit.buildTargetId = null;
+    unit.repairTargetId = null;
+    unit.gatherTile = null;
+    unit.gatherFarmId = null;
+    unit.dropoffTargetId = null;
+  }
+
+  private findNearestDropoff(
+    ownerUid: string,
+    fromX: number,
+    fromY: number,
+  ): EntityInstance | null {
+    let best: EntityInstance | null = null;
+    let bestDist = Infinity;
+    for (const ent of Object.values(this.entities)) {
+      if (
+        ent.entityType !== 'building' ||
+        ent.ownerUid !== ownerUid ||
+        !ent.completed
+      ) {
+        continue;
+      }
+      const bParam = this.parameters.buildings[ent.moduleId];
+      if (!bParam?.isDropoff) continue;
+      const d = Math.hypot(ent.x - fromX, ent.y - fromY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = ent;
+      }
+    }
+    return best;
+  }
+
+  private findNearestActiveFarm(
+    ownerUid: string,
+    fromX: number,
+    fromY: number,
+  ): EntityInstance | null {
+    let best: EntityInstance | null = null;
+    let bestDist = Infinity;
+    for (const ent of Object.values(this.entities)) {
+      if (
+        ent.entityType !== 'building' ||
+        ent.ownerUid !== ownerUid ||
+        !ent.completed ||
+        ent.moduleId !== 'farm' ||
+        ent.farmDepleted ||
+        ent.reseeding
+      ) {
+        continue;
+      }
+      const d = Math.hypot(ent.x - fromX, ent.y - fromY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = ent;
+      }
+    }
+    return best;
+  }
+
+  public resetPlayerSession(uid: string): { ok: boolean; message?: string } {
+    const player = this.players[uid];
+    if (!player) return { ok: false, message: 'მოთამაშე ვერ მოიძებნა.' };
+
+    for (const [id, ent] of Object.entries(this.entities)) {
+      if (ent.ownerUid === uid && !ent.isPermanentEditorElement) {
+        delete this.entities[id];
+      }
+    }
+    player.resources = createStartingResources(this.parameters);
+    player.researchedTechs = [];
+    this.spawnInitialWorkersForPlayer(player);
+    return {
+      ok: true,
+      message: `${player.displayName} დაბრუნდა სასტარტო მდგომარეობაზე (0 შენობა, ${this.parameters.general.startingWorkersCount} გლეხი).`,
+    };
+  }
+
+  public applyPermanentElement(
+    action: 'upsert' | 'delete',
+    element: PermanentMapElement,
+  ): void {
+    const entityId = `perm_${element.id}`;
+    if (action === 'delete') {
+      delete this.entities[entityId];
+      return;
+    }
+
+    const isBuilding = element.entityType === 'building';
+    const bParams = isBuilding ? this.parameters.buildings[element.moduleId] : undefined;
+    const uParams = !isBuilding ? this.parameters.units[element.moduleId] : undefined;
+    if (!bParams && !uParams) return;
+
+    const maxHp = bParams ? bParams.maxHp : uParams!.maxHp;
+    const faction = element.faction === 'admin' ? 'player' : element.faction;
+    const color =
+      element.faction === 'enemy'
+        ? this.parameters.factions.enemyColor
+        : element.faction === 'ally'
+          ? this.parameters.factions.allyColor
+          : element.faction === 'neutral'
+            ? this.parameters.factions.neutralColor
+            : this.parameters.factions.ownColor;
+    const ownerName =
+      element.faction === 'enemy'
+        ? this.parameters.factions.enemyFactionName
+        : element.faction === 'ally'
+          ? this.parameters.factions.allyFactionName
+          : element.faction === 'neutral'
+            ? this.parameters.factions.neutralFactionName
+            : 'სამეფო დომენი';
+
+    const clampedX = clamp(element.gridX, 0, this.parameters.general.mapWidth - 1);
+    const clampedY = clamp(element.gridY, 0, this.parameters.general.mapHeight - 1);
+    this.entities[entityId] = {
+      id: entityId,
+      moduleId: element.moduleId,
+      entityType: element.entityType,
+      ownerUid: element.faction === 'admin' ? element.createdBy : element.faction,
+      ownerName,
+      faction,
+      regionalStyle:
+        this.regionId ??
+        this.parameters.general.defaultRegionalStyle ??
+        'adjara',
+      color,
+      gender:
+        element.gender === 'male' || element.gender === 'female'
+          ? element.gender
+          : undefined,
+      x: clampedX,
+      y: clampedY,
+      hp: maxHp,
+      maxHp,
+      level: 1,
+      completed: true,
+      buildProgress: 1,
+      stance: uParams ? getDefaultUnitStance(uParams.branch) : undefined,
+      stanceAnchor: uParams ? { x: clampedX, y: clampedY } : undefined,
+      upgrading: null,
+      researching: null,
+      attackCooldown: 0,
+      productionTimer: 0,
+      gatherTimer: 0,
+      trainingQueue: [],
+      isPermanentEditorElement: true,
+    };
+  }
+
+  public bootstrapFromFirestore(
+    terrainOverrides: Record<string, TerrainType>,
+    elements: PermanentMapElement[],
+    parameters?: GameParameters,
+  ): void {
+    if (parameters) {
+      this.parameters = sanitizeParameters(parameters);
+    }
+    this.terrainOverrides = { ...terrainOverrides };
+
+    // Remove stale permanent elements not in the incoming Firestore list
+    const incomingIds = new Set(elements.map((e) => `perm_${e.id}`));
+    for (const [id, ent] of Object.entries(this.entities)) {
+      if (ent.isPermanentEditorElement && !incomingIds.has(id)) {
+        delete this.entities[id];
+      }
+    }
+    for (const el of elements) {
+      if (!this.entities[`perm_${el.id}`] || !this.bootstrapped) {
+        this.applyPermanentElement('upsert', el);
+      }
+    }
+    this.bootstrapped = true;
+  }
+
+  public updateParameters(nextParams: GameParameters): GameParameters {
+    this.parameters = sanitizeParameters(nextParams);
+    // Sync maxHp proportionally on existing entities if maxHp / level / tech bonus changed
+    for (const ent of Object.values(this.entities)) {
+      const targetMaxHp =
+        ent.entityType === 'building'
+          ? this.computeBuildingMaxHp(ent.moduleId, ent.level || 1, ent.ownerUid)
+          : this.parameters.units[ent.moduleId]?.maxHp;
+      if (targetMaxHp && targetMaxHp > 0 && targetMaxHp !== ent.maxHp) {
+        const ratio = ent.hp / Math.max(1, ent.maxHp);
+        ent.maxHp = targetMaxHp;
+        ent.hp = Math.max(1, Math.min(targetMaxHp, Math.round(targetMaxHp * ratio)));
+      }
+    }
+    return this.parameters;
+  }
+
+  public handleCommand(
+    senderUid: string,
+    cmd: ClientCommand,
+  ): { ok: boolean; error?: string; notice?: string; configUpdated?: boolean } {
+    const player = this.players[senderUid];
+    if (!player) {
+      return { ok: false, error: 'ჯერ გაიარეთ ავტორიზაცია და შეუერთდით სამყაროს.' };
+    }
+
+    switch (cmd.type) {
+      case 'command:move': {
+        const tx = clamp(cmd.targetX, 0, this.parameters.general.mapWidth - 1);
+        const ty = clamp(cmd.targetY, 0, this.parameters.general.mapHeight - 1);
+        const validUnits = cmd.unitIds
+          .map((id) => this.entities[id])
+          .filter(
+            (u): u is EntityInstance =>
+              Boolean(u && u.entityType === 'unit' && u.ownerUid === senderUid),
+          );
+        const cols = Math.max(1, Math.ceil(Math.sqrt(validUnits.length)));
+        const formationStep = Math.max(0.56, (this.parameters.general.unitMinSpacing ?? 0.42) * 1.3);
+        validUnits.forEach((unit, idx) => {
+          this.clearUnitOrders(unit);
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          const ox = validUnits.length > 1 ? (col - (cols - 1) / 2) * formationStep : 0;
+          const oy = validUnits.length > 1 ? (row - Math.floor((validUnits.length - 1) / cols) / 2) * formationStep : 0;
+          const destX = clamp(tx + ox, 0.2, this.parameters.general.mapWidth - 1.2);
+          const destY = clamp(ty + oy, 0.2, this.parameters.general.mapHeight - 1.2);
+          unit.targetX = destX;
+          unit.targetY = destY;
+          unit.stanceAnchor = { x: destX, y: destY };
+        });
+        return validUnits.length > 0
+          ? { ok: true }
+          : { ok: false, error: 'აირჩიეთ თქვენი იუნიტი გადასაადგილებლად.' };
+      }
+
+      case 'command:stop': {
+        let stopped = 0;
+        for (const id of cmd.unitIds) {
+          const unit = this.entities[id];
+          if (!unit || unit.entityType !== 'unit' || unit.ownerUid !== senderUid) {
+            continue;
+          }
+          this.clearUnitOrders(unit);
+          unit.stanceAnchor = { x: unit.x, y: unit.y };
+          stopped++;
+        }
+        return stopped > 0 ? { ok: true } : { ok: false, error: 'აირჩიეთ იუნიტი.' };
+      }
+
+      case 'command:set_stance': {
+        let updated = 0;
+        for (const id of cmd.unitIds) {
+          const unit = this.entities[id];
+          if (!unit || unit.entityType !== 'unit' || unit.ownerUid !== senderUid) {
+            continue;
+          }
+          unit.stance = cmd.stance;
+          unit.stanceAnchor = { x: unit.x, y: unit.y };
+          unit.patrolRoute = null;
+          if (cmd.stance === 'stand_ground' || cmd.stance === 'self_defense') {
+            unit.targetX = null;
+            unit.targetY = null;
+            if (!unit.hasExplicitAttackOrder) {
+              unit.targetEntityId = null;
+            }
+          }
+          updated++;
+        }
+        return updated > 0
+          ? {
+              ok: true,
+              notice: `საბრძოლო რეჟიმი: ${UNIT_STANCE_LABELS[cmd.stance] ?? cmd.stance}`,
+            }
+          : { ok: false, error: 'აირჩიეთ იუნიტი საბრძოლო რეჟიმის შესაცვლელად.' };
+      }
+
+      case 'command:patrol': {
+        const tx = clamp(cmd.targetX, 0.2, this.parameters.general.mapWidth - 1.2);
+        const ty = clamp(cmd.targetY, 0.2, this.parameters.general.mapHeight - 1.2);
+        const validUnits = cmd.unitIds
+          .map((id) => this.entities[id])
+          .filter(
+            (u): u is EntityInstance =>
+              Boolean(u && u.entityType === 'unit' && u.ownerUid === senderUid),
+          );
+        const cols = Math.max(1, Math.ceil(Math.sqrt(validUnits.length)));
+        const formationStep = Math.max(0.56, (this.parameters.general.unitMinSpacing ?? 0.42) * 1.3);
+        validUnits.forEach((unit, idx) => {
+          this.clearUnitOrders(unit);
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          const ox = validUnits.length > 1 ? (col - (cols - 1) / 2) * formationStep : 0;
+          const oy =
+            validUnits.length > 1
+              ? (row - Math.floor((validUnits.length - 1) / cols) / 2) * formationStep
+              : 0;
+          const destX = clamp(tx + ox, 0.2, this.parameters.general.mapWidth - 1.2);
+          const destY = clamp(ty + oy, 0.2, this.parameters.general.mapHeight - 1.2);
+          unit.stance = 'patrol';
+          unit.stanceAnchor = { x: unit.x, y: unit.y };
+          unit.patrolRoute = {
+            fromX: unit.x,
+            fromY: unit.y,
+            toX: destX,
+            toY: destY,
+            headingToStart: false,
+          };
+        });
+        return validUnits.length > 0
+          ? { ok: true, notice: 'პატრულირების მარშრუტი დაინიშნა.' }
+          : { ok: false, error: 'აირჩიეთ იუნიტი პატრულირებისთვის.' };
+      }
+
+      case 'command:attack': {
+        const target = this.entities[cmd.targetEntityId];
+        if (!target) {
+          return { ok: false, error: 'სამიზნე აღარ არსებობს.' };
+        }
+        if (target.ownerUid === senderUid) {
+          return { ok: false, error: 'საკუთარ ობიექტზე შეტევა შეუძლებელია.' };
+        }
+        const rel = resolveDiplomaticRelation(target, senderUid, this.players);
+        if (rel === 'ally') {
+          return { ok: false, error: 'მოკავშირეზე შეტევა შეუძლებელია.' };
+        }
+        let ordered = 0;
+        for (const id of cmd.unitIds) {
+          const unit = this.entities[id];
+          if (!unit || unit.entityType !== 'unit' || unit.ownerUid !== senderUid) {
+            continue;
+          }
+          this.clearUnitOrders(unit);
+          unit.targetEntityId = target.id;
+          unit.hasExplicitAttackOrder = true;
+          ordered++;
+        }
+        return ordered > 0
+          ? { ok: true }
+          : { ok: false, error: 'აირჩიეთ იუნიტები შეტევისთვის.' };
+      }
+
+      case 'command:gather': {
+        const gx = Math.round(clamp(cmd.tileX, 0, this.parameters.general.mapWidth - 1));
+        const gy = Math.round(clamp(cmd.tileY, 0, this.parameters.general.mapHeight - 1));
+        const terrain = this.terrainAt(gx, gy);
+        if (isOreDepositTerrain(terrain)) {
+          const tName = this.parameters.terrain[terrain]?.name ?? 'მადანი';
+          return {
+            ok: false,
+            error: `${tName} მოიპოვება მხოლოდ შესაბამისი შახტით — ააშენე მაღარო ზედ.`,
+          };
+        }
+        const terrainInfo = this.parameters.terrain[terrain];
+        const resId = terrainInfo?.gatherResource;
+        if (!resId || (resId !== 'wood' && resId !== 'stone' && resId !== 'food')) {
+          return { ok: false, error: 'ამ უჯრაზე გლეხისთვის მოსაპოვებელი რესურსი არ არის.' };
+        }
+
+        let assigned = 0;
+        for (const id of cmd.unitIds) {
+          const unit = this.entities[id];
+          const uParams = unit ? this.parameters.units[unit.moduleId] : undefined;
+          if (
+            !unit ||
+            unit.entityType !== 'unit' ||
+            unit.ownerUid !== senderUid ||
+            !uParams?.canBuild
+          ) {
+            continue;
+          }
+          this.clearUnitOrders(unit);
+          if (unit.carriedResource && unit.carriedResource !== resId) {
+            unit.carriedResource = null;
+            unit.carriedAmount = 0;
+          }
+          unit.gatherTile = { x: gx, y: gy };
+          const cap = this.getEffectiveCarryCapacity(senderUid, unit.moduleId);
+          if ((unit.carriedAmount ?? 0) >= cap) {
+            const dropoff = this.findNearestDropoff(senderUid, unit.x, unit.y);
+            if (dropoff) {
+              unit.dropoffTargetId = dropoff.id;
+            }
+          }
+          assigned++;
+        }
+        return assigned > 0
+          ? {
+              ok: true,
+              notice: `გლეხები გაიგზავნენ (${this.parameters.resources[resId].name}).`,
+            }
+          : { ok: false, error: 'რესურსის შესაგროვებლად აირჩიეთ გლეხი.' };
+      }
+
+      case 'command:gather_building': {
+        const farm = this.entities[cmd.buildingEntityId];
+        if (
+          !farm ||
+          farm.entityType !== 'building' ||
+          farm.ownerUid !== senderUid ||
+          !farm.completed ||
+          farm.moduleId !== 'farm'
+        ) {
+          return { ok: false, error: 'აშენებული ფერმა ვერ მოიძებნა.' };
+        }
+        if (farm.farmDepleted || farm.reseeding) {
+          return {
+            ok: false,
+            error: farm.reseeding
+              ? 'ფერმა ხელახლა ითესება — დაელოდეთ დასრულებას.'
+              : 'ფერმა გამოფიტულია — დააჭირეთ „ხელახლა დათესვას“.',
+          };
+        }
+
+        let assigned = 0;
+        for (const id of cmd.unitIds) {
+          const unit = this.entities[id];
+          const uParams = unit ? this.parameters.units[unit.moduleId] : undefined;
+          if (
+            !unit ||
+            unit.entityType !== 'unit' ||
+            unit.ownerUid !== senderUid ||
+            !uParams?.canBuild
+          ) {
+            continue;
+          }
+          this.clearUnitOrders(unit);
+          if (unit.carriedResource && unit.carriedResource !== 'food') {
+            unit.carriedResource = null;
+            unit.carriedAmount = 0;
+          }
+          unit.gatherFarmId = farm.id;
+          const cap = this.getEffectiveCarryCapacity(senderUid, unit.moduleId);
+          if ((unit.carriedAmount ?? 0) >= cap) {
+            const dropoff = this.findNearestDropoff(senderUid, unit.x, unit.y);
+            if (dropoff) {
+              unit.dropoffTargetId = dropoff.id;
+            }
+          }
+          assigned++;
+        }
+        return assigned > 0
+          ? {
+              ok: true,
+              notice: `გლეხები გაიგზავნენ ფერმაზე (${this.parameters.resources.food.name}).`,
+            }
+          : { ok: false, error: 'ფერმაზე სამუშაოდ აირჩიეთ გლეხი.' };
+      }
+
+      case 'command:reseed_farm': {
+        const farm = this.entities[cmd.buildingEntityId];
+        if (
+          !farm ||
+          farm.entityType !== 'building' ||
+          farm.ownerUid !== senderUid ||
+          !farm.completed ||
+          farm.moduleId !== 'farm'
+        ) {
+          return { ok: false, error: 'საკუთარი ფერმა ვერ მოიძებნა.' };
+        }
+        if (farm.reseeding) {
+          return { ok: false, error: 'ფერმის ხელახლა დათესვა უკვე მიმდინარეობს.' };
+        }
+        const econ = this.parameters.mapGeneration.farmEconomy;
+        const maxFood = Math.max(50, econ.initialFoodReserve || 600);
+        const curFood = farm.farmFoodRemaining ?? maxFood;
+        if (!farm.farmDepleted && curFood >= maxFood) {
+          return { ok: false, error: 'ფერმას მოსავლის მარაგი სრული აქვს.' };
+        }
+        const woodCost = Math.max(0, econ.reseedWoodCost || 0);
+        if ((player.resources.wood ?? 0) < woodCost) {
+          return {
+            ok: false,
+            error: `ხელახლა დათესვისთვის საჭიროა ${woodCost} ხე.`,
+          };
+        }
+        player.resources.wood = Math.max(0, (player.resources.wood ?? 0) - woodCost);
+        const dur = Math.max(0.5, econ.reseedTimeSec || 4);
+        farm.reseeding = { remainingSec: dur, totalSec: dur };
+        return {
+          ok: true,
+          notice: `დაიწყო ფერმის ხელახლა დათესვა (-${woodCost} ხე).`,
+        };
+      }
+
+      case 'command:build': {
+        const gx = Math.round(clamp(cmd.gridX, 0, this.parameters.general.mapWidth - 1));
+        const gy = Math.round(clamp(cmd.gridY, 0, this.parameters.general.mapHeight - 1));
+
+        const bMod = EntityRegistry.getBuilding(cmd.buildingModuleId);
+        if (!bMod) {
+          return { ok: false, error: 'უცნობი შენობის მოდული.' };
+        }
+        const bParams = bMod.getParams(this.parameters);
+
+        // 1. Validate multi-tile building footprint terrain & occupancy
+        const placement = this.validateBuildingPlacement(gx, gy, cmd.buildingModuleId);
+        if (!placement.ok) {
+          return {
+            ok: false,
+            error: placement.error ?? 'ამ ადგილას მშენებლობა შეუძლებელია.',
+          };
+        }
+
+        // 2. Check selected workers
+        const workers = cmd.workerIds
+          .map((id) => this.entities[id])
+          .filter(
+            (u): u is EntityInstance =>
+              Boolean(
+                u &&
+                  u.entityType === 'unit' &&
+                  u.ownerUid === senderUid &&
+                  this.parameters.units[u.moduleId]?.canBuild,
+              ),
+          );
+        if (workers.length === 0) {
+          return { ok: false, error: 'მშენებლობისთვის აირჩიეთ მინიმუმ ერთი გლეხი.' };
+        }
+
+        // 3. Check Cossacks prerequisites & max limits via Limits Dispatcher
+        const limitCheck = checkLimitsAndUnlocks({
+          ownerUid: senderUid,
+          moduleId: cmd.buildingModuleId,
+          entityType: 'building',
+          allEntities: this.entities,
+          params: this.parameters,
+        });
+        if (!limitCheck.allowed) {
+          return { ok: false, error: limitCheck.reason ?? 'მშენებლობა შეზღუდულია.' };
+        }
+
+        // 4. Calculate dynamic cost via Cost Dispatcher
+        const costResult = calculateCost({
+          moduleId: cmd.buildingModuleId,
+          entityType: 'building',
+          existingSameTypeCount: limitCheck.currentCount,
+          params: this.parameters,
+        });
+        if (!canAfford(player.resources, costResult.cost)) {
+          return { ok: false, error: 'არასაკმარისი რესურსები მშენებლობისთვის.' };
+        }
+
+        // 5. Deduct resources & spawn building foundation
+        player.resources = subtractResources(player.resources, costResult.cost);
+        const buildingId = genId('bld');
+        const fullMaxHp = this.computeBuildingMaxHp(cmd.buildingModuleId, 1, senderUid);
+        const isFarm = cmd.buildingModuleId === 'farm';
+        const initialFarmFood = this.parameters.mapGeneration.farmEconomy.initialFoodReserve;
+        this.entities[buildingId] = {
+          id: buildingId,
+          moduleId: cmd.buildingModuleId,
+          entityType: 'building',
+          ownerUid: senderUid,
+          ownerName: player.displayName,
+          faction: 'player',
+          regionalStyle: player.regionalStyle,
+          color: player.color,
+          x: gx,
+          y: gy,
+          hp: Math.max(20, Math.round(fullMaxHp * 0.15)),
+          maxHp: fullMaxHp,
+          level: 1,
+          completed: false,
+          buildProgress: 0.05,
+          upgrading: null,
+          researching: null,
+          farmFoodMax: isFarm ? initialFarmFood : undefined,
+          farmFoodRemaining: isFarm ? initialFarmFood : undefined,
+          farmDepleted: isFarm ? false : undefined,
+          reseeding: null,
+          attackCooldown: 0,
+          productionTimer: 0,
+          gatherTimer: 0,
+          trainingQueue: [],
+        };
+
+        // 5b. Immediately relocate any units standing inside the new building's tight walls
+        const newBuilding = this.entities[buildingId];
+        for (const u of Object.values(this.entities)) {
+          if (u.entityType === 'unit') {
+            this.pushUnitOutsideBuilding(u, newBuilding, 0.2);
+          }
+        }
+
+        // 6. Send selected workers to construct from exterior perimeter (never interior center)
+        for (const w of workers) {
+          this.clearUnitOrders(w);
+          w.buildTargetId = buildingId;
+        }
+
+        return {
+          ok: true,
+          notice: `დაიწყო მშენებლობა: ${bParams.shortName}`,
+        };
+      }
+
+      case 'command:assign_builder': {
+        const building = this.entities[cmd.buildingEntityId];
+        if (
+          !building ||
+          building.entityType !== 'building' ||
+          building.ownerUid !== senderUid ||
+          building.completed
+        ) {
+          return { ok: false, error: 'მშენებარე შენობა ვერ მოიძებნა.' };
+        }
+        let assigned = 0;
+        for (const id of cmd.workerIds) {
+          const w = this.entities[id];
+          if (
+            w &&
+            w.entityType === 'unit' &&
+            w.ownerUid === senderUid &&
+            this.parameters.units[w.moduleId]?.canBuild
+          ) {
+            this.clearUnitOrders(w);
+            w.buildTargetId = building.id;
+            assigned++;
+          }
+        }
+        return assigned > 0
+          ? { ok: true }
+          : { ok: false, error: 'აირჩიეთ გლეხები მშენებლობაზე დასამატებლად.' };
+      }
+
+      case 'command:repair': {
+        const building = this.entities[cmd.buildingEntityId];
+        if (
+          !building ||
+          building.entityType !== 'building' ||
+          building.ownerUid !== senderUid ||
+          !building.completed ||
+          building.hp >= building.maxHp
+        ) {
+          return { ok: false, error: 'შესაკეთებელი შენობა ვერ მოიძებნა.' };
+        }
+        let assigned = 0;
+        for (const id of cmd.workerIds) {
+          const w = this.entities[id];
+          if (
+            w &&
+            w.entityType === 'unit' &&
+            w.ownerUid === senderUid &&
+            this.parameters.units[w.moduleId]?.canBuild
+          ) {
+            this.clearUnitOrders(w);
+            w.repairTargetId = building.id;
+            assigned++;
+          }
+        }
+        return assigned > 0
+          ? {
+              ok: true,
+              notice: `გლეხები გაიგზავნენ შესაკეთებლად (${this.parameters.buildings[building.moduleId]?.shortName ?? building.moduleId}).`,
+            }
+          : { ok: false, error: 'შეკეთებისთვის აირჩიეთ გლეხი.' };
+      }
+
+      case 'command:return_cargo': {
+        let assigned = 0;
+        for (const id of cmd.workerIds) {
+          const w = this.entities[id];
+          if (
+            !w ||
+            w.entityType !== 'unit' ||
+            w.ownerUid !== senderUid ||
+            !this.parameters.units[w.moduleId]?.canBuild ||
+            !w.carriedResource ||
+            (w.carriedAmount ?? 0) <= 0
+          ) {
+            continue;
+          }
+          let dropoff: EntityInstance | null = null;
+          if (cmd.dropoffEntityId) {
+            const candidate = this.entities[cmd.dropoffEntityId];
+            if (
+              candidate &&
+              candidate.entityType === 'building' &&
+              candidate.ownerUid === senderUid &&
+              candidate.completed &&
+              this.parameters.buildings[candidate.moduleId]?.isDropoff
+            ) {
+              dropoff = candidate;
+            }
+          }
+          if (!dropoff) {
+            dropoff = this.findNearestDropoff(senderUid, w.x, w.y);
+          }
+          if (!dropoff) {
+            return {
+              ok: false,
+              error: 'ჩასაბარებლად ააშენეთ დარბაზი ან საწყობი.',
+            };
+          }
+          w.targetX = null;
+          w.targetY = null;
+          w.targetEntityId = null;
+          w.buildTargetId = null;
+          w.repairTargetId = null;
+          w.dropoffTargetId = dropoff.id;
+          assigned++;
+        }
+        return assigned > 0
+          ? { ok: true, notice: 'გლეხებს მიაქვთ ტვირთი ჩასაბარებლად.' }
+          : { ok: false, error: 'არჩეულ გლეხებს ტვირთი არ აქვთ.' };
+      }
+
+      case 'command:train': {
+        const building = this.entities[cmd.buildingEntityId];
+        if (
+          !building ||
+          building.entityType !== 'building' ||
+          building.ownerUid !== senderUid ||
+          !building.completed
+        ) {
+          return { ok: false, error: 'დასრულებული შენობა ვერ მოიძებნა.' };
+        }
+
+        const bParams = this.parameters.buildings[building.moduleId];
+        if (!bParams?.trainsUnits.includes(cmd.unitModuleId)) {
+          return { ok: false, error: 'ეს შენობა ამ იუნიტს არ წვრთნის.' };
+        }
+
+        const uMod = EntityRegistry.getUnit(cmd.unitModuleId);
+        if (!uMod) {
+          return { ok: false, error: 'უცნობი იუნიტის მოდული.' };
+        }
+        const uParams = uMod.getParams(this.parameters);
+
+        const reqLvl = Math.max(1, uParams.requiredBuildingLevel ?? 1);
+        if ((building.level || 1) < reqLvl) {
+          return {
+            ok: false,
+            error: `ამ იუნიტისთვის საჭიროა შენობის დონე ${reqLvl} (ამჟამად დონე ${building.level || 1}).`,
+          };
+        }
+
+        const limitCheck = checkLimitsAndUnlocks({
+          ownerUid: senderUid,
+          moduleId: cmd.unitModuleId,
+          entityType: 'unit',
+          allEntities: this.entities,
+          params: this.parameters,
+        });
+        if (!limitCheck.allowed) {
+          return { ok: false, error: limitCheck.reason ?? 'ლიმიტი ამოწურულია.' };
+        }
+
+        const costRes = calculateCost({
+          moduleId: cmd.unitModuleId,
+          entityType: 'unit',
+          existingSameTypeCount: limitCheck.currentCount,
+          params: this.parameters,
+        });
+        if (!canAfford(player.resources, costRes.cost)) {
+          return { ok: false, error: 'არასაკმარისი რესურსები იუნიტის გამოსაშვებად.' };
+        }
+
+        player.resources = subtractResources(player.resources, costRes.cost);
+        const chosenGender: WorkerGender | undefined = uMod.supportsGender
+          ? cmd.gender ?? (Math.random() < 0.5 ? 'male' : 'female')
+          : undefined;
+
+        building.trainingQueue.push({
+          unitModuleId: cmd.unitModuleId,
+          gender: chosenGender,
+          remainingSec: uParams.trainTimeSec,
+          totalSec: uParams.trainTimeSec,
+        });
+
+        return {
+          ok: true,
+          notice: `წვრთნის რიგშია: ${uParams.name}${chosenGender ? ` (${this.parameters.general.workerGenderLabels[chosenGender]})` : ''}`,
+        };
+      }
+
+      case 'command:upgrade_building': {
+        const building = this.entities[cmd.buildingEntityId];
+        if (
+          !building ||
+          building.entityType !== 'building' ||
+          building.ownerUid !== senderUid ||
+          !building.completed
+        ) {
+          return { ok: false, error: 'დასრულებული საკუთარი შენობა ვერ მოიძებნა.' };
+        }
+        const bParams = this.parameters.buildings[building.moduleId];
+        if (!bParams) {
+          return { ok: false, error: 'უცნობი შენობა.' };
+        }
+        const curLevel = Math.max(1, building.level || 1);
+        if (curLevel >= bParams.maxLevel) {
+          return { ok: false, error: 'შენობა უკვე მაქსიმალურ დონეზეა.' };
+        }
+        if (building.upgrading) {
+          return { ok: false, error: 'შენობის განვითარება უკვე მიმდინარეობს.' };
+        }
+        const cost = getBuildingUpgradeCost(bParams, curLevel);
+        if (!canAfford(player.resources, cost)) {
+          return { ok: false, error: 'არასაკმარისი რესურსები განვითარებისთვის.' };
+        }
+        player.resources = subtractResources(player.resources, cost);
+        building.upgrading = {
+          targetLevel: curLevel + 1,
+          remainingSec: Math.max(2, bParams.upgradeTimeSec),
+          totalSec: Math.max(2, bParams.upgradeTimeSec),
+        };
+        return {
+          ok: true,
+          notice: `დაიწყო განვითარება: ${bParams.shortName} → დონე ${curLevel + 1}`,
+        };
+      }
+
+      case 'command:research_tech': {
+        const building = this.entities[cmd.buildingEntityId];
+        if (
+          !building ||
+          building.entityType !== 'building' ||
+          building.ownerUid !== senderUid ||
+          !building.completed
+        ) {
+          return { ok: false, error: 'დასრულებული საკუთარი შენობა ვერ მოიძებნა.' };
+        }
+        const tech = this.parameters.technologies?.[cmd.techId];
+        if (!tech) {
+          return { ok: false, error: 'უცნობი გამოგონება.' };
+        }
+        if (tech.buildingModuleId !== building.moduleId) {
+          return { ok: false, error: 'ეს გამოგონება სხვა შენობაში იკვლევა.' };
+        }
+        if ((building.level || 1) < tech.requiredBuildingLevel) {
+          return {
+            ok: false,
+            error: `საჭიროა შენობის დონე ${tech.requiredBuildingLevel}.`,
+          };
+        }
+        if (player.researchedTechs.includes(tech.id)) {
+          return { ok: false, error: 'ეს გამოგონება უკვე გამოკვლეულია.' };
+        }
+        if (building.researching) {
+          return { ok: false, error: 'ამ შენობაში უკვე მიმდინარეობს კვლევა.' };
+        }
+        const alreadyResearchingElsewhere = Object.values(this.entities).some(
+          (e) =>
+            e.ownerUid === senderUid &&
+            e.entityType === 'building' &&
+            e.researching?.techId === tech.id,
+        );
+        if (alreadyResearchingElsewhere) {
+          return { ok: false, error: 'ეს გამოგონება უკვე კვლევის პროცესშია.' };
+        }
+        if (!canAfford(player.resources, tech.cost)) {
+          return { ok: false, error: 'არასაკმარისი რესურსები გამოგონებისთვის.' };
+        }
+        player.resources = subtractResources(player.resources, tech.cost);
+        building.researching = {
+          techId: tech.id,
+          remainingSec: Math.max(2, tech.researchTimeSec),
+          totalSec: Math.max(2, tech.researchTimeSec),
+        };
+        return {
+          ok: true,
+          notice: `დაიწყო გამოგონება: ${tech.name}`,
+        };
+      }
+
+      case 'command:set_rally_point': {
+        const building = this.entities[cmd.buildingEntityId];
+        if (
+          !building ||
+          building.entityType !== 'building' ||
+          building.ownerUid !== senderUid ||
+          !building.completed
+        ) {
+          return { ok: false, error: 'დასრულებული საკუთარი შენობა ვერ მოიძებნა.' };
+        }
+        const bParams = this.parameters.buildings[building.moduleId];
+        if (!bParams || bParams.trainsUnits.length === 0) {
+          return { ok: false, error: 'ამ შენობას შეკრების ადგილი არ სჭირდება.' };
+        }
+        if (cmd.targetX == null || cmd.targetY == null) {
+          building.rallyPoint = null;
+          return {
+            ok: true,
+            notice: `${bParams.shortName}: შეკრების ადგილი დაბრუნდა კარის წინ (დეფოლტი).`,
+          };
+        }
+        const rx = clamp(cmd.targetX, 0.2, this.parameters.general.mapWidth - 1.2);
+        const ry = clamp(cmd.targetY, 0.2, this.parameters.general.mapHeight - 1.2);
+        let validFarmId: string | null = null;
+        if (cmd.farmEntityId) {
+          const farm = this.entities[cmd.farmEntityId];
+          if (
+            farm &&
+            farm.entityType === 'building' &&
+            farm.ownerUid === senderUid &&
+            farm.completed &&
+            farm.moduleId === 'farm'
+          ) {
+            validFarmId = farm.id;
+          }
+        }
+        building.rallyPoint = {
+          x: rx,
+          y: ry,
+          farmEntityId: validFarmId,
+        };
+        return {
+          ok: true,
+          notice: `${bParams.shortName}: შეკრების ადგილი დაყენებულია.`,
+        };
+      }
+
+      case 'admin:set_time': {
+        if (!player.isAdmin) {
+          return { ok: false, error: 'მხოლოდ ადმინს შეუძლია სამყაროს დროის მართვა.' };
+        }
+        this.paused = Boolean(cmd.paused);
+        const allowedSpeeds = this.parameters.general.speedMultipliers;
+        this.speed = allowedSpeeds.includes(cmd.speed) ? cmd.speed : allowedSpeeds[0] ?? 1;
+        return { ok: true };
+      }
+
+      case 'admin:sync_editor_element': {
+        if (!player.isAdmin) {
+          return { ok: false, error: 'მხოლოდ ადმინს აქვს რედაქტორზე წვდომა.' };
+        }
+        this.applyPermanentElement(cmd.action, cmd.element);
+        return { ok: true };
+      }
+
+      case 'admin:sync_terrain': {
+        if (!player.isAdmin) {
+          return { ok: false, error: 'მხოლოდ ადმინს შეუძლია რელიეფის შეცვლა.' };
+        }
+        const normalized: Record<string, TerrainType> = {};
+        for (const [k, v] of Object.entries(cmd.terrainOverrides ?? {})) {
+          normalized[k] = normalizeTerrainType(v);
+        }
+        this.terrainOverrides = normalized;
+        return { ok: true };
+      }
+
+      case 'admin:update_config': {
+        if (!player.isAdmin) {
+          return { ok: false, error: 'მხოლოდ ადმინს შეუძლია თამაშის პარამეტრების შეცვლა.' };
+        }
+        this.updateParameters(cmd.parameters);
+        return {
+          ok: true,
+          configUpdated: true,
+          notice: 'თამაშის პარამეტრები განახლდა ყველა მოთამაშისთვის.',
+        };
+      }
+
+      case 'admin:bootstrap_world': {
+        if (!player.isAdmin) {
+          return { ok: false, error: 'მხოლოდ ადმინს შეუძლია სამყაროს სინქრონიზაცია.' };
+        }
+        this.bootstrapFromFirestore(
+          cmd.terrainOverrides,
+          cmd.elements,
+          cmd.parameters,
+        );
+        return { ok: true, configUpdated: Boolean(cmd.parameters) };
+      }
+
+      case 'admin:regenerate_map': {
+        if (!player.isAdmin) {
+          return { ok: false, error: 'მხოლოდ ადმინს შეუძლია რუკის ხელახალი გენერაცია.' };
+        }
+        if (cmd.parameters) {
+          this.updateParameters(cmd.parameters);
+        }
+        const nextSeed =
+          typeof cmd.seed === 'number' && Number.isFinite(cmd.seed) && cmd.seed > 0
+            ? Math.round(cmd.seed)
+            : Math.floor(1000 + Math.random() * 900000);
+        this.mapSeed = nextSeed;
+        this.parameters.mapGeneration.seed = nextSeed;
+        this.terrainOverrides = {};
+        this.tileReserves = {};
+        // Re-center owner spawn inside new clearing if map size changed
+        const spawn = getSpawnCenter(
+          this.parameters.general.mapWidth,
+          this.parameters.general.mapHeight,
+        );
+        player.spawnX = spawn.x;
+        player.spawnY = spawn.y;
+        return {
+          ok: true,
+          configUpdated: true,
+          notice: `რუკა ხელახლა დაგენერირდა (${this.parameters.general.mapWidth}×${this.parameters.general.mapHeight}, Seed #${nextSeed}).`,
+        };
+      }
+
+      case 'admin:reset_player_session': {
+        if (!player.isAdmin) {
+          return { ok: false, error: 'მხოლოდ ადმინს შეუძლია სესიის განულება.' };
+        }
+        const res = this.resetPlayerSession(senderUid);
+        return res.ok ? { ok: true, notice: res.message } : { ok: false, error: res.message };
+      }
+
+      default:
+        return { ok: false, error: 'უცნობი ბრძანება.' };
+    }
+  }
+
+  public step(realDtSec: number): boolean {
+    const now = Date.now();
+    this.recentEffects = this.recentEffects.filter((e) => now - e.createdAt < 750);
+
+    if (this.paused) {
+      return false;
+    }
+
+    const dt = realDtSec * this.speed;
+    this.tick += 1;
+
+    const allEntities = Object.values(this.entities);
+
+    // Precompute completed hall list per owner
+    const hallsByOwner = new Map<string, EntityInstance[]>();
+
+    for (const ent of allEntities) {
+      if (ent.entityType === 'building' && ent.completed && ent.moduleId === 'samamasakhliso') {
+        const list = hallsByOwner.get(ent.ownerUid) ?? [];
+        list.push(ent);
+        hallsByOwner.set(ent.ownerUid, list);
+      }
+    }
+
+    // Map active builders per unfinished building (using building perimeter distance)
+    const activeBuildersByBuilding = new Map<string, EntityInstance[]>();
+    for (const ent of allEntities) {
+      if (ent.entityType === 'unit' && ent.buildTargetId) {
+        const b = this.entities[ent.buildTargetId];
+        if (!b || b.completed) {
+          ent.buildTargetId = null;
+          continue;
+        }
+        const dist = this.getPerimeterDistance(ent.x, ent.y, b);
+        if (dist <= this.parameters.general.buildRange) {
+          const list = activeBuildersByBuilding.get(b.id) ?? [];
+          list.push(ent);
+          activeBuildersByBuilding.set(b.id, list);
+        }
+      }
+    }
+
+    // 1. Buildings: Construction progress, Level Upgrades, Tech Research, Production, Training
+    for (const ent of allEntities) {
+      if (ent.entityType !== 'building') continue;
+      const ownerPlayer = this.players[ent.ownerUid];
+      const ownerTechs = ownerPlayer?.researchedTechs ?? [];
+
+      if (!ent.completed) {
+        const builders = activeBuildersByBuilding.get(ent.id) ?? [];
+        if (builders.length > 0) {
+          const buildDur = calculateBuildDuration({
+            buildingModuleId: ent.moduleId,
+            activeWorkersCount: builders.length,
+            researchedTechs: ownerTechs,
+            params: this.parameters,
+          });
+          const progressDelta = dt / Math.max(0.5, buildDur.value);
+          ent.buildProgress = Math.min(1, ent.buildProgress + progressDelta);
+          ent.hp = Math.min(
+            ent.maxHp,
+            Math.max(ent.hp, Math.round(ent.maxHp * ent.buildProgress)),
+          );
+          if (this.tick % 6 === 0) {
+            this.pushEffect({
+              fromX: builders[0].x,
+              fromY: builders[0].y,
+              toX: ent.x,
+              toY: ent.y,
+              damage: 0,
+              kind: 'build',
+            });
+          }
+          if (ent.buildProgress >= 1) {
+            ent.completed = true;
+            ent.hp = ent.maxHp;
+            for (const u of allEntities) {
+              if (u.entityType !== 'unit') continue;
+              if (u.buildTargetId === ent.id) {
+                u.buildTargetId = null;
+                u.targetX = null;
+                u.targetY = null;
+              }
+              this.pushUnitOutsideBuilding(u, ent, 0.2);
+            }
+          }
+        }
+        continue;
+      }
+
+      // 1a. Building Level Upgrade timer
+      if (ent.upgrading) {
+        ent.upgrading.remainingSec -= dt;
+        if (ent.upgrading.remainingSec <= 0) {
+          ent.level = ent.upgrading.targetLevel;
+          ent.upgrading = null;
+          const nextMaxHp = this.computeBuildingMaxHp(
+            ent.moduleId,
+            ent.level,
+            ent.ownerUid,
+          );
+          const hpGain = Math.max(0, nextMaxHp - ent.maxHp);
+          ent.maxHp = nextMaxHp;
+          ent.hp = Math.min(nextMaxHp, ent.hp + hpGain);
+          this.pushEffect({
+            fromX: ent.x,
+            fromY: ent.y,
+            toX: ent.x,
+            toY: ent.y,
+            damage: 0,
+            kind: 'upgrade',
+            label: `დონე ${ent.level}!`,
+          });
+        }
+      }
+
+      // 1b. Technology Research timer
+      if (ent.researching && ownerPlayer) {
+        ent.researching.remainingSec -= dt;
+        if (ent.researching.remainingSec <= 0) {
+          const finishedTechId = ent.researching.techId;
+          ent.researching = null;
+          if (!ownerPlayer.researchedTechs.includes(finishedTechId)) {
+            ownerPlayer.researchedTechs.push(finishedTechId);
+          }
+          const tech = this.parameters.technologies?.[finishedTechId];
+          if (tech?.effectKind === 'building_hp_percent') {
+            for (const ownedEnt of Object.values(this.entities)) {
+              if (
+                ownedEnt.entityType === 'building' &&
+                ownedEnt.ownerUid === ent.ownerUid
+              ) {
+                const nextMax = this.computeBuildingMaxHp(
+                  ownedEnt.moduleId,
+                  ownedEnt.level || 1,
+                  ownedEnt.ownerUid,
+                );
+                const gain = Math.max(0, nextMax - ownedEnt.maxHp);
+                ownedEnt.maxHp = nextMax;
+                ownedEnt.hp = Math.min(nextMax, ownedEnt.hp + gain);
+              }
+            }
+          }
+          this.pushEffect({
+            fromX: ent.x,
+            fromY: ent.y,
+            toX: ent.x,
+            toY: ent.y,
+            damage: 0,
+            kind: 'upgrade',
+            label: `✓ ${tech?.name ?? finishedTechId}`,
+          });
+        }
+      }
+
+      // 1b2. Farm Reseeding timer
+      if (ent.reseeding && ent.moduleId === 'farm') {
+        ent.reseeding.remainingSec -= dt;
+        if (ent.reseeding.remainingSec <= 0) {
+          const maxFood = Math.max(
+            50,
+            this.parameters.mapGeneration.farmEconomy.initialFoodReserve || 600,
+          );
+          ent.farmFoodMax = maxFood;
+          ent.farmFoodRemaining = maxFood;
+          ent.farmDepleted = false;
+          ent.reseeding = null;
+          this.pushEffect({
+            fromX: ent.x,
+            fromY: ent.y,
+            toX: ent.x,
+            toY: ent.y,
+            damage: 0,
+            kind: 'upgrade',
+            label: 'ყანა დაითესა!',
+          });
+        }
+      }
+
+      // 1c. Completed building: resource production via Production Dispatcher
+      const bParams = this.parameters.buildings[ent.moduleId];
+      const extractsAny =
+        Boolean(bParams?.extractsResources && bParams.extractsResources.length > 0) ||
+        Boolean(bParams && hasNonZeroResources(bParams.productionPerCycle));
+      if (bParams && ownerPlayer && extractsAny) {
+        ent.productionTimer += dt;
+        if (ent.productionTimer >= Math.max(1, bParams.productionCycleSec)) {
+          ent.productionTimer = 0;
+          let terrain = this.terrainAt(Math.round(ent.x), Math.round(ent.y));
+          if (bParams.requiredTerrain && terrain !== bParams.requiredTerrain) {
+            const fp = getBuildingFootprint(bParams);
+            const cells = getFootprintCells(Math.round(ent.x), Math.round(ent.y), fp.w, fp.h);
+            for (const c of cells) {
+              const ct = this.terrainAt(c.x, c.y);
+              if (ct === bParams.requiredTerrain) {
+                terrain = ct;
+                break;
+              }
+            }
+          }
+          const ownerHalls = hallsByOwner.get(ent.ownerUid) ?? [];
+          const nearHall = ownerHalls.some(
+            (h) => Math.hypot(h.x - ent.x, h.y - ent.y) <= 5.5,
+          );
+          const prodRes = calculateProduction({
+            building: ent,
+            terrain,
+            nearSamamasakhliso: nearHall,
+            researchedTechs: ownerTechs,
+            params: this.parameters,
+          });
+          ownerPlayer.resources = addResources(
+            ownerPlayer.resources,
+            prodRes.production,
+          );
+        }
+      }
+
+      // 1d. Completed building: unit training queue (spawn cleanly at doorway + apply Rally Point)
+      if (ent.trainingQueue.length > 0 && ownerPlayer) {
+        const front = ent.trainingQueue[0];
+        front.remainingSec -= dt;
+        if (front.remainingSec <= 0) {
+          ent.trainingQueue.shift();
+          const uParams = this.parameters.units[front.unitModuleId];
+          if (uParams) {
+            const door = this.getBuildingDoorPoint(ent);
+            const spawnPos = this.findFreeSpawnNear(door.x, door.y, front.unitModuleId);
+            const newId = genId('unt');
+            const spawnedUnit: EntityInstance = {
+              id: newId,
+              moduleId: front.unitModuleId,
+              entityType: 'unit',
+              ownerUid: ent.ownerUid,
+              ownerName: ownerPlayer.displayName,
+              faction: 'player',
+              regionalStyle: ownerPlayer.regionalStyle,
+              color: ownerPlayer.color,
+              gender: front.gender,
+              x: spawnPos.x,
+              y: spawnPos.y,
+              hp: uParams.maxHp,
+              maxHp: uParams.maxHp,
+              level: 1,
+              completed: true,
+              buildProgress: 1,
+              stance: getDefaultUnitStance(uParams.branch),
+              stanceAnchor: { x: spawnPos.x, y: spawnPos.y },
+              upgrading: null,
+              researching: null,
+              carriedResource: null,
+              carriedAmount: 0,
+              attackCooldown: 0,
+              productionTimer: 0,
+              gatherTimer: 0,
+              trainingQueue: [],
+            };
+
+            // Dispatch newly trained unit to the building's Rally Point if set!
+            if (ent.rallyPoint) {
+              const rp = ent.rallyPoint;
+              if (uParams.canBuild) {
+                const farm = rp.farmEntityId ? this.entities[rp.farmEntityId] : null;
+                if (
+                  farm &&
+                  farm.entityType === 'building' &&
+                  farm.ownerUid === ent.ownerUid &&
+                  farm.completed &&
+                  farm.moduleId === 'farm'
+                ) {
+                  spawnedUnit.gatherFarmId = farm.id;
+                } else {
+                  const gx = Math.round(clamp(rp.x, 0, this.parameters.general.mapWidth - 1));
+                  const gy = Math.round(clamp(rp.y, 0, this.parameters.general.mapHeight - 1));
+                  const rpTerrain = this.terrainAt(gx, gy);
+                  if (rpTerrain === 'forest' || rpTerrain === 'quarry') {
+                    spawnedUnit.gatherTile = { x: gx, y: gy };
+                  } else {
+                    const rallyDest = this.findFreeSpawnNear(rp.x, rp.y, front.unitModuleId, newId);
+                    spawnedUnit.targetX = rallyDest.x;
+                    spawnedUnit.targetY = rallyDest.y;
+                    spawnedUnit.stanceAnchor = { x: rallyDest.x, y: rallyDest.y };
+                  }
+                }
+              } else {
+                const rallyDest = this.findFreeSpawnNear(rp.x, rp.y, front.unitModuleId, newId);
+                spawnedUnit.targetX = rallyDest.x;
+                spawnedUnit.targetY = rallyDest.y;
+                spawnedUnit.stanceAnchor = { x: rallyDest.x, y: rallyDest.y };
+              }
+            }
+
+            this.entities[newId] = spawnedUnit;
+          }
+        }
+      }
+    }
+
+    // 2. Units: Movement, Gathering, Autonomous Combat AI, and 6 Tactical Stances
+    const deadIds: string[] = [];
+
+    for (const unit of allEntities) {
+      if (unit.entityType !== 'unit' || unit.hp <= 0) continue;
+
+      const uParams = this.parameters.units[unit.moduleId];
+      if (!uParams) continue;
+
+      if (unit.attackCooldown > 0) {
+        unit.attackCooldown = Math.max(0, unit.attackCooldown - dt);
+      }
+
+      if (!unit.stance) {
+        unit.stance = getDefaultUnitStance(uParams.branch);
+      }
+      if (!unit.stanceAnchor) {
+        unit.stanceAnchor = { x: unit.x, y: unit.y };
+      }
+
+      const stance: UnitCombatStance = unit.stance;
+      const unitTerrain = this.terrainAt(Math.round(unit.x), Math.round(unit.y));
+      const aggroRange = Math.max(
+        this.parameters.general.defaultAggroRange ?? 6.5,
+        uParams.attackRange + 1.5,
+      );
+      const leashRange = Math.max(
+        aggroRange,
+        this.parameters.general.defendAreaLeashRange ?? 7.5,
+      );
+      const retreatRatio = clamp(
+        this.parameters.general.skirmishRetreatRatio ?? 0.5,
+        0.2,
+        0.85,
+      );
+
+      const hasCivilianJob = Boolean(
+        unit.buildTargetId ||
+          unit.repairTargetId ||
+          unit.dropoffInsideBuildingId ||
+          unit.dropoffTargetId ||
+          unit.gatherTile ||
+          unit.gatherFarmId ||
+          unit.isWaitingForFarm,
+      );
+
+      // 2a. Skirmish / Kiting Stance (4. თავის არიდების რეჟიმი — სროლა უკან დახევისას)
+      // When a ranged unit is in skirmish mode and an enemy gets closer than half its attack range,
+      // fire an immediate parting shot if off cooldown, then move in the opposite direction away from the enemy!
+      if (!hasCivilianJob && stance === 'skirmish' && uParams.attackRange >= 2.0) {
+        const retreatThreshold = uParams.attackRange * retreatRatio;
+        const closestThreat = this.findNearestHostileUnit(unit, allEntities, retreatThreshold);
+        if (closestThreat) {
+          if (unit.attackCooldown <= 0) {
+            const killed = this.fireUnitAttack(unit, closestThreat.enemy, unitTerrain, deadIds);
+            if (!killed && !unit.hasExplicitAttackOrder) {
+              unit.targetEntityId = closestThreat.enemy.id;
+            }
+          } else if (!unit.hasExplicitAttackOrder) {
+            unit.targetEntityId = closestThreat.enemy.id;
+          }
+
+          if (closestThreat.enemy.hp > 0) {
+            let rdx = unit.x - closestThreat.enemy.x;
+            let rdy = unit.y - closestThreat.enemy.y;
+            let rlen = Math.hypot(rdx, rdy);
+            if (rlen < 0.01) {
+              rdx = 1;
+              rdy = 0;
+              rlen = 1;
+            }
+            const stepOut = 2.0;
+            const maxW = this.parameters.general.mapWidth - 1;
+            const maxH = this.parameters.general.mapHeight - 1;
+            const retreatX = clamp(unit.x + (rdx / rlen) * stepOut, 0.25, maxW - 0.25);
+            const retreatY = clamp(unit.y + (rdy / rlen) * stepOut, 0.25, maxH - 0.25);
+            this.moveUnitToward(unit, retreatX, retreatY, unitTerrain, dt);
+            continue;
+          }
+        }
+      }
+
+      // 2b. Autonomous Target Acquisition (when unit has no current target or current target died)
+      if (unit.targetEntityId) {
+        const curTarget = this.entities[unit.targetEntityId];
+        if (!curTarget || curTarget.hp <= 0) {
+          unit.targetEntityId = null;
+          unit.hasExplicitAttackOrder = false;
+        }
+      }
+
+      // Check if unit should auto-acquire a hostile target according to its stance
+      const canAutoAcquire =
+        !hasCivilianJob &&
+        !unit.targetEntityId &&
+        (unit.targetX == null ||
+          stance === 'patrol' ||
+          this.hasHostileWithinRadius(unit, allEntities, uParams.attackRange + 0.35));
+
+      if (canAutoAcquire) {
+        let picked: EntityInstance | null = null;
+        if (stance === 'stand_ground') {
+          // 1. დარაჯის რეჟიმი: only attack enemies inside immediate attack range (random if multiple)
+          picked = this.pickRandomHostileInRange(unit, allEntities, uParams.attackRange);
+        } else if (stance === 'pursuit' || stance === 'skirmish' || stance === 'patrol') {
+          // 2. ადევნების / 4. თავის არიდების / 6. პატრულირების რეჟიმი: pick random enemy in aggroRange
+          picked = this.pickRandomHostileInRange(unit, allEntities, aggroRange);
+        } else if (stance === 'defend_area') {
+          // 5. პოზიციის დაცვის რეჟიმი: pick random enemy in aggroRange within leash of stanceAnchor
+          const anchor = unit.stanceAnchor ?? { x: unit.x, y: unit.y };
+          picked = this.pickRandomHostileInRange(unit, allEntities, aggroRange, {
+            x: anchor.x,
+            y: anchor.y,
+            maxLeash: leashRange,
+          });
+        } else if (stance === 'self_defense') {
+          // 3. დაცვის რეჟიმი: only retaliate if attacked first
+          picked = this.findRetaliationTarget(unit, allEntities, aggroRange);
+        }
+
+        if (picked) {
+          unit.targetEntityId = picked.id;
+          unit.hasExplicitAttackOrder = false;
+        }
+      }
+
+      // A. Combat execution via Attack Dispatcher + Stance movement rules
+      if (unit.targetEntityId) {
+        let target: EntityInstance | null = this.entities[unit.targetEntityId] ?? null;
+        if (!target || target.hp <= 0) {
+          unit.targetEntityId = null;
+          unit.hasExplicitAttackOrder = false;
+        } else {
+          let dist = this.getPerimeterDistance(unit.x, unit.y, target);
+
+          // Enforce stance constraints on non-explicit targets
+          if (!unit.hasExplicitAttackOrder) {
+            if (stance === 'stand_ground' && dist > uParams.attackRange + 0.08) {
+              // Switch to another random enemy inside attack range if available, else hold position
+              const altInReach = this.pickRandomHostileInRange(
+                unit,
+                allEntities,
+                uParams.attackRange,
+              );
+              if (altInReach) {
+                unit.targetEntityId = altInReach.id;
+                target = altInReach;
+                dist = this.getPerimeterDistance(unit.x, unit.y, target);
+              } else {
+                unit.targetEntityId = null;
+                target = null;
+              }
+            } else if (stance === 'defend_area') {
+              const anchor = unit.stanceAnchor ?? { x: unit.x, y: unit.y };
+              const distUnitFromAnchor = Math.hypot(unit.x - anchor.x, unit.y - anchor.y);
+              const distTargetFromAnchor = this.getPerimeterDistance(anchor.x, anchor.y, target);
+              if (
+                distUnitFromAnchor > leashRange ||
+                distTargetFromAnchor > leashRange + uParams.attackRange * 0.6
+              ) {
+                unit.targetEntityId = null;
+                target = null;
+                unit.targetX = anchor.x;
+                unit.targetY = anchor.y;
+              }
+            }
+          }
+
+          if (target) {
+            if (dist <= uParams.attackRange) {
+              if (unit.attackCooldown <= 0) {
+                const killed = this.fireUnitAttack(unit, target, unitTerrain, deadIds);
+                if (killed) {
+                  unit.targetEntityId = null;
+                  unit.hasExplicitAttackOrder = false;
+                }
+              }
+            } else if (stance !== 'stand_ground') {
+              // In stand_ground (დარაჯის რეჟიმი), unit holds its ground and never runs after distant targets
+              this.moveUnitToward(unit, target.x, target.y, unitTerrain, dt);
+            }
+            continue;
+          }
+        }
+      }
+
+      // B. Building construction movement (strictly along exterior perimeter)
+      if (unit.buildTargetId) {
+        const targetB = this.entities[unit.buildTargetId];
+        if (!targetB || targetB.completed) {
+          unit.buildTargetId = null;
+          unit.targetX = null;
+          unit.targetY = null;
+        } else {
+          if (this.isInsideBuilding(unit.x, unit.y, targetB, 0.02)) {
+            this.pushUnitOutsideBuilding(unit, targetB, 0.18);
+          }
+          const dist = this.getPerimeterDistance(unit.x, unit.y, targetB);
+          const workRange = Math.max(0.45, this.parameters.general.buildRange);
+          if (dist > workRange * 0.85) {
+            const stand = this.getExteriorStandPoint(unit.x, unit.y, targetB, 0.16, unit.id);
+            this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+          }
+          continue;
+        }
+      }
+
+      // B2. Building repair (strictly from exterior perimeter)
+      if (unit.repairTargetId) {
+        const targetB = this.entities[unit.repairTargetId];
+        if (!targetB || !targetB.completed || targetB.hp >= targetB.maxHp) {
+          unit.repairTargetId = null;
+        } else {
+          if (this.isInsideBuilding(unit.x, unit.y, targetB, 0.02)) {
+            this.pushUnitOutsideBuilding(unit, targetB, 0.18);
+          }
+          const dist = this.getPerimeterDistance(unit.x, unit.y, targetB);
+          const workRange = Math.max(0.45, this.parameters.general.buildRange);
+          if (dist > workRange) {
+            const stand = this.getExteriorStandPoint(unit.x, unit.y, targetB, 0.16, unit.id);
+            this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+          } else {
+            const heal = Math.max(1, this.parameters.general.repairHpPerSecond) * dt;
+            targetB.hp = Math.min(targetB.maxHp, targetB.hp + heal);
+            if (this.tick % 6 === 0) {
+              this.pushEffect({
+                fromX: unit.x,
+                fromY: unit.y,
+                toX: targetB.x,
+                toY: targetB.y,
+                damage: 0,
+                kind: 'repair',
+              });
+            }
+            if (targetB.hp >= targetB.maxHp) {
+              targetB.hp = targetB.maxHp;
+              unit.repairTargetId = null;
+            }
+          }
+          continue;
+        }
+      }
+
+      // B3. Peasant currently INSIDE Darbazi delivering cargo (1.0s doorway animation!)
+      if (unit.dropoffInsideBuildingId) {
+        const hall = this.entities[unit.dropoffInsideBuildingId];
+        if (!hall || hall.hp <= 0) {
+          unit.dropoffInsideBuildingId = null;
+          unit.dropoffTimer = 0;
+          unit.dropoffTargetId = null;
+        } else {
+          unit.dropoffTimer = Math.max(0, (unit.dropoffTimer ?? 0) - dt);
+          if (unit.dropoffTimer <= 0) {
+            const ownerPlayer = this.players[unit.ownerUid];
+            const carriedAmt = unit.carriedAmount ?? 0;
+            const carriedRes = unit.carriedResource ?? null;
+            if (ownerPlayer && carriedRes && carriedAmt > 0) {
+              const depositAmt = Math.round(carriedAmt);
+              ownerPlayer.resources[carriedRes] += depositAmt;
+              this.pushEffect({
+                fromX: hall.x,
+                fromY: hall.y,
+                toX: hall.x,
+                toY: hall.y,
+                damage: depositAmt,
+                kind: 'deposit',
+                label: `+${depositAmt} ${this.parameters.resources[carriedRes].name}`,
+              });
+            }
+            unit.carriedAmount = 0;
+            unit.carriedResource = null;
+            unit.dropoffTargetId = null;
+            unit.dropoffInsideBuildingId = null;
+            unit.dropoffTimer = 0;
+            // Emerge cleanly outside Darbazi's front arched doorway (non-overlapping!)
+            const door = this.getBuildingDoorPoint(hall);
+            const exitPos = this.findFreeSpawnNear(door.x, door.y, unit.moduleId, unit.id);
+            unit.x = exitPos.x;
+            unit.y = exitPos.y;
+          }
+          continue;
+        }
+      }
+
+      // C. Cargo Drop-Off Delivery (Darbazi: enter front doorway for 1s; Warehouse: immediate exterior drop-off)
+      if (unit.dropoffTargetId) {
+        let dropoff: EntityInstance | null = this.entities[unit.dropoffTargetId] ?? null;
+        if (
+          !dropoff ||
+          dropoff.entityType !== 'building' ||
+          !dropoff.completed ||
+          !this.parameters.buildings[dropoff.moduleId]?.isDropoff
+        ) {
+          dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
+          unit.dropoffTargetId = dropoff ? dropoff.id : null;
+        }
+
+        const carriedAmt = unit.carriedAmount ?? 0;
+        const carriedRes = unit.carriedResource ?? null;
+
+        if (!dropoff || !carriedRes || carriedAmt <= 0) {
+          unit.dropoffTargetId = null;
+        } else if (dropoff.moduleId === 'samamasakhliso') {
+          // Walk directly to Darbazi's arched front door and step inside for darbaziDropoffDurationSec (default 1.0s)
+          const door = this.getBuildingDoorPoint(dropoff);
+          const distToDoor = Math.hypot(door.x - unit.x, door.y - unit.y);
+          const enterRange = Math.max(0.35, Math.min(0.6, this.parameters.general.dropoffRange * 0.72));
+          if (distToDoor > enterRange) {
+            this.moveUnitToward(unit, door.x, door.y, unitTerrain, dt);
+          } else {
+            unit.dropoffInsideBuildingId = dropoff.id;
+            unit.dropoffTimer = Math.max(
+              0.2,
+              this.parameters.general.darbaziDropoffDurationSec ?? 1.0,
+            );
+            unit.x = door.x;
+            unit.y = door.y;
+          }
+          continue;
+        } else {
+          // Warehouse exterior drop-off
+          const dist = this.getPerimeterDistance(unit.x, unit.y, dropoff);
+          const dropRange = Math.max(0.45, this.parameters.general.dropoffRange);
+          if (dist > dropRange) {
+            const stand = this.getExteriorStandPoint(unit.x, unit.y, dropoff, 0.32, unit.id);
+            this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+          } else {
+            const ownerPlayer = this.players[unit.ownerUid];
+            if (ownerPlayer) {
+              const depositAmt = Math.round(carriedAmt);
+              ownerPlayer.resources[carriedRes] += depositAmt;
+              this.pushEffect({
+                fromX: dropoff.x,
+                fromY: dropoff.y,
+                toX: dropoff.x,
+                toY: dropoff.y,
+                damage: depositAmt,
+                kind: 'deposit',
+                label: `+${depositAmt} ${this.parameters.resources[carriedRes].name}`,
+              });
+            }
+            unit.carriedAmount = 0;
+            unit.carriedResource = null;
+            unit.dropoffTargetId = null;
+          }
+          continue;
+        }
+      }
+
+      // If worker is waiting for a farm or has no gather target but was farming food
+      if (!unit.gatherTile && !unit.gatherFarmId && (unit.isWaitingForFarm || unit.carriedResource === 'food')) {
+        unit.farmRetryTimer = (unit.farmRetryTimer ?? 0) + dt;
+        const retryInterval = this.parameters.mapGeneration.farmEconomy.farmRetryIntervalSec ?? 5;
+        if (unit.farmRetryTimer >= retryInterval) {
+          unit.farmRetryTimer = 0;
+          const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
+          if (altFarm) {
+            unit.gatherFarmId = altFarm.id;
+            unit.isWaitingForFarm = false;
+          }
+        }
+        continue;
+      }
+
+      // D. Resource gathering (Forest wood, Quarry stone, or Completed Farm food — tight proximity!)
+      if (unit.gatherTile || unit.gatherFarmId) {
+        const carryCap = this.getEffectiveCarryCapacity(unit.ownerUid, unit.moduleId);
+        const currentCargo = unit.carriedAmount ?? 0;
+
+        // If worker is already full, send to nearest Warehouse / Samamasakhliso
+        if (currentCargo >= carryCap && unit.carriedResource) {
+          const dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
+          if (dropoff) {
+            unit.dropoffTargetId = dropoff.id;
+            const stand = this.getExteriorStandPoint(unit.x, unit.y, dropoff, 0.32, unit.id);
+            this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+          }
+          continue;
+        }
+
+        let targetX = 0;
+        let targetY = 0;
+        let isFarmSource = false;
+        let farmEntity: EntityInstance | null = null;
+
+        if (unit.gatherFarmId) {
+          const f = this.entities[unit.gatherFarmId];
+          if (
+            !f ||
+            f.entityType !== 'building' ||
+            !f.completed ||
+            f.moduleId !== 'farm' ||
+            f.farmDepleted ||
+            f.reseeding
+          ) {
+            const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
+            if (altFarm) {
+              unit.gatherFarmId = altFarm.id;
+              unit.isWaitingForFarm = false;
+              isFarmSource = true;
+              farmEntity = altFarm;
+              targetX = altFarm.x;
+              targetY = altFarm.y;
+            } else {
+              unit.gatherFarmId = null;
+              unit.isWaitingForFarm = true;
+              if ((unit.carriedAmount ?? 0) > 0 && unit.carriedResource) {
+                const dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
+                if (dropoff) unit.dropoffTargetId = dropoff.id;
+              }
+              continue;
+            }
+          } else {
+            isFarmSource = true;
+            farmEntity = f;
+            targetX = f.x;
+            targetY = f.y;
+          }
+        } else if (unit.gatherTile) {
+          const curTileT = this.terrainAt(unit.gatherTile.x, unit.gatherTile.y);
+          if (curTileT !== 'forest' && curTileT !== 'quarry') {
+            // Tile already depleted — auto-retask to nearest tree or quarry of same resource!
+            const wanted: 'forest' | 'quarry' =
+              unit.carriedResource === 'stone' ? 'quarry' : 'forest';
+            const nextTile = this.findNearestGatherTile(
+              unit.gatherTile.x,
+              unit.gatherTile.y,
+              wanted,
+              14,
+            );
+            if (nextTile) {
+              unit.gatherTile = nextTile;
+              targetX = nextTile.x;
+              targetY = nextTile.y;
+            } else {
+              unit.gatherTile = null;
+              if ((unit.carriedAmount ?? 0) > 0 && unit.carriedResource) {
+                const dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
+                if (dropoff) unit.dropoffTargetId = dropoff.id;
+              }
+              continue;
+            }
+          } else {
+            targetX = unit.gatherTile.x;
+            targetY = unit.gatherTile.y;
+          }
+        }
+
+        const effectiveGatherRange = Math.max(0.35, this.parameters.general.gatherRange);
+        const dist = farmEntity
+          ? this.getPerimeterDistance(unit.x, unit.y, farmEntity)
+          : Math.hypot(targetX - unit.x, targetY - unit.y);
+        if (dist > effectiveGatherRange) {
+          if (farmEntity) {
+            const stand = this.getExteriorStandPoint(unit.x, unit.y, farmEntity, 0.22, unit.id);
+            this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+          } else {
+            let h = 0;
+            for (let i = 0; i < unit.id.length; i++) {
+              h = (h * 31 + unit.id.charCodeAt(i)) | 0;
+            }
+            const ang = ((Math.abs(h) % 12) / 12) * Math.PI * 2;
+            const ringR = Math.min(0.28, effectiveGatherRange * 0.42);
+            this.moveUnitToward(
+              unit,
+              targetX + Math.cos(ang) * ringR,
+              targetY + Math.sin(ang) * ringR,
+              unitTerrain,
+              dt,
+            );
+          }
+        } else {
+          const tileX = Math.round(targetX);
+          const tileY = Math.round(targetY);
+          const gatherTerrain = this.terrainAt(tileX, tileY);
+          const ownerHalls = hallsByOwner.get(unit.ownerUid) ?? [];
+          const hasHall = ownerHalls.length > 0;
+          const nearHall =
+            isFarmSource && farmEntity
+              ? ownerHalls.some(
+                  (h) => Math.hypot(h.x - farmEntity!.x, h.y - farmEntity!.y) <= 5.5,
+                )
+              : false;
+
+          const gatherRes = calculateGather({
+            source: isFarmSource ? 'farm' : 'terrain',
+            terrain: gatherTerrain,
+            hasSamamasakhliso: hasHall,
+            nearSamamasakhliso: nearHall,
+            researchedTechs: this.players[unit.ownerUid]?.researchedTechs ?? [],
+            cycleSec: Math.max(0.6, uParams.gatherCycleSec),
+            params: this.parameters,
+          });
+
+          unit.gatherTimer += dt;
+          if (unit.gatherTimer >= gatherRes.outcome.effectiveCycleSec) {
+            unit.gatherTimer = 0;
+
+            if (gatherRes.outcome.resourceId && gatherRes.outcome.amount > 0) {
+              const resId = gatherRes.outcome.resourceId;
+              if (unit.carriedResource && unit.carriedResource !== resId) {
+                unit.carriedAmount = 0;
+              }
+              unit.carriedResource = resId;
+              const capacityRoom = Math.max(0, carryCap - (unit.carriedAmount ?? 0));
+              let harvested = Math.min(capacityRoom, gatherRes.outcome.amount);
+              let sourceDepleted = false;
+
+              if (isFarmSource && farmEntity) {
+                const farmMax =
+                  farmEntity.farmFoodMax ??
+                  this.parameters.mapGeneration.farmEconomy.initialFoodReserve;
+                const farmRem = farmEntity.farmFoodRemaining ?? farmMax;
+                harvested = Math.min(harvested, farmRem);
+                const nextFarmRem = Math.max(0, farmRem - harvested);
+                farmEntity.farmFoodMax = farmMax;
+                farmEntity.farmFoodRemaining = Math.round(nextFarmRem);
+                if (nextFarmRem <= 0) {
+                  farmEntity.farmDepleted = true;
+                  sourceDepleted = true;
+                  const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
+                  if (altFarm) {
+                    unit.gatherFarmId = altFarm.id;
+                    unit.isWaitingForFarm = false;
+                  } else {
+                    unit.gatherFarmId = null;
+                    unit.isWaitingForFarm = true;
+                  }
+                  this.pushEffect({
+                    fromX: farmEntity.x,
+                    fromY: farmEntity.y,
+                    toX: farmEntity.x,
+                    toY: farmEntity.y,
+                    damage: 0,
+                    kind: 'gather',
+                    label: 'ფერმა გამოიფიტა!',
+                  });
+                }
+              } else if (isDepletableTerrain(gatherTerrain)) {
+                const rem = getRemainingTileReserve(
+                  tileX,
+                  tileY,
+                  gatherTerrain,
+                  this.tileReserves,
+                  this.mapSeed,
+                  this.parameters,
+                );
+                harvested = Math.min(harvested, rem);
+                const nextRem = Math.max(0, rem - harvested);
+                const k = tileKey(tileX, tileY);
+                if (nextRem <= 0) {
+                  delete this.tileReserves[k];
+                  this.terrainOverrides[k] = 'plain';
+                  sourceDepleted = true;
+                  const nextNeighbor = this.findNearestGatherTile(
+                    tileX,
+                    tileY,
+                    gatherTerrain as 'forest' | 'quarry',
+                    14,
+                  );
+                  unit.gatherTile = nextNeighbor;
+                } else {
+                  this.tileReserves[k] = Math.round(nextRem);
+                }
+              }
+
+              const nextCargo = (unit.carriedAmount ?? 0) + harvested;
+              unit.carriedAmount = nextCargo;
+
+              if (harvested > 0) {
+                this.pushEffect({
+                  fromX: unit.x,
+                  fromY: unit.y,
+                  toX: targetX,
+                  toY: targetY,
+                  damage: harvested,
+                  kind: 'gather',
+                  label: `${Math.round(nextCargo)}/${carryCap}`,
+                });
+              }
+
+              // Head to nearest Warehouse or Darbazi once full (or if source ran dry while holding cargo)
+              if (nextCargo >= carryCap || (sourceDepleted && nextCargo > 0 && !unit.gatherTile && !unit.gatherFarmId)) {
+                const dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
+                if (dropoff) {
+                  unit.dropoffTargetId = dropoff.id;
+                }
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      // E. Free movement, Patrol route loop, or Defend Area return to anchor
+      if (unit.targetX != null && unit.targetY != null) {
+        const arrived = this.moveUnitToward(
+          unit,
+          unit.targetX,
+          unit.targetY,
+          unitTerrain,
+          dt,
+        );
+        if (arrived) {
+          unit.targetX = null;
+          unit.targetY = null;
+        }
+      } else if (stance === 'patrol' && unit.patrolRoute) {
+        const destX = unit.patrolRoute.headingToStart
+          ? unit.patrolRoute.fromX
+          : unit.patrolRoute.toX;
+        const destY = unit.patrolRoute.headingToStart
+          ? unit.patrolRoute.fromY
+          : unit.patrolRoute.toY;
+        const arrived = this.moveUnitToward(unit, destX, destY, unitTerrain, dt);
+        if (arrived || Math.hypot(unit.x - destX, unit.y - destY) <= 0.38) {
+          unit.patrolRoute.headingToStart = !unit.patrolRoute.headingToStart;
+        }
+      } else if (stance === 'defend_area' && unit.stanceAnchor) {
+        if (Math.hypot(unit.x - unit.stanceAnchor.x, unit.y - unit.stanceAnchor.y) > 0.45) {
+          this.moveUnitToward(
+            unit,
+            unit.stanceAnchor.x,
+            unit.stanceAnchor.y,
+            unitTerrain,
+            dt,
+          );
+        }
+      }
+    }
+
+    for (const id of deadIds) {
+      delete this.entities[id];
+    }
+
+    // 3. Strict Unit-to-Unit Personal Space Separation (prevents two units from ever sharing one coordinate!)
+    this.resolveUnitSeparations();
+
+    return true;
+  }
+
+  private isHostileToUnit(unit: EntityInstance, other: EntityInstance): boolean {
+    if (other.hp <= 0 || other.id === unit.id) return false;
+    if (other.entityType === 'unit' && other.dropoffInsideBuildingId) return false;
+    if (unit.faction === 'neutral' || other.faction === 'neutral') return false;
+    if (unit.faction === 'enemy') {
+      return other.faction === 'player' || other.faction === 'ally';
+    }
+    return resolveDiplomaticRelation(other, unit.ownerUid, this.players) === 'enemy';
+  }
+
+  private hasHostileWithinRadius(
+    unit: EntityInstance,
+    allEntities: EntityInstance[],
+    radius: number,
+  ): boolean {
+    for (const other of allEntities) {
+      if (!this.isHostileToUnit(unit, other)) continue;
+      if (this.getPerimeterDistance(unit.x, unit.y, other) <= radius) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private findNearestHostileUnit(
+    unit: EntityInstance,
+    allEntities: EntityInstance[],
+    maxRadius: number,
+  ): { enemy: EntityInstance; dist: number } | null {
+    let bestEnemy: EntityInstance | null = null;
+    let bestDist = Infinity;
+    for (const other of allEntities) {
+      if (other.entityType !== 'unit' || !this.isHostileToUnit(unit, other)) continue;
+      const d = Math.hypot(other.x - unit.x, other.y - unit.y);
+      if (d <= maxRadius && d < bestDist) {
+        bestDist = d;
+        bestEnemy = other;
+      }
+    }
+    return bestEnemy ? { enemy: bestEnemy, dist: bestDist } : null;
+  }
+
+  /**
+   * Picks a random hostile target within `maxDist` (prioritizing hostile units over buildings).
+   */
+  private pickRandomHostileInRange(
+    unit: EntityInstance,
+    allEntities: EntityInstance[],
+    maxDist: number,
+    anchorFilter?: { x: number; y: number; maxLeash: number },
+  ): EntityInstance | null {
+    const hostileUnits: EntityInstance[] = [];
+    const hostileBuildings: EntityInstance[] = [];
+
+    for (const other of allEntities) {
+      if (!this.isHostileToUnit(unit, other)) continue;
+      const d = this.getPerimeterDistance(unit.x, unit.y, other);
+      if (d > maxDist) continue;
+      if (anchorFilter) {
+        const dAnchor = this.getPerimeterDistance(anchorFilter.x, anchorFilter.y, other);
+        if (dAnchor > anchorFilter.maxLeash) continue;
+      }
+      if (other.entityType === 'unit') {
+        hostileUnits.push(other);
+      } else {
+        hostileBuildings.push(other);
+      }
+    }
+
+    const pool = hostileUnits.length > 0 ? hostileUnits : hostileBuildings;
+    if (pool.length === 0) return null;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  /**
+   * Used by `self_defense` (დაცვის რეჟიმი): only engages an enemy that recently attacked this unit
+   * or an adjacent allied unit/building within 2.6 tiles.
+   */
+  private findRetaliationTarget(
+    unit: EntityInstance,
+    allEntities: EntityInstance[],
+    maxDist: number,
+  ): EntityInstance | null {
+    if (
+      unit.lastAttackerId &&
+      this.tick - (unit.lastAttackedAtTick ?? -999) <= 65
+    ) {
+      const directAttacker = this.entities[unit.lastAttackerId];
+      if (
+        directAttacker &&
+        this.isHostileToUnit(unit, directAttacker) &&
+        this.getPerimeterDistance(unit.x, unit.y, directAttacker) <= maxDist
+      ) {
+        return directAttacker;
+      }
+    }
+
+    const nearbyAttackers: EntityInstance[] = [];
+    for (const ally of allEntities) {
+      if (ally.hp <= 0 || ally.ownerUid !== unit.ownerUid) continue;
+      if (Math.hypot(ally.x - unit.x, ally.y - unit.y) > 2.6) continue;
+      if (
+        ally.lastAttackerId &&
+        this.tick - (ally.lastAttackedAtTick ?? -999) <= 45
+      ) {
+        const attacker = this.entities[ally.lastAttackerId];
+        if (
+          attacker &&
+          this.isHostileToUnit(unit, attacker) &&
+          this.getPerimeterDistance(unit.x, unit.y, attacker) <= maxDist
+        ) {
+          nearbyAttackers.push(attacker);
+        }
+      }
+    }
+    if (nearbyAttackers.length === 0) return null;
+    return nearbyAttackers[Math.floor(Math.random() * nearbyAttackers.length)];
+  }
+
+  private fireUnitAttack(
+    unit: EntityInstance,
+    target: EntityInstance,
+    unitTerrain: TerrainType,
+    deadIds: string[],
+  ): boolean {
+    const uParams = this.parameters.units[unit.moduleId];
+    if (!uParams) return false;
+    const targetTerrain = this.terrainAt(Math.round(target.x), Math.round(target.y));
+    const atkResult = calculateAttack({
+      attacker: unit,
+      defender: target,
+      attackerTerrain: unitTerrain,
+      defenderTerrain: targetTerrain,
+      attackerResearchedTechs: this.players[unit.ownerUid]?.researchedTechs ?? [],
+      defenderResearchedTechs: this.players[target.ownerUid]?.researchedTechs ?? [],
+      params: this.parameters,
+    });
+    const damage = Math.round(atkResult.value);
+    target.hp = Math.max(0, target.hp - damage);
+    target.lastAttackerId = unit.id;
+    target.lastAttackedAtTick = this.tick;
+    unit.attackCooldown = uParams.attackCooldownSec;
+
+    this.pushEffect({
+      fromX: unit.x,
+      fromY: unit.y,
+      toX: target.x,
+      toY: target.y,
+      damage,
+      kind: uParams.attackRange > 2 ? 'arrow' : 'melee',
+    });
+
+    if (target.hp <= 0) {
+      if (!deadIds.includes(target.id)) {
+        deadIds.push(target.id);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private resolveUnitSeparations(): void {
+    const units = Object.values(this.entities).filter(
+      (e) =>
+        e.entityType === 'unit' &&
+        e.hp > 0 &&
+        !e.dropoffInsideBuildingId,
+    );
+    if (units.length < 2) return;
+
+    const maxW = this.parameters.general.mapWidth - 1;
+    const maxH = this.parameters.general.mapHeight - 1;
+
+    for (let iter = 0; iter < 3; iter++) {
+      for (let i = 0; i < units.length; i++) {
+        const a = units[i];
+        const radA = this.getUnitSpacingRadius(a.moduleId);
+        for (let j = i + 1; j < units.length; j++) {
+          const b = units[j];
+          const radB = this.getUnitSpacingRadius(b.moduleId);
+          const minDist = (radA + radB) * 0.5;
+
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let dist = Math.hypot(dx, dy);
+
+          if (dist >= minDist) continue;
+
+          // Deterministic tie-breaker if two units are at the exact same coordinate
+          if (dist < 0.001) {
+            let h = 0;
+            const pairKey = a.id < b.id ? `${a.id}:${b.id}` : `${b.id}:${a.id}`;
+            for (let k = 0; k < pairKey.length; k++) {
+              h = (h * 33 + pairKey.charCodeAt(k)) | 0;
+            }
+            const ang = ((Math.abs(h) % 360) * Math.PI) / 180;
+            dx = Math.cos(ang);
+            dy = Math.sin(ang);
+            dist = 1;
+          }
+
+          const nx = dx / dist;
+          const ny = dy / dist;
+          const overlap = (minDist - dist) + 0.008;
+          const push = overlap * 0.52;
+
+          const ax = clamp(a.x - nx * push, 0.15, maxW - 0.15);
+          const ay = clamp(a.y - ny * push, 0.15, maxH - 0.15);
+          const bx = clamp(b.x + nx * push, 0.15, maxW - 0.15);
+          const by = clamp(b.y + ny * push, 0.15, maxH - 0.15);
+
+          if (!this.findBlockingBuilding(ax, ay)) {
+            a.x = ax;
+            a.y = ay;
+          }
+          if (!this.findBlockingBuilding(bx, by)) {
+            b.x = bx;
+            b.y = by;
+          }
+        }
+      }
+    }
+  }
+
+  private findBlockingBuilding(px: number, py: number): EntityInstance | null {
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'building') continue;
+      if (this.isInsideBuilding(px, py, ent, 0.02)) {
+        return ent;
+      }
+    }
+    return null;
+  }
+
+  private moveUnitToward(
+    unit: EntityInstance,
+    destX: number,
+    destY: number,
+    terrain: TerrainType,
+    dt: number,
+  ): boolean {
+    // If the destination itself is inside a building's tight walls, clamp it cleanly outside
+    const destBlocker = this.findBlockingBuilding(destX, destY);
+    if (destBlocker) {
+      const stand = this.getExteriorStandPoint(unit.x, unit.y, destBlocker, 0.18, unit.id);
+      destX = stand.x;
+      destY = stand.y;
+    }
+
+    const dx = destX - unit.x;
+    const dy = destY - unit.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= 0.14) {
+      if (!this.findBlockingBuilding(destX, destY)) {
+        unit.x = destX;
+        unit.y = destY;
+      }
+      return true;
+    }
+
+    // If destination is already occupied by a stationary unit and we're right beside it, settle cleanly without oscillating
+    if (dist <= this.getUnitSpacingRadius(unit.moduleId) * 1.15) {
+      const destOccupied = Object.values(this.entities).some(
+        (other) =>
+          other.id !== unit.id &&
+          other.entityType === 'unit' &&
+          other.hp > 0 &&
+          !other.dropoffInsideBuildingId &&
+          other.targetX == null &&
+          Math.hypot(other.x - destX, other.y - destY) <
+            this.getUnitSpacingRadius(other.moduleId) * 0.55,
+      );
+      if (destOccupied) {
+        return true;
+      }
+    }
+
+    const speedRes = calculateSpeed({
+      unit,
+      terrain,
+      researchedTechs: this.players[unit.ownerUid]?.researchedTechs ?? [],
+      params: this.parameters,
+    });
+    const stepDist = speedRes.value * dt;
+    const maxW = this.parameters.general.mapWidth - 1;
+    const maxH = this.parameters.general.mapHeight - 1;
+
+    const candX = clamp(
+      stepDist >= dist ? destX : unit.x + (dx / dist) * stepDist,
+      0,
+      maxW,
+    );
+    const candY = clamp(
+      stepDist >= dist ? destY : unit.y + (dy / dist) * stepDist,
+      0,
+      maxH,
+    );
+
+    const blocker = this.findBlockingBuilding(candX, candY);
+    if (!blocker) {
+      unit.x = candX;
+      unit.y = candY;
+      return stepDist >= dist;
+    }
+
+    // Slide smoothly around building exterior walls (try X-axis only, then Y-axis only, else eject)
+    if (!this.findBlockingBuilding(candX, unit.y) && Math.abs(candX - unit.x) > 0.005) {
+      unit.x = candX;
+      return false;
+    }
+    if (!this.findBlockingBuilding(unit.x, candY) && Math.abs(candY - unit.y) > 0.005) {
+      unit.y = candY;
+      return false;
+    }
+
+    // Push cleanly outside if overlapping
+    this.pushUnitOutsideBuilding(unit, blocker, 0.18);
+    return false;
+  }
+
+  private pushEffect(effect: Omit<CombatEffect, 'id' | 'createdAt'>): void {
+    this.recentEffects.push({
+      ...effect,
+      id: genId('fx'),
+      createdAt: Date.now(),
+    });
+    if (this.recentEffects.length > 24) {
+      this.recentEffects = this.recentEffects.slice(-24);
+    }
+  }
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}

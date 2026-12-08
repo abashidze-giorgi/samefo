@@ -1,0 +1,712 @@
+export type ResourceId = 'food' | 'wood' | 'stone' | 'iron' | 'gold' | 'coal';
+
+export const RESOURCE_IDS: ResourceId[] = [
+  'food',
+  'wood',
+  'stone',
+  'iron',
+  'gold',
+  'coal',
+];
+
+export type ResourceBundle = Record<ResourceId, number>;
+
+export type OreDepositTerrain = 'gold_deposit' | 'coal_deposit' | 'iron_deposit';
+
+export type TerrainType =
+  | 'plain'
+  | 'hill'
+  | 'forest'
+  | 'quarry'
+  | 'gold_deposit'
+  | 'coal_deposit'
+  | 'iron_deposit';
+
+export const TERRAIN_TYPES: TerrainType[] = [
+  'plain',
+  'hill',
+  'forest',
+  'quarry',
+  'gold_deposit',
+  'coal_deposit',
+  'iron_deposit',
+];
+
+export type GlobalRegionId =
+  | 'adjara'
+  | 'guria'
+  | 'samegrelo'
+  | 'abkhazia'
+  | 'svaneti'
+  | 'racha_lechkhumi'
+  | 'imereti'
+  | 'samtskhe_javakheti'
+  | 'shida_kartli'
+  | 'kvemo_kartli'
+  | 'mtskheta_mtianeti'
+  | 'kakheti';
+
+export interface GlobalRegionDef {
+  id: GlobalRegionId;
+  name: string;
+  subtitle: string;
+  path: string;
+  labelX: number;
+  labelY: number;
+  fill: string;
+  biomeBias: {
+    forestBias: number; // multiplier around 1.0
+    quarryBias: number;
+    hillBias: number;
+    oreBias: number;
+  };
+}
+
+export interface GlobalSectorDef {
+  id: string;
+  regionId: GlobalRegionId;
+  name: string;
+  x: number;
+  y: number;
+  defaultSeed: number;
+}
+
+export interface GlobalSectorRecord {
+  sectorId: string;
+  regionId: GlobalRegionId;
+  sectorName: string;
+  ownerUid: string;
+  ownerName: string;
+  houseColor: string;
+  buildingsCount: number;
+  unitsCount: number;
+  defensePower: number;
+  underRaid?: boolean;
+  updatedAtMs: number;
+}
+
+export interface MapClusterRange {
+  minCount: number;
+  maxCount: number;
+  minSize: number;
+  maxSize: number;
+}
+
+export interface MapDepositRange {
+  minCount: number;
+  maxCount: number;
+}
+
+export interface MapGenerationConfig {
+  seed: number;
+  starterClearingRadius: number;
+  forestClusters: MapClusterRange;
+  quarryClusters: MapClusterRange;
+  hillClusters: MapClusterRange;
+  goldDeposits: MapDepositRange;
+  ironDeposits: MapDepositRange;
+  coalDeposits: MapDepositRange;
+  tileReserves: {
+    woodMin: number;
+    woodMax: number;
+    stoneMin: number;
+    stoneMax: number;
+  };
+  farmEconomy: {
+    initialFoodReserve: number;
+    reseedWoodCost: number;
+    reseedTimeSec: number;
+    farmRetryIntervalSec: number;
+  };
+}
+
+export type WorkerGender = 'male' | 'female';
+
+export type EntityCategory = 'building' | 'unit';
+
+export type FactionType = 'player' | 'ally' | 'enemy' | 'neutral';
+
+export type DiplomaticRelation = 'own' | 'ally' | 'enemy' | 'neutral';
+
+export type UnitBranch = 'civilian' | 'infantry' | 'ranged' | 'cavalry';
+
+export type UnitCombatStance =
+  | 'stand_ground'
+  | 'pursuit'
+  | 'defend_area'
+  | 'self_defense'
+  | 'skirmish'
+  | 'patrol';
+
+export type RegionalStyleId = GlobalRegionId;
+
+export type MineOreVisual = 'coal' | 'iron' | 'gold';
+
+export type TechnologyEffectKind =
+  | 'attack_percent'
+  | 'defense_percent'
+  | 'infantry_attack_percent'
+  | 'ranged_attack_percent'
+  | 'cavalry_speed_percent'
+  | 'gather_speed_percent'
+  | 'farm_gather_percent'
+  | 'mine_output_percent'
+  | 'carry_capacity_flat'
+  | 'build_speed_percent'
+  | 'building_hp_percent';
+
+export interface TechnologyParam {
+  id: string;
+  name: string;
+  description: string;
+  buildingModuleId: string;
+  requiredBuildingLevel: number;
+  researchTimeSec: number;
+  cost: ResourceBundle;
+  effectKind: TechnologyEffectKind;
+  value: number;
+}
+
+export interface ResourceParam {
+  id: ResourceId;
+  name: string;
+  color: string;
+  startingAmount: number;
+  gatherSpeedPerSec: number;
+}
+
+export interface TerrainParam {
+  id: TerrainType;
+  name: string;
+  speedModifierPercent: number;
+  attackModifierPercent: number;
+  defenseModifierPercent: number;
+  buildable: boolean;
+  gatherResource: ResourceId | null;
+  gatherAmount: number;
+}
+
+export interface BuildingParam {
+  id: string;
+  name: string;
+  shortName: string;
+  description: string;
+  requiresBuildings: string[];
+  isDropoff?: boolean;
+  footprintW: number;
+  footprintH: number;
+  visualScale: number; // height multiplier vs 1.0H human
+  maxLevel: number;
+  upgradeTimeSec: number;
+  upgradeBaseCost: ResourceBundle;
+  upgradeCostMultiplier: number;
+  hpBonusPerLevelPercent: number;
+  populationBonus: number;
+  mineOreVisual?: MineOreVisual | null;
+  requiredTerrain?: OreDepositTerrain | null;
+  maxHp: number;
+  baseDefense: number;
+  buildTimeSec: number;
+  cost: ResourceBundle;
+  productionPerCycle: ResourceBundle;
+  productionCycleSec: number;
+  extractsResources?: ResourceId[];
+  trainsUnits: string[];
+}
+
+export interface UnitParam {
+  id: string;
+  name: string;
+  description: string;
+  branch: UnitBranch;
+  requiredBuildingLevel: number;
+  maxHp: number;
+  baseAttack: number;
+  baseDefense: number;
+  baseSpeed: number;
+  attackRange: number;
+  attackCooldownSec: number;
+  trainTimeSec: number;
+  canBuild: boolean;
+  gatherCycleSec: number;
+  carryCapacity: number;
+  cost: ResourceBundle;
+}
+
+export interface ModifiersParam {
+  smithyAttackBonusPercent: number;
+  smithyDefenseBonusPercent: number;
+  smithyMaxStacks: number;
+  extraWorkerBuildSpeedPercent: number;
+  mineOnDepositBonusPercent: number;
+  mineOutputBonusPerLevelPercent: number;
+  farmAdjacentHallBonusPercent: number;
+  defenseMitigationPercentPerPoint: number;
+  maxDefenseMitigationPercent: number;
+  minimumDamage: number;
+  bulkBuildingCostIncreasePercent: number;
+  gatherVillageBonusPercent: number;
+}
+
+export interface GameParameters {
+  version: number;
+  general: {
+    gameTitle: string;
+    gameSubtitle: string;
+    defaultRegionalStyle: RegionalStyleId;
+    mapWidth: number;
+    mapHeight: number;
+    tickRateMs: number;
+    speedMultipliers: number[];
+    startingWorkersCount: number;
+    startingBuildingsCount: number;
+    basePopulationCap: number;
+    workerGenderLabels: Record<WorkerGender, string>;
+    gatherRange: number;
+    buildRange: number;
+    dropoffRange: number;
+    farmGatherAmount: number;
+    repairHpPerSecond: number;
+    spawnRadius: number;
+    unitVisualScale: number;
+    unitMinSpacing: number;
+    darbaziDropoffDurationSec: number;
+    buildingCollisionScale: number;
+    buildingMinSpacingTiles: number;
+    defaultAggroRange: number;
+    defendAreaLeashRange: number;
+    skirmishRetreatRatio: number;
+    minZoom: number;
+    maxZoom: number;
+    defaultZoom: number;
+  };
+  mapGeneration: MapGenerationConfig;
+  limits: {
+    maxTotalBuildingsPerPlayer: number;
+    maxTotalUnitsPerPlayer: number;
+    maxBuildingCounts: Record<string, number>;
+    maxUnitCounts: Record<string, number>;
+  };
+  resources: Record<ResourceId, ResourceParam>;
+  terrain: Record<TerrainType, TerrainParam>;
+  buildings: Record<string, BuildingParam>;
+  units: Record<string, UnitParam>;
+  technologies: Record<string, TechnologyParam>;
+  modifiers: ModifiersParam;
+  factions: {
+    playerHouseColors: string[];
+    ownColor: string;
+    allyColor: string;
+    enemyColor: string;
+    neutralColor: string;
+    allyFactionName: string;
+    enemyFactionName: string;
+    neutralFactionName: string;
+  };
+}
+
+export interface EntityInstance {
+  id: string;
+  moduleId: string;
+  entityType: EntityCategory;
+  ownerUid: string;
+  ownerName: string;
+  faction: FactionType;
+  regionalStyle?: RegionalStyleId;
+  color: string;
+  gender?: WorkerGender;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  level: number;
+  completed: boolean;
+  buildProgress: number; // 0..1
+  upgrading?: {
+    targetLevel: number;
+    remainingSec: number;
+    totalSec: number;
+  } | null;
+  researching?: {
+    techId: string;
+    remainingSec: number;
+    totalSec: number;
+  } | null;
+  // Depletable farm state
+  farmFoodRemaining?: number;
+  farmFoodMax?: number;
+  farmDepleted?: boolean;
+  reseeding?: {
+    remainingSec: number;
+    totalSec: number;
+  } | null;
+  targetX?: number | null;
+  targetY?: number | null;
+  targetEntityId?: string | null;
+  hasExplicitAttackOrder?: boolean;
+  stance?: UnitCombatStance;
+  stanceAnchor?: { x: number; y: number } | null;
+  patrolRoute?: {
+    fromX: number;
+    fromY: number;
+    toX: number;
+    toY: number;
+    headingToStart?: boolean;
+  } | null;
+  lastAttackerId?: string | null;
+  lastAttackedAtTick?: number;
+  buildTargetId?: string | null;
+  repairTargetId?: string | null;
+  gatherTile?: { x: number; y: number } | null;
+  gatherFarmId?: string | null;
+  farmRetryTimer?: number;
+  isWaitingForFarm?: boolean;
+  dropoffTargetId?: string | null;
+  dropoffInsideBuildingId?: string | null;
+  dropoffTimer?: number;
+  rallyPoint?: {
+    x: number;
+    y: number;
+    farmEntityId?: string | null;
+  } | null;
+  carriedResource?: ResourceId | null;
+  carriedAmount?: number;
+  attackCooldown: number;
+  productionTimer: number;
+  gatherTimer: number;
+  trainingQueue: Array<{
+    unitModuleId: string;
+    gender?: WorkerGender;
+    remainingSec: number;
+    totalSec: number;
+  }>;
+  isPermanentEditorElement?: boolean;
+}
+
+export interface PlayerState {
+  uid: string;
+  displayName: string;
+  color: string;
+  regionalStyle: RegionalStyleId;
+  isAdmin: boolean;
+  connected: boolean;
+  resources: ResourceBundle;
+  researchedTechs: string[];
+  alliedUids?: string[];
+  spawnX: number;
+  spawnY: number;
+  joinedAt: number;
+}
+
+export interface CombatEffect {
+  id: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  damage: number;
+  kind: 'melee' | 'arrow' | 'build' | 'gather' | 'deposit' | 'repair' | 'upgrade';
+  label?: string;
+  createdAt: number;
+}
+
+export interface ActiveRaidInfo {
+  attackerUid: string;
+  attackerName: string;
+  startedAt: number;
+}
+
+export interface WorldSnapshot {
+  tick: number;
+  paused: boolean;
+  speed: number;
+  sectorId: string;
+  regionId: GlobalRegionId;
+  estateOwnerUid: string | null;
+  estateOwnerName: string | null;
+  mapSeed: number;
+  mapWidth: number;
+  mapHeight: number;
+  terrainOverrides: Record<string, TerrainType>;
+  tileReserves: Record<string, number>;
+  players: Record<string, PlayerState>;
+  entities: Record<string, EntityInstance>;
+  recentEffects: CombatEffect[];
+  activeRaid?: ActiveRaidInfo | null;
+  parameters: GameParameters;
+}
+
+export interface SavedEstateSnapshot {
+  sectorId: string;
+  regionId: GlobalRegionId;
+  sectorName: string;
+  ownerUid: string;
+  ownerName: string;
+  houseColor: string;
+  mapSeed: number;
+  mapWidth: number;
+  mapHeight: number;
+  terrainOverrides: Record<string, TerrainType>;
+  tileReserves: Record<string, number>;
+  resources: ResourceBundle;
+  researchedTechs: string[];
+  spawnX: number;
+  spawnY: number;
+  entities: EntityInstance[];
+  savedAtMs: number;
+}
+
+export interface PermanentMapElement {
+  id: string;
+  moduleId: string;
+  entityType: EntityCategory;
+  faction: 'admin' | 'ally' | 'enemy' | 'neutral';
+  gender: 'male' | 'female' | 'none';
+  gridX: number;
+  gridY: number;
+  createdBy: string;
+}
+
+export interface WorldMapMeta {
+  name: string;
+  gridWidth: number;
+  gridHeight: number;
+  terrainOverrides: Record<string, TerrainType>;
+  updatedBy: string;
+}
+
+export interface CalculationStep {
+  moduleId: string;
+  label: string;
+  delta: number;
+  valueAfter?: number;
+  reason: string;
+}
+
+export interface CalculationResult<TValue = number> {
+  value: TValue;
+  steps: CalculationStep[];
+}
+
+export interface CostCalculationResult {
+  cost: ResourceBundle;
+  steps: CalculationStep[];
+}
+
+export interface ProductionCalculationResult {
+  production: ResourceBundle;
+  steps: CalculationStep[];
+}
+
+export interface LimitCheckResult {
+  allowed: boolean;
+  reason: string | null;
+  missingRequirements: string[];
+  currentCount: number;
+  maxCount: number;
+  totalCount: number;
+  maxTotalCount: number;
+}
+
+export interface CouncilEvaluationResult {
+  defenseReady: {
+    probability: number;
+    confidence: number;
+  };
+  economyBalanced: {
+    probability: number;
+    confidence: number;
+  };
+  nextPriority: {
+    choice: string;
+    label: string;
+    confidence: number;
+    probabilities: Record<string, number>;
+  };
+  strongholdScore: {
+    score: number;
+    maxScore: number;
+    normalized: number;
+    topLabel: string;
+    confidence: number;
+    legend: Record<string, string>;
+  };
+  evaluatedAt: number;
+}
+
+// Client -> Server WebSocket Commands
+export type ClientCommand =
+  | {
+      type: 'player:join';
+      uid: string;
+      displayName: string;
+      email: string;
+      emailVerified: boolean;
+      sectorId?: string;
+      regionId?: GlobalRegionId;
+      savedEstate?: SavedEstateSnapshot | null;
+    }
+  | {
+      type: 'estate:enter';
+      sectorId: string;
+      regionId: GlobalRegionId;
+      savedEstate?: SavedEstateSnapshot | null;
+    }
+  | {
+      type: 'estate:raid';
+      targetSectorId: string;
+      targetRegionId: GlobalRegionId;
+      targetEstate?: SavedEstateSnapshot | null;
+      raidForce?: Array<{ moduleId: string; count: number }>;
+    }
+  | {
+      type: 'estate:retreat';
+      homeSectorId: string;
+      homeRegionId: GlobalRegionId;
+      homeEstate?: SavedEstateSnapshot | null;
+    }
+  | {
+      type: 'command:move';
+      unitIds: string[];
+      targetX: number;
+      targetY: number;
+    }
+  | {
+      type: 'command:attack';
+      unitIds: string[];
+      targetEntityId: string;
+    }
+  | {
+      type: 'command:gather';
+      unitIds: string[];
+      tileX: number;
+      tileY: number;
+    }
+  | {
+      type: 'command:gather_building';
+      unitIds: string[];
+      buildingEntityId: string;
+    }
+  | {
+      type: 'command:reseed_farm';
+      buildingEntityId: string;
+    }
+  | {
+      type: 'command:repair';
+      workerIds: string[];
+      buildingEntityId: string;
+    }
+  | {
+      type: 'command:return_cargo';
+      workerIds: string[];
+      dropoffEntityId?: string;
+    }
+  | {
+      type: 'command:stop';
+      unitIds: string[];
+    }
+  | {
+      type: 'command:set_stance';
+      unitIds: string[];
+      stance: UnitCombatStance;
+    }
+  | {
+      type: 'command:patrol';
+      unitIds: string[];
+      targetX: number;
+      targetY: number;
+    }
+  | {
+      type: 'command:build';
+      workerIds: string[];
+      buildingModuleId: string;
+      gridX: number;
+      gridY: number;
+    }
+  | {
+      type: 'command:assign_builder';
+      workerIds: string[];
+      buildingEntityId: string;
+    }
+  | {
+      type: 'command:train';
+      buildingEntityId: string;
+      unitModuleId: string;
+      gender?: WorkerGender;
+    }
+  | {
+      type: 'command:upgrade_building';
+      buildingEntityId: string;
+    }
+  | {
+      type: 'command:research_tech';
+      buildingEntityId: string;
+      techId: string;
+    }
+  | {
+      type: 'command:set_rally_point';
+      buildingEntityId: string;
+      targetX: number | null;
+      targetY: number | null;
+      farmEntityId?: string | null;
+    }
+  | {
+      type: 'admin:set_time';
+      paused: boolean;
+      speed: number;
+    }
+  | {
+      type: 'admin:update_config';
+      parameters: GameParameters;
+    }
+  | {
+      type: 'admin:regenerate_map';
+      seed?: number;
+      parameters?: GameParameters;
+    }
+  | {
+      type: 'admin:sync_editor_element';
+      action: 'upsert' | 'delete';
+      element: PermanentMapElement;
+    }
+  | {
+      type: 'admin:sync_terrain';
+      terrainOverrides: Record<string, TerrainType>;
+    }
+  | {
+      type: 'admin:bootstrap_world';
+      terrainOverrides: Record<string, TerrainType>;
+      elements: PermanentMapElement[];
+      parameters?: GameParameters;
+    }
+  | {
+      type: 'admin:reset_player_session';
+    };
+
+// Server -> Client WebSocket Messages
+export type ServerMessage =
+  | {
+      type: 'world:init';
+      snapshot: WorldSnapshot;
+    }
+  | {
+      type: 'world:delta';
+      snapshot: WorldSnapshot;
+    }
+  | {
+      type: 'raid:alert';
+      sectorId: string;
+      attackerName: string;
+    }
+  | {
+      type: 'command:error';
+      message: string;
+    }
+  | {
+      type: 'command:notice';
+      message: string;
+    }
+  | {
+      type: 'config:updated';
+      parameters: GameParameters;
+    };

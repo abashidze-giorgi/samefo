@@ -1,0 +1,1544 @@
+import {
+  CombatEffect,
+  EntityInstance,
+  GameParameters,
+  MineOreVisual,
+  TerrainType,
+  WorldSnapshot,
+} from '../core/types.ts';
+import {
+  getBuildingFootprint,
+  getDiplomaticColor,
+  resolveDiplomaticRelation,
+} from '../core/parameters.ts';
+import {
+  getEffectiveTerrainAt,
+  getInitialTileReserve,
+  getRemainingTileReserve,
+} from '../core/map/defaultTerrain.ts';
+import { drawVisibleTerrainChunks } from './terrainCanvasBaker.ts';
+import { getBuildingSprite, getUnitSprite } from './spriteManager.ts';
+import {
+  resolveBuildingSpriteState,
+  resolveEntityDirection8,
+  resolveUnitActionSubState,
+  resolveUnitSpriteState,
+} from './spritePathResolver.ts';
+
+export const ISO_TILE_W = 64;
+export const ISO_TILE_H = 32;
+
+/** Cossacks human reference height at zoom=1 (1.0H) */
+export const HUMAN_REF_HEIGHT_PX = 19;
+
+export interface CameraState {
+  offsetX: number;
+  offsetY: number;
+  zoom: number;
+}
+
+export function gridToScreen(
+  gx: number,
+  gy: number,
+  camera: CameraState,
+  canvasWidth: number,
+  canvasHeight: number,
+): { sx: number; sy: number } {
+  const halfW = (ISO_TILE_W * camera.zoom) / 2;
+  const halfH = (ISO_TILE_H * camera.zoom) / 2;
+  const sx = (gx - gy) * halfW + canvasWidth / 2 + camera.offsetX;
+  const sy = (gx + gy) * halfH + canvasHeight * 0.14 + camera.offsetY;
+  return { sx, sy };
+}
+
+export function screenToGrid(
+  sx: number,
+  sy: number,
+  camera: CameraState,
+  canvasWidth: number,
+  canvasHeight: number,
+): { gx: number; gy: number } {
+  const halfW = (ISO_TILE_W * camera.zoom) / 2;
+  const halfH = (ISO_TILE_H * camera.zoom) / 2;
+  const rx = sx - canvasWidth / 2 - camera.offsetX;
+  const ry = sy - canvasHeight * 0.14 - camera.offsetY;
+  const gx = (rx / halfW + ry / halfH) / 2;
+  const gy = (ry / halfH - rx / halfW) / 2;
+  return { gx, gy };
+}
+
+export interface RenderOptions {
+  snapshot: WorldSnapshot;
+  camera: CameraState;
+  selectedIds: Set<string>;
+  hoverTile: { x: number; y: number } | null;
+  placementPreview?: {
+    moduleId: string;
+    entityType: 'building' | 'unit';
+    footprintW: number;
+    footprintH: number;
+    valid: boolean;
+    label: string;
+  } | null;
+  editorMode: boolean;
+  currentUid: string;
+  selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
+  rallyPlacementBuildingId?: string | null;
+}
+
+type RenderQueueItem =
+  | {
+      kind: 'prop';
+      depth: number;
+      gx: number;
+      gy: number;
+      terrain: TerrainType;
+      reserveRatio: number;
+    }
+  | {
+      kind: 'entity';
+      depth: number;
+      entity: EntityInstance;
+    };
+
+export function renderIsometricWorld(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  opts: RenderOptions,
+): void {
+  const { snapshot, camera, selectedIds, hoverTile, placementPreview, editorMode, currentUid } = opts;
+  const params = snapshot.parameters;
+  const mapW = snapshot.mapWidth;
+  const mapH = snapshot.mapHeight;
+  const z = camera.zoom;
+  const nowSec = performance.now() / 1000;
+
+  // 1. Atmospheric dark woodland-slate backdrop outside the valley island
+  const bgGrad = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.44,
+    80,
+    width * 0.5,
+    height * 0.5,
+    Math.max(width, height) * 0.82,
+  );
+  bgGrad.addColorStop(0, '#1D291C');
+  bgGrad.addColorStop(1, '#0F1510');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // 2. Draw visible 16x16 seamless pre-baked terrain chunks (scales smoothly to 128x128+)
+  drawVisibleTerrainChunks(ctx, width, height, camera, snapshot);
+
+  const mapSeed = snapshot.mapSeed ?? params.mapGeneration?.seed ?? 1011;
+  const genConfig = params.mapGeneration;
+  const regionId = snapshot.regionId;
+
+  // 3. Subtle placement footprint preview (ONLY when placing a building or in Admin Map Editor!)
+  if (hoverTile && (placementPreview || editorMode)) {
+    const fw = placementPreview ? placementPreview.footprintW : 1;
+    const fh = placementPreview ? placementPreview.footprintH : 1;
+    drawFootprintOutline(
+      ctx,
+      hoverTile.x,
+      hoverTile.y,
+      fw,
+      fh,
+      camera,
+      width,
+      height,
+      placementPreview
+        ? placementPreview.valid
+          ? 'rgba(218, 175, 58, 0.30)'
+          : 'rgba(220, 38, 38, 0.38)'
+        : 'rgba(242, 233, 216, 0.16)',
+      placementPreview
+        ? placementPreview.valid
+          ? '#F0C952'
+          : '#EF4444'
+        : 'rgba(242, 233, 216, 0.72)',
+      2,
+    );
+  }
+
+  // Build occupied footprint lookup so trees/rocks don't poke through buildings
+  const buildingOccupiedTiles = new Set<string>();
+  const allEntities = Object.values(snapshot.entities);
+  for (const ent of allEntities) {
+    if (ent.entityType !== 'building') continue;
+    const fp = getBuildingFootprint(params.buildings[ent.moduleId]);
+    const cx = Math.round(ent.x);
+    const cy = Math.round(ent.y);
+    const minX = cx - Math.floor((fp.w - 1) / 2);
+    const minY = cy - Math.floor((fp.h - 1) / 2);
+    for (let dx = 0; dx < fp.w; dx++) {
+      for (let dy = 0; dy < fp.h; dy++) {
+        buildingOccupiedTiles.add(`${minX + dx},${minY + dy}`);
+      }
+    }
+  }
+
+  // 4. Unified Y-sorted render queue with strict viewport frustum culling (critical for 128x128!)
+  const queue: RenderQueueItem[] = [];
+  const cullPad = 120 * Math.max(0.6, z);
+  const cTL = screenToGrid(-cullPad, -cullPad, camera, width, height);
+  const cTR = screenToGrid(width + cullPad, -cullPad, camera, width, height);
+  const cBR = screenToGrid(width + cullPad, height + cullPad, camera, width, height);
+  const cBL = screenToGrid(-cullPad, height + cullPad, camera, width, height);
+
+  const minVisX = Math.max(0, Math.floor(Math.min(cTL.gx, cTR.gx, cBR.gx, cBL.gx)) - 2);
+  const maxVisX = Math.min(mapW - 1, Math.ceil(Math.max(cTL.gx, cTR.gx, cBR.gx, cBL.gx)) + 2);
+  const minVisY = Math.max(0, Math.floor(Math.min(cTL.gy, cTR.gy, cBR.gy, cBL.gy)) - 2);
+  const maxVisY = Math.min(mapH - 1, Math.ceil(Math.max(cTL.gy, cTR.gy, cBR.gy, cBL.gy)) + 2);
+
+  for (let y = minVisY; y <= maxVisY; y++) {
+    for (let x = minVisX; x <= maxVisX; x++) {
+      const terrain = getEffectiveTerrainAt(
+        x,
+        y,
+        mapW,
+        mapH,
+        snapshot.terrainOverrides,
+        mapSeed,
+        genConfig,
+        regionId,
+      );
+      if (
+        terrain !== 'forest' &&
+        terrain !== 'quarry' &&
+        terrain !== 'gold_deposit' &&
+        terrain !== 'coal_deposit' &&
+        terrain !== 'iron_deposit'
+      ) {
+        continue;
+      }
+      if (buildingOccupiedTiles.has(`${x},${y}`)) {
+        continue;
+      }
+      const pos = gridToScreen(x, y, camera, width, height);
+      if (
+        pos.sx < -cullPad ||
+        pos.sx > width + cullPad ||
+        pos.sy < -cullPad ||
+        pos.sy > height + cullPad
+      ) {
+        continue;
+      }
+      let reserveRatio = 1;
+      if (terrain === 'forest' || terrain === 'quarry') {
+        const initRes = Math.max(1, getInitialTileReserve(x, y, terrain, mapSeed, params));
+        const remRes = getRemainingTileReserve(
+          x,
+          y,
+          terrain,
+          snapshot.tileReserves,
+          mapSeed,
+          params,
+        );
+        reserveRatio = Math.max(0, Math.min(1, remRes / initRes));
+      }
+      queue.push({
+        kind: 'prop',
+        depth: x + y,
+        gx: x,
+        gy: y,
+        terrain,
+        reserveRatio,
+      });
+    }
+  }
+
+  for (const ent of allEntities) {
+    // Hide peasants while they are temporarily inside Darbazi delivering cargo
+    if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) {
+      continue;
+    }
+    // Slightly bias building depth by bottom edge of its footprint for natural foreground sorting
+    let depthBias = 0;
+    if (ent.entityType === 'building') {
+      const fp = getBuildingFootprint(params.buildings[ent.moduleId]);
+      depthBias = (fp.w + fp.h - 2) * 0.12;
+    }
+    queue.push({
+      kind: 'entity',
+      depth: ent.x + ent.y + depthBias,
+      entity: ent,
+    });
+  }
+
+  queue.sort((a, b) => a.depth - b.depth);
+
+  for (const item of queue) {
+    if (item.kind === 'prop') {
+      const { sx, sy } = gridToScreen(item.gx, item.gy, camera, width, height);
+      if (item.terrain === 'forest') {
+        drawColchianForestCluster(ctx, sx, sy, z, item.gx, item.gy, item.reserveRatio);
+      } else if (item.terrain === 'quarry') {
+        drawLimestoneQuarry(ctx, sx, sy, z, item.gx, item.gy, item.reserveRatio);
+      } else if (item.terrain === 'gold_deposit') {
+        drawOreDepositOutcrop(ctx, sx, sy, z, item.gx, item.gy, 'gold');
+      } else if (item.terrain === 'coal_deposit') {
+        drawOreDepositOutcrop(ctx, sx, sy, z, item.gx, item.gy, 'coal');
+      } else if (item.terrain === 'iron_deposit') {
+        drawOreDepositOutcrop(ctx, sx, sy, z, item.gx, item.gy, 'iron');
+      }
+    } else {
+      const ent = item.entity;
+      const { sx, sy } = gridToScreen(ent.x, ent.y, camera, width, height);
+      if (
+        sx < -220 * z ||
+        sx > width + 220 * z ||
+        sy < -220 * z ||
+        sy > height + 220 * z
+      ) {
+        continue;
+      }
+      const isSelected = selectedIds.has(ent.id);
+      const relation = resolveDiplomaticRelation(ent, currentUid, snapshot.players);
+      const dipColor = getDiplomaticColor(relation, params, ent.color);
+
+      if (ent.entityType === 'building') {
+        drawAdjarianBuilding(
+          ctx,
+          sx,
+          sy,
+          z,
+          ent,
+          isSelected,
+          dipColor,
+          params,
+          camera,
+          width,
+          height,
+          nowSec,
+        );
+      } else {
+        drawGeorgianUnit(
+          ctx,
+          sx,
+          sy,
+          z,
+          ent,
+          isSelected,
+          dipColor,
+          params,
+          snapshot,
+          nowSec,
+        );
+      }
+    }
+  }
+
+  // 4.5 Rally Point flags & dashed paths (ONLY visible while the owning building is selected!)
+  for (const ent of allEntities) {
+    if (
+      ent.entityType !== 'building' ||
+      !ent.completed ||
+      ent.ownerUid !== currentUid ||
+      !selectedIds.has(ent.id)
+    ) {
+      continue;
+    }
+    const isPlacingRally = opts.rallyPlacementBuildingId === ent.id && hoverTile != null;
+    const rp = isPlacingRally
+      ? { x: hoverTile!.x, y: hoverTile!.y }
+      : ent.rallyPoint ?? null;
+    if (!rp) continue;
+
+    const fp = getBuildingFootprint(params.buildings[ent.moduleId]);
+    const cScale = Math.max(0.4, Math.min(1.0, params.general.buildingCollisionScale ?? 0.72));
+    const doorX = ent.x - 0.08;
+    const doorY = ent.y + fp.h * 0.5 * cScale + 0.2;
+    const fromPt = gridToScreen(doorX, doorY, camera, width, height);
+    const toPt = gridToScreen(rp.x, rp.y, camera, width, height);
+    const relation = resolveDiplomaticRelation(ent, currentUid, snapshot.players);
+    const dipColor = getDiplomaticColor(relation, params, ent.color);
+
+    drawRallyPointOverlay(
+      ctx,
+      fromPt.sx,
+      fromPt.sy,
+      toPt.sx,
+      toPt.sy,
+      z,
+      isPlacingRally ? '#F5D36C' : dipColor,
+      nowSec,
+      isPlacingRally,
+    );
+  }
+
+  // 5. Combat, build, repair, gather, deposit & upgrade floating effects
+  for (const fx of snapshot.recentEffects) {
+    drawEffect(ctx, fx, camera, width, height, z);
+  }
+
+  // 6. Marquee area selection box
+  if (opts.selectionBox) {
+    const { x1, y1, x2, y2 } = opts.selectionBox;
+    const rx = Math.min(x1, x2);
+    const ry = Math.min(y1, y2);
+    const rw = Math.abs(x2 - x1);
+    const rh = Math.abs(y2 - y1);
+    if (rw > 3 || rh > 3) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(218, 175, 58, 0.16)';
+      ctx.strokeStyle = '#F0C952';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.restore();
+    }
+  }
+}
+
+function drawFootprintOutline(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  fw: number,
+  fh: number,
+  camera: CameraState,
+  canvasWidth: number,
+  canvasHeight: number,
+  fillStyle: string,
+  strokeStyle: string,
+  lineWidth: number,
+): void {
+  const minX = cx - Math.floor((fw - 1) / 2) - 0.5;
+  const maxX = minX + fw;
+  const minY = cy - Math.floor((fh - 1) / 2) - 0.5;
+  const maxY = minY + fh;
+
+  const pTop = gridToScreen(minX, minY, camera, canvasWidth, canvasHeight);
+  const pRight = gridToScreen(maxX, minY, camera, canvasWidth, canvasHeight);
+  const pBottom = gridToScreen(maxX, maxY, camera, canvasWidth, canvasHeight);
+  const pLeft = gridToScreen(minX, maxY, camera, canvasWidth, canvasHeight);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(pTop.sx, pTop.sy);
+  ctx.lineTo(pRight.sx, pRight.sy);
+  ctx.lineTo(pBottom.sx, pBottom.sy);
+  ctx.lineTo(pLeft.sx, pLeft.sy);
+  ctx.closePath();
+  if (fillStyle !== 'transparent') {
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+  }
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = lineWidth;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function tileSeed(gx: number, gy: number, salt: number): number {
+  let n = Math.imul(gx + 13, 374761393) + Math.imul(gy + 31, 668265263) + salt * 19349663;
+  n = (n ^ (n >>> 13)) * 1274126177;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+/**
+ * Cossacks-style painterly Colchian oak & Caucasian spruce tree grove (soft canopy layers + NW sunlight).
+ */
+function drawColchianForestCluster(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  z: number,
+  gx: number,
+  gy: number,
+  reserveRatio = 1,
+): void {
+  const standingCount = reserveRatio > 0.66 ? 3 : reserveRatio > 0.33 ? 2 : 1;
+  const slots = [
+    { dx: -13, dy: -5, s: 0.92 },
+    { dx: 12, dy: -2, s: 0.98 },
+    { dx: -1, dy: 5, s: 1.08 },
+  ];
+
+  // Draw small cut stumps for harvested slots
+  for (let i = standingCount; i < 3; i++) {
+    const slot = slots[i];
+    const jx = (tileSeed(gx, gy, i * 3 + 1) - 0.5) * 6;
+    const jy = (tileSeed(gx, gy, i * 3 + 2) - 0.5) * 4;
+    const tx = cx + (slot.dx + jx) * z;
+    const ty = cy + (slot.dy + jy) * z;
+    ctx.fillStyle = '#5B4028';
+    ctx.fillRect(tx - 2.2 * z, ty - 2.2 * z, 4.4 * z, 3.2 * z);
+    ctx.fillStyle = '#B89566';
+    ctx.beginPath();
+    ctx.ellipse(tx, ty - 2.1 * z, 2.2 * z, 1.1 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (let i = 0; i < standingCount; i++) {
+    const slot = slots[i];
+    const jx = (tileSeed(gx, gy, i * 3 + 1) - 0.5) * 6;
+    const jy = (tileSeed(gx, gy, i * 3 + 2) - 0.5) * 4;
+    const tx = cx + (slot.dx + jx) * z;
+    const ty = cy + (slot.dy + jy) * z;
+    const scale = slot.s * (0.92 + tileSeed(gx, gy, i * 3 + 3) * 0.22);
+    const isSpruce = tileSeed(gx, gy, i + 40) > 0.62;
+
+    // Ground cast shadow toward SE
+    ctx.fillStyle = 'rgba(18, 32, 14, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(
+      tx + 5 * z * scale,
+      ty + 2.5 * z * scale,
+      11.5 * z * scale,
+      5.2 * z * scale,
+      0.1,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+
+    // Bark trunk
+    ctx.fillStyle = '#4A3422';
+    ctx.fillRect(
+      tx - 1.8 * z * scale,
+      ty - 10 * z * scale,
+      3.6 * z * scale,
+      11.5 * z * scale,
+    );
+    ctx.fillStyle = '#6B4C33';
+    ctx.fillRect(
+      tx - 1.8 * z * scale,
+      ty - 10 * z * scale,
+      1.4 * z * scale,
+      10 * z * scale,
+    );
+
+    if (isSpruce) {
+      // Layered Caucasian spruce tiers
+      const tiers = [
+        { yOff: 9, w: 10.5, h: 11, dark: '#1D421C', lit: '#336B28' },
+        { yOff: 16, w: 8.5, h: 10, dark: '#234D1E', lit: '#427E2E' },
+        { yOff: 23, w: 6.0, h: 9, dark: '#2D5D22', lit: '#589734' },
+      ];
+      for (const tier of tiers) {
+        const baseY = ty - tier.yOff * z * scale;
+        const tw = tier.w * z * scale;
+        const th = tier.h * z * scale;
+        // Full dark silhouette
+        ctx.fillStyle = tier.dark;
+        ctx.beginPath();
+        ctx.moveTo(tx, baseY - th);
+        ctx.lineTo(tx + tw, baseY);
+        ctx.lineTo(tx - tw, baseY);
+        ctx.closePath();
+        ctx.fill();
+        // NW sunlit side
+        ctx.fillStyle = tier.lit;
+        ctx.beginPath();
+        ctx.moveTo(tx, baseY - th);
+        ctx.lineTo(tx + tw * 0.18, baseY);
+        ctx.lineTo(tx - tw, baseY);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else {
+      // Lush rounded Colchian oak/beech foliage cluster
+      const r = 10.5 * z * scale;
+      const topY = ty - 17 * z * scale;
+
+      // Deep shadowed underside
+      ctx.fillStyle = '#1E4618';
+      ctx.beginPath();
+      ctx.arc(tx + 2 * z * scale, topY + 2.5 * z * scale, r * 0.96, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Main leafy body clusters
+      ctx.fillStyle = '#336C21';
+      ctx.beginPath();
+      ctx.arc(tx - 4 * z * scale, topY + 1 * z * scale, r * 0.78, 0, Math.PI * 2);
+      ctx.arc(tx + 4.5 * z * scale, topY + 1.5 * z * scale, r * 0.72, 0, Math.PI * 2);
+      ctx.arc(tx, topY - 3 * z * scale, r * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Warm sunlit mid-crown
+      ctx.fillStyle = '#53932A';
+      ctx.beginPath();
+      ctx.arc(tx - 3 * z * scale, topY - 2.5 * z * scale, r * 0.65, 0, Math.PI * 2);
+      ctx.arc(tx + 1.5 * z * scale, topY - 4 * z * scale, r * 0.56, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Sunlit lime-gold canopy flecks (NW sun)
+      ctx.fillStyle = '#7DC039';
+      ctx.beginPath();
+      ctx.arc(tx - 4.2 * z * scale, topY - 5 * z * scale, r * 0.36, 0, Math.PI * 2);
+      ctx.arc(tx - 0.5 * z * scale, topY - 6.8 * z * scale, r * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+function drawLimestoneQuarry(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  z: number,
+  gx: number,
+  gy: number,
+  reserveRatio = 1,
+): void {
+  const rockCount = reserveRatio > 0.66 ? 3 : reserveRatio > 0.33 ? 2 : 1;
+  // Soft ground shadow
+  ctx.fillStyle = 'rgba(26, 24, 18, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(
+    cx + 3 * z,
+    cy + 4 * z,
+    (11 + 7 * reserveRatio) * z,
+    (5 + 3 * reserveRatio) * z,
+    0,
+    0,
+    Math.PI * 2,
+  );
+  ctx.fill();
+
+  const flip = tileSeed(gx, gy, 9) > 0.5 ? 1 : -1;
+  const rocks = [
+    { dx: 0, dy: -2, w: 13, h: 12, lit: '#DDD6C4', mid: '#B7B09E', dark: '#857F71' },
+    { dx: -9 * flip, dy: 1, w: 15, h: 10, lit: '#D0C9B8', mid: '#ABA492', dark: '#7C7669' },
+    { dx: 8 * flip, dy: 3, w: 13, h: 8, lit: '#C5BEA9', mid: '#9B9584', dark: '#6F6A5E' },
+  ];
+
+  for (let i = 0; i < rockCount; i++) {
+    const r = rocks[i];
+    const rx = cx + r.dx * z;
+    const ry = cy + r.dy * z;
+    const rw = (r.w * z) / 2;
+    const rh = r.h * z;
+
+    // Shadowed right facet
+    ctx.fillStyle = r.dark;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry - rh);
+    ctx.lineTo(rx + rw, ry);
+    ctx.lineTo(rx, ry + rh * 0.32);
+    ctx.closePath();
+    ctx.fill();
+
+    // Mid-lit left facet
+    ctx.fillStyle = r.mid;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry - rh);
+    ctx.lineTo(rx, ry + rh * 0.32);
+    ctx.lineTo(rx - rw, ry);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sunlit top ridge highlight
+    ctx.fillStyle = r.lit;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry - rh);
+    ctx.lineTo(rx + rw * 0.35, ry - rh * 0.42);
+    ctx.lineTo(rx - rw * 0.55, ry - rh * 0.24);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function drawOreDepositOutcrop(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  z: number,
+  gx: number,
+  gy: number,
+  oreKind: 'gold' | 'coal' | 'iron',
+): void {
+  // Ground shadow
+  ctx.fillStyle = 'rgba(18, 16, 14, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(cx + 3 * z, cy + 4 * z, 18 * z, 8.5 * z, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const flip = tileSeed(gx, gy, 15) > 0.5 ? 1 : -1;
+
+  const palettes = {
+    gold: {
+      rockLit: '#9B8962',
+      rockDark: '#594C32',
+      veinMain: '#F4C542',
+      veinBright: '#FFF3B0',
+      veinAccent: '#C98A1A',
+    },
+    coal: {
+      rockLit: '#3D3B39',
+      rockDark: '#1A1918',
+      veinMain: '#121110',
+      veinBright: '#5E5B57',
+      veinAccent: '#2A2826',
+    },
+    iron: {
+      rockLit: '#7A8C9B',
+      rockDark: '#424E59',
+      veinMain: '#9EB5C9',
+      veinBright: '#D5E3EE',
+      veinAccent: '#A65B32',
+    },
+  } as const;
+  const p = palettes[oreKind];
+
+  const crags = [
+    { dx: -8 * flip, dy: 1, w: 15, h: 10 },
+    { dx: 7 * flip, dy: 3, w: 13, h: 8.5 },
+    { dx: 0, dy: -3, w: 14, h: 11.5 },
+  ];
+
+  for (const r of crags) {
+    const rx = cx + r.dx * z;
+    const ry = cy + r.dy * z;
+    const rw = (r.w * z) / 2;
+    const rh = r.h * z;
+    ctx.fillStyle = p.rockDark;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry - rh);
+    ctx.lineTo(rx + rw, ry);
+    ctx.lineTo(rx, ry + rh * 0.3);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = p.rockLit;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry - rh);
+    ctx.lineTo(rx, ry + rh * 0.3);
+    ctx.lineTo(rx - rw, ry);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Distinct ore seams & faceted chunks for instant readability
+  const nuggets = [
+    { dx: -5 * flip, dy: -4, r: 2.7, col: p.veinMain },
+    { dx: 5 * flip, dy: -1, r: 2.5, col: p.veinAccent },
+    { dx: -1, dy: -7, r: 2.6, col: p.veinMain },
+    { dx: 2 * flip, dy: 2.5, r: 2.1, col: p.veinMain },
+    { dx: -2.5 * flip, dy: -1, r: 1.4, col: p.veinBright },
+    { dx: 0.5 * flip, dy: -8, r: 1.2, col: p.veinBright },
+  ];
+  for (const n of nuggets) {
+    ctx.fillStyle = n.col;
+    ctx.beginPath();
+    ctx.arc(cx + n.dx * z, cy + n.dy * z, n.r * z, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/**
+ * Draws golden sunlit wheat field strips around a completed Farm,
+ * or dark plowed fallow soil when depleted / sprouting green when reseeding.
+ */
+function drawFarmWheatAura(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  z: number,
+  fw: number,
+  fh: number,
+  camera: CameraState,
+  canvasWidth: number,
+  canvasHeight: number,
+  depleted: boolean,
+  reseeding: boolean,
+  foodRatio: number,
+): void {
+  const minX = cx - Math.floor((fw - 1) / 2) - 0.42;
+  const maxX = minX + fw - 0.16;
+  const minY = cy - Math.floor((fh - 1) / 2) - 0.42;
+  const maxY = minY + fh - 0.16;
+
+  const p0 = gridToScreen(minX, minY, camera, canvasWidth, canvasHeight);
+  const p1 = gridToScreen(maxX, minY, camera, canvasWidth, canvasHeight);
+  const p2 = gridToScreen(maxX, maxY, camera, canvasWidth, canvasHeight);
+  const p3 = gridToScreen(minX, maxY, camera, canvasWidth, canvasHeight);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(p0.sx, p0.sy);
+  ctx.lineTo(p1.sx, p1.sy);
+  ctx.lineTo(p2.sx, p2.sy);
+  ctx.lineTo(p3.sx, p3.sy);
+  ctx.closePath();
+  if (reseeding) {
+    ctx.fillStyle = 'rgba(92, 134, 52, 0.42)';
+  } else if (depleted) {
+    ctx.fillStyle = 'rgba(84, 58, 36, 0.56)';
+  } else {
+    const alpha = 0.22 + 0.18 * Math.max(0.2, foodRatio);
+    ctx.fillStyle = `rgba(218, 174, 52, ${alpha.toFixed(2)})`;
+  }
+  ctx.fill();
+
+  const rows = 7;
+  for (let i = 1; i < rows; i++) {
+    const t = i / rows;
+    const lx = p0.sx + (p3.sx - p0.sx) * t;
+    const ly = p0.sy + (p3.sy - p0.sy) * t;
+    const rx = p1.sx + (p2.sx - p1.sx) * t;
+    const ry = p1.sy + (p2.sy - p1.sy) * t;
+    if (reseeding) {
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(134, 212, 88, 0.72)' : 'rgba(94, 152, 58, 0.62)';
+    } else if (depleted) {
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(110, 76, 46, 0.72)' : 'rgba(68, 46, 28, 0.68)';
+    } else {
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(232, 188, 56, 0.68)' : 'rgba(186, 142, 34, 0.55)';
+    }
+    ctx.lineWidth = Math.max(1, 2.2 * z);
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(rx, ry);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws distinctive colored ore piles right in front of Coal, Iron, and Gold mines!
+ */
+function drawMineOreOverlay(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  z: number,
+  ore: MineOreVisual,
+): void {
+  const palettes: Record<
+    MineOreVisual,
+    { base: string; mid: string; glint: string; stroke: string }
+  > = {
+    coal: {
+      base: '#181716',
+      mid: '#2E2C2A',
+      glint: '#5C5855',
+      stroke: '#0D0C0B',
+    },
+    iron: {
+      base: '#5C6F80',
+      mid: '#8DA2B5',
+      glint: '#DCE8F2',
+      stroke: '#36424D',
+    },
+    gold: {
+      base: '#B88110',
+      mid: '#E8B62C',
+      glint: '#FFF4A8',
+      stroke: '#6E4B06',
+    },
+  };
+  const pal = palettes[ore];
+
+  // Two rich ore mounds flanking the front courtyard of the mine shaft
+  const mounds = [
+    { dx: -16, dy: 12, rx: 11, ry: 6.2 },
+    { dx: 15, dy: 13, rx: 9.5, ry: 5.5 },
+    { dx: 1, dy: 17, rx: 8, ry: 4.5 },
+  ];
+
+  ctx.save();
+  for (const m of mounds) {
+    const mx = cx + m.dx * z;
+    const my = cy + m.dy * z;
+    // Shadow
+    ctx.fillStyle = 'rgba(12, 12, 10, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(mx + 2 * z, my + 2.5 * z, m.rx * z, m.ry * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Base mound
+    ctx.fillStyle = pal.base;
+    ctx.strokeStyle = pal.stroke;
+    ctx.lineWidth = Math.max(0.8, 1 * z);
+    ctx.beginPath();
+    ctx.moveTo(mx - m.rx * z, my + m.ry * 0.25 * z);
+    ctx.quadraticCurveTo(mx - m.rx * 0.35 * z, my - m.ry * 1.45 * z, mx, my - m.ry * 1.2 * z);
+    ctx.quadraticCurveTo(mx + m.rx * 0.45 * z, my - m.ry * 1.25 * z, mx + m.rx * z, my + m.ry * 0.25 * z);
+    ctx.quadraticCurveTo(mx, my + m.ry * 0.9 * z, mx - m.rx * z, my + m.ry * 0.25 * z);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Faceted chunks & metallic glints
+    const chunks = [
+      { ox: -3.2, oy: -2.2, r: 2.3, c: pal.mid },
+      { ox: 2.4, oy: -1.6, r: 2.0, c: pal.mid },
+      { ox: -0.5, oy: -3.8, r: 1.8, c: pal.glint },
+      { ox: 4.2, oy: 0.4, r: 1.5, c: pal.glint },
+      { ox: -4.4, oy: 0.6, r: 1.4, c: pal.glint },
+    ];
+    for (const ch of chunks) {
+      ctx.fillStyle = ch.c;
+      ctx.beginPath();
+      ctx.arc(mx + ch.ox * z, my + ch.oy * z, ch.r * z, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawAdjarianBuilding(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  z: number,
+  ent: EntityInstance,
+  isSelected: boolean,
+  dipColor: string,
+  params: GameParameters,
+  camera: CameraState,
+  canvasWidth: number,
+  canvasHeight: number,
+  nowSec: number,
+): void {
+  const bParams = params.buildings[ent.moduleId];
+  const { w: fw, h: fh } = getBuildingFootprint(bParams);
+  const visualScale = bParams?.visualScale ?? 4.0;
+  const targetH = HUMAN_REF_HEIGHT_PX * z * visualScale;
+
+  // 1. Wheat / Fallow field aura for completed farms
+  if (ent.moduleId === 'farm' && ent.completed) {
+    const maxFood = Math.max(
+      1,
+      ent.farmFoodMax ?? params.mapGeneration?.farmEconomy?.initialFoodReserve ?? 900,
+    );
+    const remFood = ent.farmFoodRemaining ?? maxFood;
+    drawFarmWheatAura(
+      ctx,
+      Math.round(ent.x),
+      Math.round(ent.y),
+      z,
+      fw,
+      fh,
+      camera,
+      canvasWidth,
+      canvasHeight,
+      Boolean(ent.farmDepleted),
+      Boolean(ent.reseeding),
+      remFood / maxFood,
+    );
+  }
+
+  // 2. Selection diamond around multi-tile footprint in diplomatic color
+  if (isSelected) {
+    drawFootprintOutline(
+      ctx,
+      Math.round(ent.x),
+      Math.round(ent.y),
+      fw,
+      fh,
+      camera,
+      canvasWidth,
+      canvasHeight,
+      'transparent',
+      dipColor,
+      2.6,
+    );
+  }
+
+  // 3. Draw high-res principality & state-aware pre-rendered building sprite
+  const buildingState = resolveBuildingSpriteState(ent);
+  const sprite = getBuildingSprite(ent.regionalStyle, ent.moduleId, buildingState);
+  let flagX = cx;
+  let flagY = cy - targetH * 0.78;
+  let topBarY = cy - targetH * 0.88;
+
+  if (sprite) {
+    const aspect = sprite.width / Math.max(1, sprite.height);
+    const drawH = targetH;
+    const drawW = drawH * aspect;
+    const footLift = (fw + fh) * 3.8 * z;
+    const drawLeft = cx - drawW / 2;
+    const drawTop = cy + footLift - drawH * sprite.spec.groundAnchorY;
+
+    flagX = drawLeft + drawW * sprite.spec.flagAnchorX;
+    flagY = drawTop + drawH * sprite.spec.flagAnchorY;
+    topBarY = drawTop - 10 * z;
+
+    ctx.save();
+    if (!ent.completed) {
+      // Progressive construction reveal from foundation up + subtle blueprint transparency
+      ctx.globalAlpha = 0.72 + ent.buildProgress * 0.25;
+      const revealH = drawH * Math.max(0.18, ent.buildProgress);
+      ctx.beginPath();
+      ctx.rect(drawLeft - 4, drawTop + (drawH - revealH), drawW + 8, revealH + 6);
+      ctx.clip();
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(sprite.canvas, drawLeft, drawTop, drawW, drawH);
+    ctx.restore();
+
+    if (!ent.completed) {
+      drawConstructionScaffolding(ctx, drawLeft, drawTop, drawW, drawH, ent.buildProgress, z);
+    }
+  } else {
+    // Minimal architectural fallback only during the first ~100ms while sprite loads
+    ctx.save();
+    ctx.globalAlpha = ent.completed ? 0.9 : 0.6;
+    const bw = 20 * fw * z;
+    const bh = 10 * fh * z;
+    ctx.fillStyle = '#9C7A54';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - bh);
+    ctx.lineTo(cx + bw, cy);
+    ctx.lineTo(cx, cy + bh);
+    ctx.lineTo(cx - bw, cy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 4. Mine Ore Piles distinguishing Coal (black) / Iron (steel) / Gold (bright gold)
+  if (ent.completed && bParams?.mineOreVisual) {
+    drawMineOreOverlay(ctx, cx, cy + 5 * z, z, bParams.mineOreVisual);
+  }
+
+  // 5. Animated Waving Rooftop Diplomatic Flag (distinguishes Own / Ally / Enemy / Neutral!)
+  if (ent.completed) {
+    drawWavingDiplomaticFlag(ctx, flagX, flagY, z, dipColor, nowSec + (ent.x * 0.7 + ent.y * 0.4));
+  }
+
+  // 6. Building Level Badge (I / II / III) when upgraded or selected
+  const level = Math.max(1, ent.level || 1);
+  if (ent.completed && (level > 1 || isSelected)) {
+    const roman = level === 1 ? 'I' : level === 2 ? 'II' : level === 3 ? 'III' : `${level}`;
+    ctx.save();
+    const bx = flagX + 12 * z;
+    const by = flagY - 6 * z;
+    ctx.fillStyle = 'rgba(20, 17, 13, 0.88)';
+    ctx.strokeStyle = dipColor;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(bx, by, 7.5 * Math.max(0.75, z), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = `700 ${Math.max(8, Math.round(9 * z))}px "Noto Sans Georgian", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#F7E7B8';
+    ctx.fillText(roman, bx, by + 0.5);
+    ctx.restore();
+  }
+
+  // 7. Construction / Upgrade / Research / Farm Reseeding / Health Bars
+  const barW = Math.max(38, 22 * fw) * z;
+  if (!ent.completed) {
+    drawProgressBar(ctx, cx, topBarY, barW, ent.buildProgress, '#E5B942');
+  } else {
+    if (ent.hp < ent.maxHp || isSelected) {
+      drawHealthBar(ctx, cx, topBarY, barW, ent.hp / Math.max(1, ent.maxHp), dipColor);
+    }
+    if (ent.upgrading) {
+      const pct = 1 - ent.upgrading.remainingSec / Math.max(0.1, ent.upgrading.totalSec);
+      drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#38BDF8');
+    } else if (ent.researching) {
+      const pct = 1 - ent.researching.remainingSec / Math.max(0.1, ent.researching.totalSec);
+      drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#A855F7');
+    } else if (ent.reseeding) {
+      const pct = 1 - ent.reseeding.remainingSec / Math.max(0.1, ent.reseeding.totalSec);
+      drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#4ADE80');
+    }
+  }
+
+  // 7.5 Explicit fallow/reseeding label for depleted farms (readable without relying on color alone)
+  if (ent.moduleId === 'farm' && ent.completed && (ent.farmDepleted || ent.reseeding)) {
+    const tag = ent.reseeding ? 'ითესება...' : 'გამოფიტული';
+    ctx.save();
+    ctx.font = `700 ${Math.max(9, Math.round(10 * z))}px "Noto Sans Georgian", sans-serif`;
+    ctx.textAlign = 'center';
+    const tw = ctx.measureText(tag).width + 10;
+    const ty = topBarY - (ent.reseeding ? 14 : 6) * z;
+    ctx.fillStyle = ent.reseeding ? 'rgba(20, 48, 26, 0.90)' : 'rgba(64, 28, 16, 0.92)';
+    ctx.fillRect(cx - tw / 2, ty - 11 * z, tw, 14 * z);
+    ctx.strokeStyle = ent.reseeding ? '#4ADE80' : '#F59E0B';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cx - tw / 2, ty - 11 * z, tw, 14 * z);
+    ctx.fillStyle = ent.reseeding ? '#BBF7D0' : '#FDE68A';
+    ctx.fillText(tag, cx, ty - 1 * z);
+    ctx.restore();
+  }
+
+  // 8. Clean Georgian building name tag when selected
+  if (isSelected) {
+    const label = bParams?.shortName ?? ent.moduleId;
+    ctx.save();
+    ctx.font = `600 ${Math.max(10, Math.round(11 * z))}px "Noto Sans Georgian", sans-serif`;
+    ctx.textAlign = 'center';
+    const tw = ctx.measureText(label).width + 12;
+    const ly = cy + (fh * 10 + 12) * z;
+    ctx.fillStyle = 'rgba(20, 17, 13, 0.85)';
+    ctx.fillRect(cx - tw / 2, ly - 10 * z, tw, 15 * z);
+    ctx.strokeStyle = dipColor;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cx - tw / 2, ly - 10 * z, tw, 15 * z);
+    ctx.fillStyle = '#F5EDD9';
+    ctx.fillText(label, cx, ly + 1.5 * z);
+    ctx.restore();
+  }
+}
+
+function drawConstructionScaffolding(
+  ctx: CanvasRenderingContext2D,
+  left: number,
+  top: number,
+  w: number,
+  h: number,
+  progress: number,
+  z: number,
+): void {
+  ctx.save();
+  ctx.strokeStyle = '#7C542D';
+  ctx.lineWidth = Math.max(1.2, 2.1 * z);
+  const base = top + h * 0.88;
+  const scafH = h * (0.35 + progress * 0.52);
+  const cols = [left + w * 0.2, left + w * 0.5, left + w * 0.8];
+
+  for (const x of cols) {
+    ctx.beginPath();
+    ctx.moveTo(x, base);
+    ctx.lineTo(x, base - scafH);
+    ctx.stroke();
+  }
+  // Cross beams
+  ctx.strokeStyle = '#A67540';
+  ctx.lineWidth = Math.max(1, 1.5 * z);
+  for (let i = 1; i <= 2; i++) {
+    const y = base - (scafH * i) / 2.4;
+    ctx.beginPath();
+    ctx.moveTo(cols[0], y);
+    ctx.lineTo(cols[2], y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawWavingDiplomaticFlag(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  z: number,
+  color: string,
+  phase: number,
+): void {
+  const poleH = 22 * z;
+  const flagW = 16 * z;
+  const flagH = 9.5 * z;
+  const wave1 = Math.sin(phase * 4.5) * 2.1 * z;
+  const wave2 = Math.cos(phase * 4.5 + 1.2) * 2.6 * z;
+
+  ctx.save();
+  // Wooden flagpole
+  ctx.strokeStyle = '#3B2818';
+  ctx.lineWidth = Math.max(1.4, 2.2 * z);
+  ctx.beginPath();
+  ctx.moveTo(x, y + 3 * z);
+  ctx.lineTo(x, y - poleH);
+  ctx.stroke();
+
+  // Golden spear finial
+  ctx.fillStyle = '#F2C94C';
+  ctx.beginPath();
+  ctx.arc(x, y - poleH - 1.5 * z, 2.2 * z, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Waving swallowtail heraldic banner
+  const topY = y - poleH + 1 * z;
+  ctx.fillStyle = color;
+  ctx.strokeStyle = 'rgba(18, 14, 10, 0.85)';
+  ctx.lineWidth = Math.max(0.8, 1.1 * z);
+  ctx.beginPath();
+  ctx.moveTo(x, topY);
+  ctx.quadraticCurveTo(x + flagW * 0.5, topY + wave1, x + flagW, topY + wave2);
+  ctx.lineTo(x + flagW * 0.76, topY + flagH * 0.5 + wave2 * 0.85);
+  ctx.lineTo(x + flagW, topY + flagH + wave2);
+  ctx.quadraticCurveTo(x + flagW * 0.5, topY + flagH + wave1, x, topY + flagH);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Crisp light Georgian cross-bar accent on banner for extra contrast
+  ctx.strokeStyle = 'rgba(255, 248, 226, 0.72)';
+  ctx.lineWidth = Math.max(0.8, 1.1 * z);
+  ctx.beginPath();
+  ctx.moveTo(x + 2 * z, topY + flagH * 0.5);
+  ctx.lineTo(x + flagW * 0.65, topY + flagH * 0.5 + wave1 * 0.6);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Cossacks-scale 2.5D Georgian Units rendered from high-detail transparent sprites
+ * with diplomatic team identification rings/pennants, walk/work animation, and Tier-2 accents!
+ */
+function drawGeorgianUnit(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  z: number,
+  ent: EntityInstance,
+  isSelected: boolean,
+  dipColor: string,
+  params: GameParameters,
+  snapshot: WorldSnapshot,
+  nowSec: number,
+): void {
+  const isCavalry =
+    ent.moduleId === 'cavalry' || ent.moduleId === 'heavy_cavalry';
+  const isWorking =
+    ent.buildTargetId != null ||
+    ent.repairTargetId != null ||
+    ent.gatherTile != null ||
+    ent.gatherFarmId != null;
+  const isMoving =
+    ent.targetX != null ||
+    ent.targetEntityId != null ||
+    ent.buildTargetId != null ||
+    ent.dropoffTargetId != null;
+
+  const phase = nowSec * 8.5 + ent.x * 2.1 + ent.y * 1.7;
+  const bob = isMoving ? Math.abs(Math.sin(phase)) * 1.7 * z : 0;
+  const workSwing = isWorking ? Math.sin(nowSec * 10 + ent.x) * 0.045 : 0;
+
+  const linkedEntityId =
+    ent.targetEntityId ??
+    ent.buildTargetId ??
+    ent.repairTargetId ??
+    ent.gatherFarmId ??
+    ent.dropoffTargetId ??
+    null;
+  const linkedEntity = linkedEntityId ? snapshot.entities[linkedEntityId] : undefined;
+  const targetPos = linkedEntity
+    ? { x: linkedEntity.x, y: linkedEntity.y }
+    : ent.gatherTile
+      ? { x: ent.gatherTile.x, y: ent.gatherTile.y }
+      : ent.targetX != null && ent.targetY != null
+        ? { x: ent.targetX, y: ent.targetY }
+        : null;
+
+  // Determine screen facing (flip left when moving/working toward screen-left)
+  let faceLeft = false;
+  const destX = targetPos?.x ?? null;
+  const destY = targetPos?.y ?? null;
+  if (destX != null && destY != null) {
+    const isoDx = (destX - ent.x) - (destY - ent.y);
+    if (isoDx < -0.06) faceLeft = true;
+  }
+
+  const unitScale = Math.max(0.5, params.general.unitVisualScale ?? 1.0);
+  const s = z * unitScale;
+
+  // 1. Subtle always-visible diplomatic base ring + crisp bright selection ring
+  ctx.save();
+  const ringRx = (isCavalry ? 10.8 : 7.2) * s;
+  const ringRy = (isCavalry ? 5.3 : 3.5) * s;
+  if (isSelected) {
+    ctx.fillStyle = `${dipColor}30`;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 1.8 * s, ringRx * 1.14, ringRy * 1.14, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = dipColor;
+    ctx.lineWidth = Math.max(1.5, 2.0 * z);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 1.8 * s, ringRx * 1.14, ringRy * 1.14, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  } else {
+    // Crisp diplomatic faction ring under boots so own/ally/enemy/neutral are instantly clear
+    ctx.strokeStyle = dipColor;
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = Math.max(1.0, 1.3 * z);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 1.8 * s, ringRx * 0.86, ringRy * 0.86, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 2. Ground cast shadow
+  ctx.fillStyle = 'rgba(14, 22, 10, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(
+    cx + 1.4 * s,
+    cy + 2.2 * s,
+    (isCavalry ? 9.0 : 5.8) * s,
+    (isCavalry ? 3.8 : 2.6) * s,
+    0,
+    0,
+    Math.PI * 2,
+  );
+  ctx.fill();
+
+  const uy = cy - bob * 0.75;
+  const unitState = resolveUnitSpriteState(ent);
+  const gatherTileTerrain = ent.gatherTile
+    ? getEffectiveTerrainAt(
+        ent.gatherTile.x,
+        ent.gatherTile.y,
+        params.general.mapWidth,
+        params.general.mapHeight,
+        snapshot.terrainOverrides,
+        snapshot.mapSeed ?? params.mapGeneration?.seed ?? 1011,
+        params.mapGeneration,
+        snapshot.regionId,
+      )
+    : null;
+  const targetFarmReseeding =
+    ent.gatherFarmId != null
+      ? Boolean(snapshot.entities[ent.gatherFarmId]?.reseeding)
+      : false;
+  const unitSubState = resolveUnitActionSubState(ent, {
+    gatherTileTerrain,
+    targetFarmReseeding,
+  });
+  const unitDir8 = resolveEntityDirection8(ent, targetPos);
+
+  const sprite = getUnitSprite(
+    ent.moduleId,
+    ent.gender,
+    ent.regionalStyle,
+    unitState,
+    unitSubState,
+    unitDir8,
+  );
+  let topBarY = uy - (isCavalry ? 32 : 22) * s;
+
+  if (sprite) {
+    const drawH = HUMAN_REF_HEIGHT_PX * s * sprite.spec.heightMultiplier;
+    const aspect = sprite.width / Math.max(1, sprite.height);
+    const drawW = drawH * aspect;
+    const anchorBottomY = uy + 2.6 * s;
+    const drawTopY = anchorBottomY - drawH * sprite.spec.groundAnchorY;
+    topBarY = drawTopY - 4 * z;
+
+    ctx.save();
+    ctx.translate(cx, anchorBottomY);
+    if (workSwing !== 0) {
+      ctx.rotate(workSwing);
+    }
+    if (faceLeft) {
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(
+      sprite.canvas,
+      -drawW / 2,
+      -drawH * sprite.spec.groundAnchorY,
+      drawW,
+      drawH,
+    );
+
+    // Tier-2 distinct metallic/heraldic visual accents for Crossbowman & Heavy Cavalry
+    if (sprite.spec.tier2Overlay === 'crossbow') {
+      ctx.strokeStyle = '#6D4420';
+      ctx.lineWidth = Math.max(1.1, 1.5 * s);
+      ctx.beginPath();
+      ctx.moveTo(1.5 * s, -drawH * 0.56);
+      ctx.lineTo(7.5 * s, -drawH * 0.56);
+      ctx.stroke();
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = Math.max(1.0, 1.3 * s);
+      ctx.beginPath();
+      ctx.moveTo(5.8 * s, -drawH * 0.68);
+      ctx.lineTo(5.8 * s, -drawH * 0.44);
+      ctx.stroke();
+    } else if (sprite.spec.tier2Overlay === 'heavy_cavalry') {
+      ctx.fillStyle = dipColor;
+      ctx.strokeStyle = '#F2C94C';
+      ctx.lineWidth = Math.max(0.8, 1.0 * s);
+      ctx.beginPath();
+      ctx.moveTo(drawW * 0.14, -drawH * 0.86);
+      ctx.lineTo(drawW * 0.36, -drawH * 0.8);
+      ctx.lineTo(drawW * 0.1, -drawH * 0.74);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Diplomatic pennant/shield emblem dot so unit allegiance reads clearly even zoomed out
+    ctx.fillStyle = dipColor;
+    ctx.strokeStyle = '#181410';
+    ctx.lineWidth = Math.max(0.7, 0.9 * s);
+    ctx.beginPath();
+    ctx.arc(
+      isCavalry ? -drawW * 0.08 : -drawW * 0.14,
+      -drawH * (isCavalry ? 0.62 : 0.52),
+      Math.max(1.6, 2.0 * s),
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Carried resource sack badge beside peasant's shoulder
+    if (ent.moduleId === 'worker' && ent.carriedResource && (ent.carriedAmount ?? 0) > 0) {
+      const cargoColor = params.resources[ent.carriedResource]?.color ?? '#E5B942';
+      ctx.save();
+      ctx.fillStyle = cargoColor;
+      ctx.strokeStyle = '#1B1611';
+      ctx.lineWidth = Math.max(0.8, 1.0 * s);
+      ctx.beginPath();
+      ctx.arc(cx + (faceLeft ? 5.5 : -5.5) * s, uy - drawH * 0.46, 2.7 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else {
+    // Crisp fallback silhouette during the first ~100ms while sprite loads
+    ctx.fillStyle = dipColor;
+    ctx.fillRect(cx - 3 * s, uy - 10 * s, 6 * s, 9 * s);
+    ctx.fillStyle = '#E8C5A0';
+    ctx.beginPath();
+    ctx.arc(cx, uy - 12 * s, 2.4 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (ent.hp < ent.maxHp || isSelected) {
+    drawHealthBar(
+      ctx,
+      cx,
+      topBarY,
+      Math.max(16, (isCavalry ? 21 : 16) * s),
+      ent.hp / Math.max(1, ent.maxHp),
+      dipColor,
+    );
+  }
+}
+
+function drawRallyPointOverlay(
+  ctx: CanvasRenderingContext2D,
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  z: number,
+  color: string,
+  nowSec: number,
+  isPreview: boolean,
+): void {
+  ctx.save();
+  // Dashed tactical path from building doorway to rally flag
+  ctx.strokeStyle = isPreview ? 'rgba(245, 211, 108, 0.85)' : 'rgba(245, 224, 152, 0.78)';
+  ctx.lineWidth = Math.max(1.3, 1.8 * z);
+  ctx.setLineDash([6 * z, 4 * z]);
+  ctx.lineDashOffset = -nowSec * 16 * z;
+  ctx.beginPath();
+  ctx.moveTo(fromX, fromY);
+  ctx.lineTo(toX, toY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Ground anchor ring at rally spot
+  ctx.strokeStyle = color;
+  ctx.fillStyle = `${color}30`;
+  ctx.lineWidth = Math.max(1.4, 1.8 * z);
+  ctx.beginPath();
+  ctx.ellipse(toX, toY, 9.5 * z, 4.8 * z, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Waving Cossacks Rally Flag planted at the spot
+  drawWavingDiplomaticFlag(ctx, toX, toY, z * 0.95, color, nowSec * 1.15);
+  ctx.restore();
+}
+
+function drawHealthBar(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  y: number,
+  w: number,
+  ratio: number,
+  accent: string,
+): void {
+  const h = 4.2;
+  ctx.fillStyle = 'rgba(15, 13, 11, 0.88)';
+  ctx.fillRect(cx - w / 2, y, w, h);
+  ctx.fillStyle = ratio > 0.3 ? accent : '#EF4444';
+  ctx.fillRect(
+    cx - w / 2 + 0.6,
+    y + 0.6,
+    Math.max(0, (w - 1.2) * Math.max(0, Math.min(1, ratio))),
+    h - 1.2,
+  );
+}
+
+function drawProgressBar(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  y: number,
+  w: number,
+  ratio: number,
+  color: string,
+): void {
+  const h = 4.5;
+  ctx.fillStyle = 'rgba(15, 13, 11, 0.88)';
+  ctx.fillRect(cx - w / 2, y, w, h);
+  ctx.fillStyle = color;
+  ctx.fillRect(
+    cx - w / 2 + 0.6,
+    y + 0.6,
+    Math.max(0, (w - 1.2) * Math.max(0, Math.min(1, ratio))),
+    h - 1.2,
+  );
+}
+
+function drawEffect(
+  ctx: CanvasRenderingContext2D,
+  fx: CombatEffect,
+  camera: CameraState,
+  width: number,
+  height: number,
+  z: number,
+): void {
+  const from = gridToScreen(fx.fromX, fx.fromY, camera, width, height);
+  const to = gridToScreen(fx.toX, fx.toY, camera, width, height);
+
+  if (fx.kind === 'arrow') {
+    ctx.save();
+    ctx.strokeStyle = '#FEF08A';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(from.sx, from.sy - 12 * z);
+    ctx.lineTo(to.sx, to.sy - 11 * z);
+    ctx.stroke();
+    ctx.restore();
+  } else if (fx.kind === 'melee') {
+    ctx.save();
+    ctx.strokeStyle = '#EF4444';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(to.sx, to.sy - 11 * z, 8 * z, 0, Math.PI * 1.4);
+    ctx.stroke();
+    ctx.restore();
+  } else if (fx.kind === 'gather' && fx.label) {
+    ctx.save();
+    ctx.font = '600 10.5px "Noto Sans Georgian", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#F7E7B8';
+    ctx.fillText(fx.label, from.sx, from.sy - 24 * z);
+    ctx.restore();
+  } else if (fx.kind === 'deposit' && fx.label) {
+    ctx.save();
+    ctx.font = '700 12px "Noto Sans Georgian", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#FDE047';
+    ctx.fillText(fx.label, from.sx, from.sy - 42 * z);
+    ctx.restore();
+  } else if (fx.kind === 'upgrade' && fx.label) {
+    ctx.save();
+    ctx.font = '700 12.5px "Noto Sans Georgian", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#38BDF8';
+    ctx.fillText(fx.label, from.sx, from.sy - 56 * z);
+    ctx.restore();
+  } else if (fx.kind === 'build' || fx.kind === 'repair') {
+    ctx.save();
+    ctx.fillStyle = fx.kind === 'repair' ? '#34D399' : '#F2C94C';
+    ctx.beginPath();
+    ctx.arc(to.sx, to.sy - 16 * z, 3.5 * z, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}

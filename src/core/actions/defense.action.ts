@@ -1,0 +1,100 @@
+import type {
+  CalculationResult,
+  EntityInstance,
+  GameParameters,
+  TerrainType,
+} from '../types.ts';
+import { getTechBonusTotal } from '../parameters.ts';
+import { EntityRegistry } from '../registry/entityRegistry.ts';
+import { ActionPipeline, type CalculatorModule } from './actionPipeline.ts';
+
+export interface DefenseContext {
+  entity: EntityInstance;
+  terrain: TerrainType;
+  researchedTechs?: string[];
+  /** @deprecated Passive Smithy stacks disabled in v4; bonuses come from researched technologies. */
+  smithyCount?: number;
+  params: GameParameters;
+}
+
+export const defensePipeline = new ActionPipeline<DefenseContext, number>(
+  'defense',
+);
+
+export const baseDefenseCalculator: CalculatorModule<DefenseContext, number> = {
+  id: 'defense_base',
+  label: 'საბაზისო დაცვა',
+  order: 10,
+  compute: (ctx) => {
+    if (ctx.entity.entityType === 'building') {
+      const bMod = EntityRegistry.getBuilding(ctx.entity.moduleId);
+      const base = bMod?.getParams(ctx.params)?.baseDefense ?? 0;
+      return { value: base, delta: base, reason: 'შენობის კედლები' };
+    }
+    const uMod = EntityRegistry.getUnit(ctx.entity.moduleId);
+    const base = uMod?.getParams(ctx.params)?.baseDefense ?? 0;
+    return { value: base, delta: base, reason: 'იუნიტის აბჯარი' };
+  },
+};
+
+export const researchedTechDefenseBonusCalculator: CalculatorModule<
+  DefenseContext,
+  number
+> = {
+  id: 'defense_tech_bonus',
+  label: 'გამოგონებების დაცვის ბონუსი',
+  order: 20,
+  compute: (ctx, current) => {
+    if (ctx.entity.entityType !== 'unit' || current <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const pct = getTechBonusTotal(
+      ctx.researchedTechs,
+      'defense_percent',
+      ctx.params,
+    );
+    if (pct <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const delta = (current * pct) / 100;
+    return {
+      value: current + delta,
+      delta,
+      reason: `გამოკვლეული აბჯარი (+${pct}%)`,
+      skipIfZero: true,
+    };
+  },
+};
+
+export const terrainDefenseBonusCalculator: CalculatorModule<
+  DefenseContext,
+  number
+> = {
+  id: 'defense_terrain_bonus',
+  label: 'რელიეფის დაცვითი ბონუსი',
+  order: 30,
+  compute: (ctx, current) => {
+    const terrain = ctx.params.terrain[ctx.terrain];
+    const pct = terrain?.defenseModifierPercent ?? 0;
+    const delta = (current * pct) / 100;
+    return {
+      value: current + delta,
+      delta,
+      reason: `${terrain?.name ?? ctx.terrain} (${pct >= 0 ? '+' : ''}${pct}%)`,
+      skipIfZero: true,
+    };
+  },
+};
+
+export function registerDefenseCalculators(): void {
+  defensePipeline.register(baseDefenseCalculator);
+  defensePipeline.register(researchedTechDefenseBonusCalculator);
+  defensePipeline.register(terrainDefenseBonusCalculator);
+}
+
+/**
+ * Standalone callable dispatcher for Defense calculation.
+ */
+export function calculateDefense(ctx: DefenseContext): CalculationResult<number> {
+  return defensePipeline.execute(ctx, 0);
+}

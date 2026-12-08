@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: feodalebi-rts
+    env: node
+    plan: free
+    buildCommand: npm install --include=dev --legacy-peer-deps && npm run build
+    startCommand: npx tsx server.ts
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: ADMIN_EMAIL
+        value: gabashidze99@gmail.com
+      - key: VITE_ADMIN_EMAIL
+        value: gabashidze99@gmail.com

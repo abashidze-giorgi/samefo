@@ -1,0 +1,377 @@
+import type { RegionalStyleId, WorkerGender } from '../core/types.ts';
+import {
+  type BuildingSpriteSpec,
+  type UnitSpriteSpec,
+  getBuildingSpriteSpec,
+  getUnitSpriteSpec,
+} from './regionalStyleRegistry.ts';
+import {
+  resolveElementSpritePath,
+  resolveUnitElementId,
+  type BuildingSpriteState,
+  type SpriteDirection8,
+  type UnitActionSubState,
+  type UnitSpriteState,
+} from './spritePathResolver.ts';
+
+export interface ProcessedSprite {
+  canvas: HTMLCanvasElement;
+  width: number;
+  height: number;
+  spec: BuildingSpriteSpec;
+}
+
+export interface ProcessedUnitSprite {
+  canvas: HTMLCanvasElement;
+  width: number;
+  height: number;
+  spec: UnitSpriteSpec;
+}
+
+const spriteCache = new Map<string, ProcessedSprite>();
+const unitSpriteCache = new Map<string, ProcessedUnitSprite>();
+const loadingUrls = new Set<string>();
+
+/**
+ * Loads a principality's building sprite for the requested state asynchronously,
+ * performs clean border flood-fill white-background keying + anti-alias fringe softening,
+ * trims transparent margins, and caches the resulting offscreen canvas for crisp 60fps isometric blitting.
+ * While a state-specific sprite is loading, transparently returns the active state sprite if already cached.
+ */
+export function getBuildingSprite(
+  styleId: RegionalStyleId | string | undefined,
+  buildingModuleId: string,
+  state: BuildingSpriteState = 'active',
+  subState?: string | null,
+  direction?: SpriteDirection8 | null,
+): ProcessedSprite | null {
+  const spec = getBuildingSpriteSpec(
+    styleId,
+    buildingModuleId,
+    state,
+    subState,
+    direction,
+  );
+  if (!spec) return null;
+
+  const cacheKey = `bld|${spec.url}|${spec.keyInteriorWhite ? 'yard' : 'std'}`;
+  const cached = spriteCache.get(cacheKey);
+  if (cached) return cached;
+
+  if (!loadingUrls.has(cacheKey)) {
+    loadingUrls.add(cacheKey);
+    const fallbackUrl = resolveElementSpritePath({
+      principality: 'adjara',
+      category: 'buildings',
+      elementId: buildingModuleId,
+      state: 'active',
+    });
+    loadAndProcessBuildingSprite(cacheKey, spec, fallbackUrl);
+  }
+
+  // Smooth transition: if state sprite is still decoding, show cached 'active' sprite so building never flickers
+  if (state !== 'active' || subState || direction) {
+    const baseSpec = getBuildingSpriteSpec(styleId, buildingModuleId, 'active');
+    if (baseSpec) {
+      const baseKey = `bld|${baseSpec.url}|${baseSpec.keyInteriorWhite ? 'yard' : 'std'}`;
+      const baseCached = spriteCache.get(baseKey);
+      if (baseCached) return baseCached;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Loads a principality's unit sprite for the requested state, sub-state, and 8-direction asynchronously
+ * with transparent background keying.
+ * While a state/direction-specific sprite is loading, transparently returns the cached 'idle' sprite.
+ */
+export function getUnitSprite(
+  unitModuleId: string,
+  gender?: WorkerGender,
+  styleId: RegionalStyleId | string | undefined = 'adjara',
+  state: UnitSpriteState = 'idle',
+  subState?: UnitActionSubState | string | null,
+  direction?: SpriteDirection8 | null,
+): ProcessedUnitSprite | null {
+  const spec = getUnitSpriteSpec(
+    unitModuleId,
+    gender,
+    styleId,
+    state,
+    subState,
+    direction,
+  );
+  if (!spec) return null;
+
+  const cacheKey = `unt|${spec.url}|${spec.tier2Overlay ?? 'base'}`;
+  const cached = unitSpriteCache.get(cacheKey);
+  if (cached) return cached;
+
+  if (!loadingUrls.has(cacheKey)) {
+    loadingUrls.add(cacheKey);
+    const elId = resolveUnitElementId(unitModuleId, gender);
+    const fallbackUrl = resolveElementSpritePath({
+      principality: 'adjara',
+      category: 'units',
+      elementId: elId,
+      state: 'idle',
+    });
+    loadAndProcessUnitSprite(cacheKey, spec, fallbackUrl);
+  }
+
+  if (state !== 'idle' || subState || direction) {
+    const idleSpec = getUnitSpriteSpec(unitModuleId, gender, styleId, 'idle');
+    if (idleSpec) {
+      const idleKey = `unt|${idleSpec.url}|${idleSpec.tier2Overlay ?? 'base'}`;
+      const idleCached = unitSpriteCache.get(idleKey);
+      if (idleCached) return idleCached;
+    }
+  }
+
+  return null;
+}
+
+function loadAndProcessBuildingSprite(
+  cacheKey: string,
+  spec: BuildingSpriteSpec,
+  fallbackUrl: string,
+): void {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  let triedFallback = false;
+
+  img.onload = () => {
+    try {
+      const processed = keyWhiteBackgroundAndTrim(
+        img,
+        520,
+        Boolean(spec.keyInteriorWhite),
+      );
+      spriteCache.set(cacheKey, { ...processed, spec });
+    } catch {
+      const fallback = drawFallbackCanvas(img);
+      spriteCache.set(cacheKey, {
+        canvas: fallback,
+        width: fallback.width,
+        height: fallback.height,
+        spec,
+      });
+    } finally {
+      loadingUrls.delete(cacheKey);
+    }
+  };
+  img.onerror = () => {
+    if (!triedFallback && fallbackUrl && img.src !== fallbackUrl) {
+      triedFallback = true;
+      img.src = fallbackUrl;
+      return;
+    }
+    loadingUrls.delete(cacheKey);
+  };
+  img.src = spec.url;
+}
+
+function loadAndProcessUnitSprite(
+  cacheKey: string,
+  spec: UnitSpriteSpec,
+  fallbackUrl: string,
+): void {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  let triedFallback = false;
+
+  img.onload = () => {
+    try {
+      const processed = keyWhiteBackgroundAndTrim(
+        img,
+        240,
+        Boolean(spec.keyInteriorWhite),
+      );
+      unitSpriteCache.set(cacheKey, { ...processed, spec });
+    } catch {
+      const fallback = drawFallbackCanvas(img);
+      unitSpriteCache.set(cacheKey, {
+        canvas: fallback,
+        width: fallback.width,
+        height: fallback.height,
+        spec,
+      });
+    } finally {
+      loadingUrls.delete(cacheKey);
+    }
+  };
+  img.onerror = () => {
+    if (!triedFallback && fallbackUrl && img.src !== fallbackUrl) {
+      triedFallback = true;
+      img.src = fallbackUrl;
+      return;
+    }
+    loadingUrls.delete(cacheKey);
+  };
+  img.src = spec.url;
+}
+
+function drawFallbackCanvas(img: HTMLImageElement): HTMLCanvasElement {
+  const fallback = document.createElement('canvas');
+  fallback.width = img.naturalWidth || 256;
+  fallback.height = img.naturalHeight || 256;
+  const fCtx = fallback.getContext('2d');
+  if (fCtx) fCtx.drawImage(img, 0, 0);
+  return fallback;
+}
+
+function keyWhiteBackgroundAndTrim(
+  img: HTMLImageElement,
+  maxDim: number,
+  keyInteriorWhite: boolean,
+): { canvas: HTMLCanvasElement; width: number; height: number } {
+  const srcW = img.naturalWidth || 512;
+  const srcH = img.naturalHeight || 512;
+  const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+  const w = Math.max(32, Math.round(srcW * scale));
+  const h = Math.max(32, Math.round(srcH * scale));
+
+  const work = document.createElement('canvas');
+  work.width = w;
+  work.height = h;
+  const ctx = work.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+  const total = w * h;
+  const visited = new Uint8Array(total);
+  const isBg = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  const isNearWhite = (idx: number, minLum: number, maxSat: number): boolean => {
+    const p = idx * 4;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+    const mx = Math.max(r, g, b);
+    const mn = Math.min(r, g, b);
+    const lum = (r + g + b) / 3;
+    return lum >= minLum && mx - mn <= maxSat;
+  };
+
+  const enqueue = (idx: number) => {
+    if (visited[idx]) return;
+    visited[idx] = 1;
+    if (isNearWhite(idx, 224, 28)) {
+      isBg[idx] = 1;
+      queue[tail++] = idx;
+    }
+  };
+
+  // Seed flood-fill from all 4 borders
+  for (let x = 0; x < w; x++) {
+    enqueue(x);
+    enqueue((h - 1) * w + x);
+  }
+  for (let y = 0; y < h; y++) {
+    enqueue(y * w);
+    enqueue(y * w + (w - 1));
+  }
+
+  while (head < tail) {
+    const cur = queue[head++];
+    const cx = cur % w;
+    const cy = (cur - cx) / w;
+    if (cx > 0) enqueue(cur - 1);
+    if (cx < w - 1) enqueue(cur + 1);
+    if (cy > 0) enqueue(cur - w);
+    if (cy < h - 1) enqueue(cur + w);
+  }
+
+  // Optional pass for enclosed pure-white gaps (farm courtyard, horse legs, bowstring, basket handle)
+  if (keyInteriorWhite) {
+    for (let i = 0; i < total; i++) {
+      if (!isBg[i] && isNearWhite(i, 247, 9)) {
+        isBg[i] = 1;
+      }
+    }
+  }
+
+  // Apply transparency to background pixels
+  for (let i = 0; i < total; i++) {
+    if (isBg[i]) {
+      data[i * 4 + 3] = 0;
+    }
+  }
+
+  // Soft 1-pixel anti-alias edge feathering & white-fringe removal around building silhouette
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const idx = y * w + x;
+      if (isBg[idx]) continue;
+      let bgNeighbors = 0;
+      if (isBg[idx - 1]) bgNeighbors++;
+      if (isBg[idx + 1]) bgNeighbors++;
+      if (isBg[idx - w]) bgNeighbors++;
+      if (isBg[idx + w]) bgNeighbors++;
+
+      if (bgNeighbors > 0) {
+        const p = idx * 4;
+        const r = data[p];
+        const g = data[p + 1];
+        const b = data[p + 2];
+        const lum = (r + g + b) / 3;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        if (lum > 195 && sat < 36) {
+          const fade = Math.max(0, Math.min(1, (242 - lum) / 48));
+          data[p + 3] = Math.round(data[p + 3] * fade * 0.65);
+          data[p] = Math.round(r * 0.72);
+          data[p + 1] = Math.round(g * 0.72);
+          data[p + 2] = Math.round(b * 0.68);
+        } else if (bgNeighbors >= 2 && lum > 175) {
+          data[p + 3] = Math.round(data[p + 3] * 0.78);
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+
+  // Tightly crop non-transparent bounding box so visualScale math is exact
+  let minX = w;
+  let minY = h;
+  let maxX = 0;
+  let maxY = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (data[(y * w + x) * 4 + 3] > 28) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX <= minX || maxY <= minY) {
+    return { canvas: work, width: w, height: h };
+  }
+
+  const pad = 2;
+  const cx0 = Math.max(0, minX - pad);
+  const cy0 = Math.max(0, minY - pad);
+  const cw = Math.min(w - cx0, maxX - minX + 1 + pad * 2);
+  const ch = Math.min(h - cy0, maxY - minY + 1 + pad * 2);
+
+  const cropped = document.createElement('canvas');
+  cropped.width = cw;
+  cropped.height = ch;
+  const cCtx = cropped.getContext('2d')!;
+  cCtx.drawImage(work, cx0, cy0, cw, ch, 0, 0, cw, ch);
+
+  return {
+    canvas: cropped,
+    width: cw,
+    height: ch,
+  };
+}

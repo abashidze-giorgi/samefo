@@ -1,0 +1,1714 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Wrench } from 'lucide-react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  auth,
+  googleProvider,
+  isAdminUser,
+} from './firebase/client.ts';
+import {
+  claimOrUpdateGlobalSectorInFirestore,
+  deletePermanentElementFromFirestore,
+  ensureWorldMapExists,
+  extractSavedEstateFromSnapshot,
+  loadAllGlobalSectorsFromFirestore,
+  loadEstateFromBrowser,
+  loadEstateFromFirestore,
+  loadLiveGameConfigFromFirestore,
+  loadMyClaimedSectorId,
+  loadPermanentWorldFromFirestore,
+  saveEstateToBrowser,
+  saveEstateToFirestore,
+  saveLiveGameConfigToFirestore,
+  saveMyClaimedSectorId,
+  savePermanentElementToFirestore,
+  syncUserProfile,
+} from './firebase/worldRepository.ts';
+import type {
+  ClientCommand,
+  CouncilEvaluationResult,
+  EntityInstance,
+  GameParameters,
+  GlobalSectorDef,
+  GlobalSectorRecord,
+  PermanentMapElement,
+  SavedEstateSnapshot,
+  ServerMessage,
+  WorkerGender,
+  WorldSnapshot,
+} from './core/types.ts';
+import {
+  getDefaultParameters,
+  resolveDiplomaticRelation,
+  sanitizeParameters,
+} from './core/parameters.ts';
+import { registerAllModules } from './core/modules/registerAllModules.ts';
+import {
+  getEffectiveTerrainAt,
+  isOreDepositTerrain,
+  tileKey,
+} from './core/map/defaultTerrain.ts';
+import {
+  DEFAULT_REGION_ID,
+  DEFAULT_SECTOR_ID,
+  getSectorById,
+} from './core/map/georgiaGlobalMap.ts';
+import { tacticalAudio } from './audio/tacticalAudio.ts';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { TitleScreen } from './components/TitleScreen.tsx';
+import { TopResourceBar } from './components/TopResourceBar.tsx';
+import { IsometricMapCanvas } from './components/IsometricMapCanvas.tsx';
+import { BottomRtsHud } from './components/BottomRtsHud.tsx';
+import {
+  AdminEditorPanel,
+  type EditorSelectionState,
+} from './components/AdminEditorPanel.tsx';
+import { GeorgiaGlobalMapView } from './components/GeorgiaGlobalMapView.tsx';
+import { InstallPromptGate } from './components/InstallPromptGate.tsx';
+import { AssetLoaderScreen } from './components/AssetLoaderScreen.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { StorageManagerModal } from './components/StorageManagerModal.tsx';
+import {
+  checkAndDownloadAssets,
+  clearLocalAssetCache,
+  getLocalCacheStats,
+  loadCachedGameParameters,
+  requestPersistentStorage,
+  type LocalCacheStats,
+  type SyncProgress,
+} from './game/assetDownloader.ts';
+
+registerAllModules();
+
+function buildInitialEmptySnapshot(params: GameParameters): WorldSnapshot {
+  return {
+    tick: 0,
+    paused: false,
+    speed: 1,
+    sectorId: DEFAULT_SECTOR_ID,
+    regionId: DEFAULT_REGION_ID,
+    estateOwnerUid: null,
+    estateOwnerName: null,
+    mapSeed: params.mapGeneration?.seed ?? 1011,
+    mapWidth: params.general.mapWidth,
+    mapHeight: params.general.mapHeight,
+    terrainOverrides: {},
+    tileReserves: {},
+    players: {},
+    entities: {},
+    recentEffects: [],
+    parameters: params,
+  };
+}
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [screen, setScreen] = useState<'title' | 'global_map' | 'world'>('title');
+  const [mode, setMode] = useState<'play' | 'editor'>('play');
+  const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
+  const [cacheStats, setCacheStats] = useState<LocalCacheStats | null>(null);
+  const [syncingAssets, setSyncingAssets] = useState(false);
+  const [storageModalOpen, setStorageModalOpen] = useState(false);
+
+  const refreshCacheStats = useCallback(async () => {
+    const stats = await getLocalCacheStats();
+    setCacheStats(stats);
+    return stats;
+  }, []);
+
+  const handleOpenStorageManager = useCallback(() => {
+    setStorageModalOpen(true);
+    void refreshCacheStats();
+  }, [refreshCacheStats]);
+
+  const handleRequestPersistentStorage = useCallback(async () => {
+    const granted = await requestPersistentStorage();
+    await refreshCacheStats();
+    return granted;
+  }, [refreshCacheStats]);
+
+  const handleClearLocalStorage = useCallback(async () => {
+    await clearLocalAssetCache();
+    await refreshCacheStats();
+  }, [refreshCacheStats]);
+
+  const runAssetSync = useCallback(async (forceCheck = false) => {
+    setSyncingAssets(true);
+    try {
+      const finalState = await checkAndDownloadAssets(
+        (prog) => {
+          setSyncProgress(prog);
+        },
+        { forceCheck },
+      );
+
+      await refreshCacheStats();
+
+      const cachedParams = await loadCachedGameParameters<GameParameters>();
+      if (cachedParams) {
+        const sanitized = sanitizeParameters(cachedParams);
+        setSnapshot((prev) =>
+          prev.tick === 0 ? { ...prev, parameters: sanitized } : prev,
+        );
+      }
+
+      if (finalState.isComplete && !finalState.hasError) {
+        const delayMs = finalState.wasUpToDate ? 120 : 380;
+        window.setTimeout(() => setSyncProgress(null), delayMs);
+      }
+    } catch (err) {
+      console.error('Asset sync error:', err);
+      setSyncProgress(null);
+    } finally {
+      setSyncingAssets(false);
+    }
+  }, [refreshCacheStats]);
+
+  useEffect(() => {
+    void runAssetSync(false);
+  }, [runAssetSync]);
+
+  const [snapshot, setSnapshot] = useState<WorldSnapshot>(() =>
+    buildInitialEmptySnapshot(getDefaultParameters()),
+  );
+  const [permanentElements, setPermanentElements] = useState<
+    PermanentMapElement[]
+  >([]);
+
+  // Global Georgia Map & Individual Estate Persistence State
+  const [mySectorId, setMySectorId] = useState<string | null>(null);
+  const [activeSectorId, setActiveSectorId] = useState<string>(DEFAULT_SECTOR_ID);
+  const [globalSectors, setGlobalSectors] = useState<
+    Record<string, GlobalSectorRecord>
+  >({});
+  const [isRaiding, setIsRaiding] = useState(false);
+  const [raidAlert, setRaidAlert] = useState<{
+    sectorId: string;
+    attackerName: string;
+  } | null>(null);
+  const [savingEstate, setSavingEstate] = useState(false);
+  const [globalMapBusy, setGlobalMapBusy] = useState(false);
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [pendingBuildModuleId, setPendingBuildModuleId] = useState<string | null>(
+    null,
+  );
+  const [pendingRallyBuildingId, setPendingRallyBuildingId] = useState<
+    string | null
+  >(null);
+  const [pendingPatrolMode, setPendingPatrolMode] = useState(false);
+  const [focusTarget, setFocusTarget] = useState<{
+    x: number;
+    y: number;
+    seq: number;
+  } | null>(null);
+
+  const [editorState, setEditorState] = useState<EditorSelectionState>({
+    tool: 'place_entity',
+    moduleId: 'swordsman',
+    entityType: 'unit',
+    faction: 'enemy',
+    gender: 'male',
+    terrain: 'forest',
+  });
+
+  const [savingBusy, setSavingBusy] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [toast, setToast] = useState<{
+    text: string;
+    tone: 'info' | 'error';
+  } | null>(null);
+
+  const [councilLoading, setCouncilLoading] = useState(false);
+  const [councilError, setCouncilError] = useState<string | null>(null);
+  const [councilResult, setCouncilResult] =
+    useState<CouncilEvaluationResult | null>(null);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const centeredOnceRef = useRef(false);
+  const snapshotRef = useRef<WorldSnapshot>(snapshot);
+  snapshotRef.current = snapshot;
+  const lastCloudSaveMsRef = useRef<number>(0);
+  const wasPausedBeforeEditorRef = useRef<boolean>(false);
+
+  const admin = isAdminUser(user);
+
+  const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
+    setToast({ text, tone });
+    if (tone === 'error') tacticalAudio.play('error');
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  // Guard: non-admin can never stay in editor mode
+  useEffect(() => {
+    if (!admin && mode === 'editor') {
+      setMode('play');
+    }
+  }, [admin, mode]);
+
+  const sendCommand = useCallback((cmd: ClientCommand) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(cmd));
+    }
+  }, []);
+
+  // Automatically pause when entering editor mode, and automatically resume when returning to play mode (unless it was already paused beforehand)
+  const handleSwitchGameMode = useCallback(
+    (nextMode: 'play' | 'editor') => {
+      if (nextMode === 'editor') {
+        if (!admin) return;
+        if (mode !== 'editor') {
+          wasPausedBeforeEditorRef.current = snapshotRef.current.paused;
+        }
+        setPendingBuildModuleId(null);
+        setPendingRallyBuildingId(null);
+        setPendingPatrolMode(false);
+        setMode('editor');
+        if (!snapshotRef.current.paused) {
+          sendCommand({
+            type: 'admin:set_time',
+            paused: true,
+            speed: snapshotRef.current.speed,
+          });
+          setSnapshot((prev) => ({ ...prev, paused: true }));
+        }
+      } else {
+        setPendingBuildModuleId(null);
+        setPendingRallyBuildingId(null);
+        setPendingPatrolMode(false);
+        const returningFromEditor = mode === 'editor';
+        setMode('play');
+        if (returningFromEditor && admin && !wasPausedBeforeEditorRef.current) {
+          sendCommand({
+            type: 'admin:set_time',
+            paused: false,
+            speed: snapshotRef.current.speed,
+          });
+          setSnapshot((prev) => ({ ...prev, paused: false }));
+        }
+      }
+    },
+    [admin, mode, sendCommand],
+  );
+
+  // Merge Firestore globalSectors + live server rooms status (/api/sectors/live)
+  const refreshGlobalSectors = useCallback(async () => {
+    setGlobalMapBusy(true);
+    try {
+      const [cloudSectors, liveResp] = await Promise.all([
+        loadAllGlobalSectorsFromFirestore(),
+        fetch('/api/sectors/live')
+          .then((r) => (r.ok ? r.json() : { sectors: [] }))
+          .catch(() => ({ sectors: [] })),
+      ]);
+
+      const merged: Record<string, GlobalSectorRecord> = { ...cloudSectors };
+      const liveList = Array.isArray(liveResp?.sectors) ? liveResp.sectors : [];
+      for (const live of liveList) {
+        const sid = String(live.sectorId ?? '');
+        if (!sid) continue;
+        const prev = merged[sid];
+        const secDef = getSectorById(sid);
+        const bCount = prev?.buildingsCount ?? Number(live.buildingsCount ?? 0);
+        const uCount = prev?.unitsCount ?? Number(live.unitsCount ?? 0);
+        merged[sid] = {
+          sectorId: sid,
+          regionId: prev?.regionId ?? live.regionId ?? DEFAULT_REGION_ID,
+          sectorName: prev?.sectorName ?? secDef?.name ?? sid,
+          ownerUid: prev?.ownerUid || String(live.ownerUid ?? ''),
+          ownerName: prev?.ownerName || String(live.ownerName ?? ''),
+          houseColor: prev?.houseColor ?? '#3B82F6',
+          buildingsCount: bCount,
+          unitsCount: uCount,
+          defensePower: prev?.defensePower ?? bCount * 10 + uCount * 5,
+          underRaid: Boolean(live.underRaid),
+          updatedAtMs: Math.max(prev?.updatedAtMs ?? 0, Date.now()),
+        };
+      }
+      setGlobalSectors(merged);
+      return merged;
+    } finally {
+      setGlobalMapBusy(false);
+    }
+  }, []);
+
+  // Pick newest estate between Browser localStorage & Firestore
+  const loadBestSavedEstate = useCallback(
+    async (sectorId: string): Promise<SavedEstateSnapshot | null> => {
+      const local = loadEstateFromBrowser(sectorId);
+      const cloud = await loadEstateFromFirestore(sectorId);
+      if (local && cloud) {
+        return local.savedAtMs >= cloud.savedAtMs ? local : cloud;
+      }
+      return local ?? cloud ?? null;
+    },
+    [],
+  );
+
+  // Persist current own estate to Browser localStorage + Firestore
+  const persistOwnEstate = useCallback(
+    async (opts?: { toCloud?: boolean; notify?: boolean }) => {
+      if (!user || isRaiding) return;
+      const snap = snapshotRef.current;
+      if (!snap.sectorId || snap.tick <= 0) return;
+      if (mySectorId && snap.sectorId !== mySectorId) return;
+      if (snap.estateOwnerUid && snap.estateOwnerUid !== user.uid) return;
+
+      const ownerName = user.displayName || 'ფეოდალი';
+      const saved = extractSavedEstateFromSnapshot(snap, user.uid, ownerName);
+      saveEstateToBrowser(saved);
+
+      if (opts?.toCloud) {
+        setSavingEstate(true);
+        try {
+          const me = snap.players[user.uid];
+          let bCount = 0;
+          let uCount = 0;
+          for (const ent of Object.values(saved.entities)) {
+            if (ent.ownerUid !== user.uid) continue;
+            if (ent.entityType === 'building') bCount++;
+            else uCount++;
+          }
+
+          await Promise.all([
+            saveEstateToFirestore(saved),
+            claimOrUpdateGlobalSectorInFirestore({
+              sectorId: saved.sectorId,
+              regionId: saved.regionId,
+              sectorName: saved.sectorName,
+              ownerUid: user.uid,
+              ownerName,
+              houseColor: me?.color ?? '#3B82F6',
+              buildingsCount: bCount,
+              unitsCount: uCount,
+              defensePower: bCount * 10 + uCount * 5,
+              underRaid: Boolean(snap.activeRaid),
+              updatedAtMs: saved.savedAtMs,
+            }),
+          ]);
+          lastCloudSaveMsRef.current = Date.now();
+          if (opts.notify) {
+            tacticalAudio.play('save');
+            showToast('სამფლობელო შენახულია ბრაუზერში და ღრუბელში.');
+          }
+        } catch (err) {
+          if (opts.notify) {
+            showToast(
+              err instanceof Error
+                ? err.message
+                : 'ღრუბელში შენახვა ვერ მოხერხდა (ლოკალურად შენახულია).',
+              'error',
+            );
+          }
+        } finally {
+          setSavingEstate(false);
+        }
+      }
+    },
+    [user, isRaiding, mySectorId, showToast],
+  );
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthLoading(false);
+      if (!nextUser) {
+        setScreen('title');
+        setMode('play');
+        setMySectorId(null);
+        setIsRaiding(false);
+        setRaidAlert(null);
+        centeredOnceRef.current = false;
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Periodic dual-persistence auto-save (localStorage every 6s, Firestore every 28s)
+  useEffect(() => {
+    if (!user || screen !== 'world' || isRaiding) return;
+    const localTimer = window.setInterval(() => {
+      void persistOwnEstate({ toCloud: false, notify: false });
+      const now = Date.now();
+      if (now - lastCloudSaveMsRef.current >= 28_000) {
+        void persistOwnEstate({ toCloud: true, notify: false });
+      }
+    }, 6_000);
+    return () => window.clearInterval(localTimer);
+  }, [user, screen, isRaiding, persistOwnEstate]);
+
+  // Real-time Multiplayer WebSocket + Dual Persistence Bootstrap on Auth
+  useEffect(() => {
+    if (!user) {
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+
+    const connectSocket = () => {
+      if (cancelled) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        void (async () => {
+          try {
+            const [sectorsMap, worldData, liveConfig] = await Promise.all([
+              refreshGlobalSectors(),
+              loadPermanentWorldFromFirestore().catch(() => ({
+                meta: null,
+                elements: [] as PermanentMapElement[],
+              })),
+              loadLiveGameConfigFromFirestore().catch(() => null),
+            ]);
+            if (cancelled || ws.readyState !== WebSocket.OPEN) return;
+
+            setPermanentElements(worldData.elements);
+
+            // Resolve user's claimed sector (Firestore first, then localStorage, then default)
+            let resolvedSectorId: string | null = null;
+            for (const rec of Object.values(sectorsMap)) {
+              if (rec.ownerUid === user.uid) {
+                resolvedSectorId = rec.sectorId;
+                break;
+              }
+            }
+            if (!resolvedSectorId) {
+              resolvedSectorId = loadMyClaimedSectorId(user.uid);
+            }
+            if (!resolvedSectorId) {
+              // Pick first free sector if default is taken by someone else
+              const defaultRec = sectorsMap[DEFAULT_SECTOR_ID];
+              if (!defaultRec?.ownerUid || defaultRec.ownerUid === user.uid) {
+                resolvedSectorId = DEFAULT_SECTOR_ID;
+              } else {
+                const freeSec = getSectorById(DEFAULT_SECTOR_ID);
+                resolvedSectorId = freeSec?.id ?? DEFAULT_SECTOR_ID;
+              }
+            }
+
+            setMySectorId(resolvedSectorId);
+            setActiveSectorId(resolvedSectorId);
+            saveMyClaimedSectorId(user.uid, resolvedSectorId);
+
+            const secDef = getSectorById(resolvedSectorId);
+            const savedEstate = await loadBestSavedEstate(resolvedSectorId);
+            if (cancelled || ws.readyState !== WebSocket.OPEN) return;
+
+            ws.send(
+              JSON.stringify({
+                type: 'player:join',
+                uid: user.uid,
+                displayName: user.displayName || 'ფეოდალი',
+                email: user.email || '',
+                emailVerified: user.emailVerified,
+                sectorId: resolvedSectorId,
+                regionId: secDef?.regionId ?? DEFAULT_REGION_ID,
+                savedEstate: savedEstate ?? undefined,
+              } satisfies ClientCommand),
+            );
+
+            if (isAdminUser(user)) {
+              ws.send(
+                JSON.stringify({
+                  type: 'admin:bootstrap_world',
+                  terrainOverrides: worldData.meta?.terrainOverrides ?? {},
+                  elements: worldData.elements,
+                  parameters: liveConfig ?? undefined,
+                } satisfies ClientCommand),
+              );
+            }
+          } catch (err) {
+            console.warn('World bootstrap fallback join:', err);
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'player:join',
+                  uid: user.uid,
+                  displayName: user.displayName || 'ფეოდალი',
+                  email: user.email || '',
+                  emailVerified: user.emailVerified,
+                  sectorId: DEFAULT_SECTOR_ID,
+                  regionId: DEFAULT_REGION_ID,
+                } satisfies ClientCommand),
+              );
+            }
+          }
+        })();
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(String(event.data)) as ServerMessage;
+          if (msg.type === 'world:init' || msg.type === 'world:delta') {
+            const incomingParams = msg.snapshot.parameters;
+            const safeParams =
+              incomingParams &&
+              incomingParams.version >= 10 &&
+              incomingParams.buildings?.house &&
+              incomingParams.buildings?.market &&
+              incomingParams.buildings?.artillery_foundry &&
+              incomingParams.mapGeneration
+                ? incomingParams
+                : sanitizeParameters(incomingParams);
+            const safeSnapshot =
+              safeParams === incomingParams
+                ? msg.snapshot
+                : { ...msg.snapshot, parameters: safeParams };
+            setSnapshot(safeSnapshot);
+            if (safeSnapshot.sectorId) {
+              setActiveSectorId(safeSnapshot.sectorId);
+            }
+            const me = safeSnapshot.players[user.uid];
+            if (msg.type === 'world:init' && me) {
+              centeredOnceRef.current = true;
+              setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });
+              void syncUserProfile(user, me.color).catch(() => {});
+            } else if (me && !centeredOnceRef.current) {
+              centeredOnceRef.current = true;
+              setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });
+              void syncUserProfile(user, me.color).catch(() => {});
+            }
+          } else if (msg.type === 'config:updated') {
+            const safeParams = sanitizeParameters(msg.parameters);
+            setSnapshot((prev) => ({ ...prev, parameters: safeParams }));
+          } else if (msg.type === 'raid:alert') {
+            setRaidAlert({
+              sectorId: msg.sectorId,
+              attackerName: msg.attackerName,
+            });
+            tacticalAudio.play('combat');
+            showToast(
+              `განგაში! ${msg.attackerName} თავს დაესხა თქვენს სამფლობელოს!`,
+              'error',
+            );
+          } else if (msg.type === 'command:error') {
+            showToast(msg.message, 'error');
+          } else if (msg.type === 'command:notice') {
+            showToast(msg.message, 'info');
+          }
+        } catch (err) {
+          console.error('WS parse error:', err);
+        }
+      };
+
+      ws.onclose = () => {
+        if (!cancelled) {
+          reconnectTimerRef.current = window.setTimeout(connectSocket, 1800);
+        }
+      };
+    };
+
+    connectSocket();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [user, showToast, refreshGlobalSectors, loadBestSavedEstate]);
+
+  const currentPlayer = user ? snapshot.players[user.uid] : undefined;
+
+  const selectedEntities = useMemo(() => {
+    const list: EntityInstance[] = [];
+    for (const id of selectedIds) {
+      const ent = snapshot.entities[id];
+      if (ent) list.push(ent);
+    }
+    return list;
+  }, [selectedIds, snapshot.entities]);
+
+  // Global Map Handlers: Open, Claim, Enter Home, Launch Raid, Retreat
+  const handleOpenGlobalMap = async () => {
+    if (!isRaiding) {
+      await persistOwnEstate({ toCloud: true, notify: false });
+    }
+    setPendingBuildModuleId(null);
+    setPendingRallyBuildingId(null);
+    setSelectedIds(new Set());
+    setScreen('global_map');
+    void refreshGlobalSectors();
+    tacticalAudio.play('click');
+  };
+
+  const handleClaimSector = async (sector: GlobalSectorDef) => {
+    if (!user) return;
+    setGlobalMapBusy(true);
+    try {
+      const ownerName = user.displayName || 'ფეოდალი';
+      setMySectorId(sector.id);
+      setActiveSectorId(sector.id);
+      setIsRaiding(false);
+      setRaidAlert(null);
+      saveMyClaimedSectorId(user.uid, sector.id);
+
+      const saved = await loadBestSavedEstate(sector.id);
+      await claimOrUpdateGlobalSectorInFirestore({
+        sectorId: sector.id,
+        regionId: sector.regionId,
+        sectorName: sector.name,
+        ownerUid: user.uid,
+        ownerName,
+        houseColor: currentPlayer?.color ?? '#3B82F6',
+        buildingsCount: 1,
+        unitsCount: 4,
+        defensePower: 30,
+        underRaid: false,
+        updatedAtMs: Date.now(),
+      }).catch(() => {});
+
+      sendCommand({
+        type: 'estate:enter',
+        sectorId: sector.id,
+        regionId: sector.regionId,
+        savedEstate: saved ?? undefined,
+      });
+
+      setMode('play');
+      setScreen('world');
+      showToast(`თქვენ დაიკავეთ სექცია „${sector.name}“.`);
+      tacticalAudio.play('save');
+    } finally {
+      setGlobalMapBusy(false);
+    }
+  };
+
+  const handleEnterMySector = async (sector: GlobalSectorDef) => {
+    if (!user) return;
+    setGlobalMapBusy(true);
+    try {
+      setIsRaiding(false);
+      setActiveSectorId(sector.id);
+      if (raidAlert?.sectorId === sector.id) {
+        setRaidAlert(null);
+      }
+      const saved = await loadBestSavedEstate(sector.id);
+      sendCommand({
+        type: 'estate:enter',
+        sectorId: sector.id,
+        regionId: sector.regionId,
+        savedEstate: saved ?? undefined,
+      });
+      setMode('play');
+      setScreen('world');
+      tacticalAudio.play('click');
+    } finally {
+      setGlobalMapBusy(false);
+    }
+  };
+
+  const handleLaunchRaid = async (
+    targetSector: GlobalSectorDef,
+    raidForce: { moduleId: string; count: number }[],
+  ) => {
+    if (!user) return;
+    setGlobalMapBusy(true);
+    try {
+      if (!isRaiding) {
+        await persistOwnEstate({ toCloud: true, notify: false });
+      }
+      // Pull target player's saved estate from Firestore so raid happens on their real built base!
+      const targetEstate = await loadEstateFromFirestore(targetSector.id);
+
+      setIsRaiding(true);
+      setActiveSectorId(targetSector.id);
+      setMode('play');
+      setSelectedIds(new Set());
+      setPendingBuildModuleId(null);
+      setPendingRallyBuildingId(null);
+
+      sendCommand({
+        type: 'estate:raid',
+        targetSectorId: targetSector.id,
+        targetRegionId: targetSector.regionId,
+        targetEstate: targetEstate ?? undefined,
+        raidForce,
+      });
+
+      setScreen('world');
+      tacticalAudio.play('combat');
+    } finally {
+      setGlobalMapBusy(false);
+    }
+  };
+
+  const handleRetreatHome = async () => {
+    if (!user) return;
+    const homeId = mySectorId || DEFAULT_SECTOR_ID;
+    const homeDef = getSectorById(homeId);
+    const homeEstate = await loadBestSavedEstate(homeId);
+    setIsRaiding(false);
+    setActiveSectorId(homeId);
+    setSelectedIds(new Set());
+    sendCommand({
+      type: 'estate:retreat',
+      homeSectorId: homeId,
+      homeRegionId: homeDef?.regionId ?? DEFAULT_REGION_ID,
+      homeEstate: homeEstate ?? undefined,
+    });
+    tacticalAudio.play('click');
+  };
+
+  const handleDefendHomeEstate = async () => {
+    if (!raidAlert) return;
+    const targetSec = getSectorById(raidAlert.sectorId);
+    if (targetSec) {
+      await handleEnterMySector(targetSec);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      tacticalAudio.play('save');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : 'Google ავტორიზაცია ვერ შესრულდა.',
+      );
+    }
+  };
+
+  const handleSignOut = async () => {
+    await persistOwnEstate({ toCloud: true, notify: false });
+    await signOut(auth);
+    setSelectedIds(new Set());
+    setPendingBuildModuleId(null);
+    setPendingRallyBuildingId(null);
+    setIsRaiding(false);
+    setRaidAlert(null);
+    setScreen('title');
+  };
+
+  const handleRecenterCamera = useCallback(() => {
+    if (!user) return;
+    const myOwned = Object.values(snapshot.entities).filter(
+      (e) => e.ownerUid === user.uid,
+    );
+    if (myOwned.length > 0) {
+      setFocusTarget({ x: myOwned[0].x, y: myOwned[0].y, seq: Date.now() });
+      return;
+    }
+    const me = snapshot.players[user.uid];
+    if (me) {
+      setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });
+    }
+  }, [user, snapshot.entities, snapshot.players]);
+
+  const handleSelectAllMyWorkers = () => {
+    if (!user) return;
+    const workerIds = Object.values(snapshot.entities)
+      .filter(
+        (e) =>
+          e.ownerUid === user.uid &&
+          e.entityType === 'unit' &&
+          !e.isPermanentEditorElement &&
+          snapshot.parameters.units[e.moduleId]?.canBuild,
+      )
+      .map((e) => e.id);
+    setPendingRallyBuildingId(null);
+    setSelectedIds(new Set(workerIds));
+    tacticalAudio.play('click');
+  };
+
+  const handleSelectIdleMyWorkers = () => {
+    if (!user) return;
+    const idleIds = Object.values(snapshot.entities)
+      .filter(
+        (e) =>
+          e.ownerUid === user.uid &&
+          e.entityType === 'unit' &&
+          !e.isPermanentEditorElement &&
+          snapshot.parameters.units[e.moduleId]?.canBuild &&
+          e.targetX == null &&
+          e.targetY == null &&
+          !e.targetEntityId &&
+          !e.buildTargetId &&
+          !e.repairTargetId &&
+          !e.gatherTile &&
+          !e.gatherFarmId &&
+          !e.dropoffTargetId &&
+          !e.dropoffInsideBuildingId,
+      )
+      .map((e) => e.id);
+    setPendingRallyBuildingId(null);
+    if (idleIds.length === 0) {
+      showToast('უსაქმური გლეხი არ არის.');
+      return;
+    }
+    setSelectedIds(new Set(idleIds));
+    tacticalAudio.play('click');
+  };
+
+  // Left click on map (Play mode OR Admin Map Editor mode)
+  const handleTileLeftClick = async (
+    gx: number,
+    gy: number,
+    clickedEntity: EntityInstance | null,
+    shiftKey: boolean,
+  ) => {
+    if (!user) return;
+
+    // 1. ADMIN MAP EDITOR ACTIONS (Strictly guarded!)
+    if (mode === 'editor' && admin) {
+      if (editorState.tool === 'paint_terrain') {
+        const nextOverrides = {
+          ...snapshot.terrainOverrides,
+          [tileKey(gx, gy)]: editorState.terrain,
+        };
+        setSavingBusy(true);
+        try {
+          await ensureWorldMapExists(
+            user.uid,
+            snapshot.mapWidth,
+            snapshot.mapHeight,
+            nextOverrides,
+          );
+          sendCommand({
+            type: 'admin:sync_terrain',
+            terrainOverrides: nextOverrides,
+          });
+          tacticalAudio.play('save');
+        } catch (err) {
+          showToast(
+            err instanceof Error ? err.message : 'რელიეფის შენახვა ვერ მოხერხდა.',
+            'error',
+          );
+        } finally {
+          setSavingBusy(false);
+        }
+        return;
+      }
+
+      if (editorState.tool === 'delete_entity') {
+        if (!clickedEntity || !clickedEntity.isPermanentEditorElement) {
+          showToast('წასაშლელად დააკლიკე რედაქტორიდან დამატებულ ელემენტზე.', 'error');
+          return;
+        }
+        const rawId = clickedEntity.id.replace(/^perm_/, '');
+        await handleDeletePermanentElement(rawId);
+        return;
+      }
+
+      const newId = `el_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
+      const element: PermanentMapElement = {
+        id: newId,
+        moduleId: editorState.moduleId,
+        entityType: editorState.entityType,
+        faction: editorState.faction,
+        gender:
+          editorState.entityType === 'unit' && editorState.moduleId === 'worker'
+            ? editorState.gender
+            : 'none',
+        gridX: gx,
+        gridY: gy,
+        createdBy: user.uid,
+      };
+
+      setSavingBusy(true);
+      try {
+        await savePermanentElementToFirestore(
+          user.uid,
+          element,
+          snapshot.mapWidth,
+          snapshot.mapHeight,
+          snapshot.terrainOverrides,
+        );
+        setPermanentElements((prev) => [...prev, element]);
+        sendCommand({
+          type: 'admin:sync_editor_element',
+          action: 'upsert',
+          element,
+        });
+        tacticalAudio.play('save');
+        showToast('ელემენტი სამუდამოდ შეინახა რუკაზე.');
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'ელემენტის შენახვა ვერ მოხერხდა.',
+          'error',
+        );
+      } finally {
+        setSavingBusy(false);
+      }
+      return;
+    }
+
+    // 2. PLAY MODE: Pending Building Placement
+    if (pendingBuildModuleId) {
+      const workerIds = selectedEntities
+        .filter(
+          (e) =>
+            e.ownerUid === user.uid &&
+            e.entityType === 'unit' &&
+            snapshot.parameters.units[e.moduleId]?.canBuild,
+        )
+        .map((e) => e.id);
+
+      sendCommand({
+        type: 'command:build',
+        workerIds,
+        buildingModuleId: pendingBuildModuleId,
+        gridX: gx,
+        gridY: gy,
+      });
+      tacticalAudio.play('build');
+      setPendingBuildModuleId(null);
+      return;
+    }
+
+    // 2b. PLAY MODE: Pending Rally Point placement
+    if (pendingRallyBuildingId) {
+      const clickedFarmId =
+        clickedEntity &&
+        clickedEntity.entityType === 'building' &&
+        clickedEntity.ownerUid === user.uid &&
+        clickedEntity.completed &&
+        clickedEntity.moduleId === 'farm'
+          ? clickedEntity.id
+          : null;
+      sendCommand({
+        type: 'command:set_rally_point',
+        buildingEntityId: pendingRallyBuildingId,
+        targetX: gx,
+        targetY: gy,
+        farmEntityId: clickedFarmId,
+      });
+      tacticalAudio.play('click');
+      setPendingRallyBuildingId(null);
+      return;
+    }
+
+    // 2c. PLAY MODE: Pending Patrol destination click
+    if (pendingPatrolMode) {
+      const myUnitIds = selectedEntities
+        .filter((e) => e.ownerUid === user.uid && e.entityType === 'unit')
+        .map((e) => e.id);
+      if (myUnitIds.length > 0) {
+        sendCommand({
+          type: 'command:patrol',
+          unitIds: myUnitIds,
+          targetX: gx,
+          targetY: gy,
+        });
+        tacticalAudio.play('click');
+      }
+      setPendingPatrolMode(false);
+      return;
+    }
+
+    // 3. PLAY MODE: Select / multi-select entity
+    setPendingRallyBuildingId(null);
+    setPendingPatrolMode(false);
+    if (clickedEntity) {
+      tacticalAudio.play('click');
+      if (shiftKey) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(clickedEntity.id)) {
+            next.delete(clickedEntity.id);
+          } else {
+            next.add(clickedEntity.id);
+          }
+          return next;
+        });
+      } else {
+        setSelectedIds(new Set([clickedEntity.id]));
+      }
+    } else {
+      setSelectedIds(new Set());
+    }
+  };
+
+  // Right click in Play mode: Smart RTS context order
+  const handleTileRightClick = (
+    gx: number,
+    gy: number,
+    clickedEntity: EntityInstance | null,
+  ) => {
+    if (!user || mode === 'editor') return;
+
+    if (pendingBuildModuleId) {
+      setPendingBuildModuleId(null);
+      return;
+    }
+    if (pendingRallyBuildingId) {
+      setPendingRallyBuildingId(null);
+      return;
+    }
+    if (pendingPatrolMode) {
+      const myPatrolIds = selectedEntities
+        .filter((e) => e.ownerUid === user.uid && e.entityType === 'unit')
+        .map((e) => e.id);
+      if (myPatrolIds.length > 0) {
+        sendCommand({
+          type: 'command:patrol',
+          unitIds: myPatrolIds,
+          targetX: gx,
+          targetY: gy,
+        });
+        tacticalAudio.play('click');
+      }
+      setPendingPatrolMode(false);
+      return;
+    }
+
+    const myUnitIds = selectedEntities
+      .filter((e) => e.ownerUid === user.uid && e.entityType === 'unit')
+      .map((e) => e.id);
+
+    if (myUnitIds.length === 0) {
+      const selectedHallOrBarracks = selectedEntities.find(
+        (e) =>
+          e.entityType === 'building' &&
+          e.ownerUid === user.uid &&
+          e.completed &&
+          (snapshot.parameters.buildings[e.moduleId]?.trainsUnits.length ?? 0) > 0,
+      );
+      if (selectedHallOrBarracks) {
+        const clickedFarmId =
+          clickedEntity &&
+          clickedEntity.entityType === 'building' &&
+          clickedEntity.ownerUid === user.uid &&
+          clickedEntity.completed &&
+          clickedEntity.moduleId === 'farm'
+            ? clickedEntity.id
+            : null;
+        sendCommand({
+          type: 'command:set_rally_point',
+          buildingEntityId: selectedHallOrBarracks.id,
+          targetX: gx,
+          targetY: gy,
+          farmEntityId: clickedFarmId,
+        });
+        tacticalAudio.play('click');
+      }
+      return;
+    }
+
+    // 1. Right click on hostile entity → Attack
+    if (clickedEntity && clickedEntity.ownerUid !== user.uid) {
+      const rel = resolveDiplomaticRelation(
+        clickedEntity,
+        user.uid,
+        snapshot.players,
+      );
+      if (rel === 'ally') {
+        showToast('მოკავშირეზე შეტევა შეუძლებელია.', 'error');
+        return;
+      }
+      sendCommand({
+        type: 'command:attack',
+        unitIds: myUnitIds,
+        targetEntityId: clickedEntity.id,
+      });
+      tacticalAudio.play('combat');
+      return;
+    }
+
+    const myWorkers = selectedEntities.filter(
+      (e) =>
+        e.ownerUid === user.uid &&
+        e.entityType === 'unit' &&
+        snapshot.parameters.units[e.moduleId]?.canBuild,
+    );
+    const myWorkerIds = myWorkers.map((e) => e.id);
+
+    // 2. Right click on own building with workers → Build / Repair / Harvest Farm / Return Cargo
+    if (
+      clickedEntity &&
+      clickedEntity.ownerUid === user.uid &&
+      clickedEntity.entityType === 'building' &&
+      myWorkerIds.length > 0
+    ) {
+      if (!clickedEntity.completed) {
+        sendCommand({
+          type: 'command:assign_builder',
+          workerIds: myWorkerIds,
+          buildingEntityId: clickedEntity.id,
+        });
+        tacticalAudio.play('build');
+        return;
+      }
+
+      if (clickedEntity.hp < clickedEntity.maxHp) {
+        sendCommand({
+          type: 'command:repair',
+          workerIds: myWorkerIds,
+          buildingEntityId: clickedEntity.id,
+        });
+        tacticalAudio.play('build');
+        return;
+      }
+
+      if (clickedEntity.moduleId === 'farm') {
+        sendCommand({
+          type: 'command:gather_building',
+          unitIds: myWorkerIds,
+          buildingEntityId: clickedEntity.id,
+        });
+        tacticalAudio.play('click');
+        return;
+      }
+
+      const bDef = snapshot.parameters.buildings[clickedEntity.moduleId];
+      if (bDef?.isDropoff) {
+        const carryingIds = myWorkers
+          .filter((w) => (w.carriedAmount ?? 0) > 0)
+          .map((w) => w.id);
+        if (carryingIds.length > 0) {
+          sendCommand({
+            type: 'command:return_cargo',
+            workerIds: carryingIds,
+            dropoffEntityId: clickedEntity.id,
+          });
+          tacticalAudio.play('click');
+          return;
+        }
+      }
+    }
+
+    // 3. Right click on forest/quarry with workers → Chop wood / Mine stone
+    const terrain = getEffectiveTerrainAt(
+      gx,
+      gy,
+      snapshot.mapWidth,
+      snapshot.mapHeight,
+      snapshot.terrainOverrides,
+      snapshot.mapSeed,
+      snapshot.parameters.mapGeneration,
+      snapshot.regionId,
+    );
+    if (myWorkerIds.length > 0 && (terrain === 'forest' || terrain === 'quarry')) {
+      sendCommand({
+        type: 'command:gather',
+        unitIds: myWorkerIds,
+        tileX: gx,
+        tileY: gy,
+      });
+      tacticalAudio.play('click');
+      return;
+    }
+
+    // 4. Right click on ore deposit with workers → Inform that matching Mine is required
+    if (myWorkerIds.length > 0 && isOreDepositTerrain(terrain)) {
+      const oreName = snapshot.parameters.terrain[terrain]?.name ?? 'მადანი';
+      showToast(
+        `${oreName} მოიპოვება მხოლოდ შესაბამისი შახტით — ააშენე მაღარო ზედ.`,
+        'error',
+      );
+      return;
+    }
+
+    // 5. Default: Move units
+    sendCommand({
+      type: 'command:move',
+      unitIds: myUnitIds,
+      targetX: gx,
+      targetY: gy,
+    });
+    tacticalAudio.play('click');
+  };
+
+  const handleDeletePermanentElement = async (elementId: string) => {
+    if (!admin) return;
+    setSavingBusy(true);
+    try {
+      await deletePermanentElementFromFirestore(elementId);
+      const removed = permanentElements.find((e) => e.id === elementId);
+      setPermanentElements((prev) => prev.filter((e) => e.id !== elementId));
+      sendCommand({
+        type: 'admin:sync_editor_element',
+        action: 'delete',
+        element: removed ?? {
+          id: elementId,
+          moduleId: 'samamasakhliso',
+          entityType: 'building',
+          faction: 'neutral',
+          gender: 'none',
+          gridX: 0,
+          gridY: 0,
+          createdBy: user?.uid ?? '',
+        },
+      });
+      tacticalAudio.play('click');
+      showToast('ელემენტი სამუდამოდ წაიშალა რუკიდან.');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'წაშლა ვერ შესრულდა.',
+        'error',
+      );
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleSaveParameters = async (nextParams: GameParameters) => {
+    if (!user || !admin) return;
+    setSavingBusy(true);
+    try {
+      await saveLiveGameConfigToFirestore(user.uid, nextParams);
+      sendCommand({ type: 'admin:update_config', parameters: nextParams });
+      tacticalAudio.play('save');
+      showToast('პარამეტრები შენახულია და გამოყენებულია სამყაროში.');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'პარამეტრების შენახვა ვერ მოხერხდა.',
+        'error',
+      );
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleRegenerateMap = async (nextParams: GameParameters, newSeed?: number) => {
+    if (!user || !admin) return;
+    const seedToUse = newSeed ?? Math.floor(1000 + Math.random() * 899999);
+    const updatedParams: GameParameters = sanitizeParameters({
+      ...nextParams,
+      mapGeneration: {
+        ...nextParams.mapGeneration,
+        seed: seedToUse,
+      },
+    });
+    setSavingBusy(true);
+    try {
+      await saveLiveGameConfigToFirestore(user.uid, updatedParams);
+      sendCommand({ type: 'admin:update_config', parameters: updatedParams });
+      sendCommand({ type: 'admin:regenerate_map', seed: seedToUse });
+      tacticalAudio.play('save');
+      showToast(`რუკა ხელახლა დაგენერირდა (Seed: ${seedToUse}).`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'რუკის გენერაცია ვერ შესრულდა.',
+        'error',
+      );
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleEvaluateCouncil = async () => {
+    if (!user || !currentPlayer) return;
+    setCouncilLoading(true);
+    setCouncilError(null);
+    try {
+      const all = Object.values(snapshot.entities);
+      const buildings: Record<string, number> = {};
+      const units: Record<string, number> = {};
+      let enemyUnitsCount = 0;
+      let enemyBuildingsCount = 0;
+
+      for (const e of all) {
+        if (e.ownerUid === user.uid) {
+          if (e.entityType === 'building') {
+            buildings[e.moduleId] = (buildings[e.moduleId] ?? 0) + 1;
+          } else {
+            units[e.moduleId] = (units[e.moduleId] ?? 0) + 1;
+          }
+        } else if (e.faction === 'enemy' || e.faction === 'player') {
+          if (e.entityType === 'unit') enemyUnitsCount++;
+          else enemyBuildingsCount++;
+        }
+      }
+
+      const resp = await fetch('/api/decisions/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          playerName: currentPlayer.displayName,
+          resources: currentPlayer.resources,
+          buildings,
+          units,
+          enemyUnitsCount,
+          enemyBuildingsCount,
+          onlinePlayersCount: Object.values(snapshot.players).filter(
+            (p) => p.connected,
+          ).length,
+          mapPermanentElementsCount: permanentElements.length,
+        }),
+      });
+
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'სავაზირეო შეფასება ვერ შესრულდა.');
+      }
+      setCouncilResult(data as CouncilEvaluationResult);
+      tacticalAudio.play('save');
+    } catch (err) {
+      setCouncilError(
+        err instanceof Error ? err.message : 'შეფასების შეცდომა.',
+      );
+    } finally {
+      setCouncilLoading(false);
+    }
+  };
+
+  const onlineCount = Object.values(snapshot.players).filter(
+    (p) => p.connected,
+  ).length;
+
+  return (
+    <ErrorBoundary>
+      <OfflineIndicator />
+      <InstallPromptGate
+        isAdmin={admin}
+        userEmail={user?.email ?? null}
+        onAdminGoogleSignIn={handleGoogleSignIn}
+      >
+        {syncProgress && (!syncProgress.isComplete || syncProgress.hasError) ? (
+          <AssetLoaderScreen
+            progress={syncProgress}
+            onRetry={() => void runAssetSync(true)}
+            onContinueOffline={() => setSyncProgress(null)}
+          />
+        ) : screen === 'title' || !user ? (
+        <TitleScreen
+          user={user}
+          authLoading={authLoading}
+          isAdmin={admin}
+          onlineCount={onlineCount}
+          parameters={snapshot.parameters}
+          authError={authError}
+          cacheStats={cacheStats}
+          syncingAssets={syncingAssets}
+          onCheckAssetUpdates={() => runAssetSync(true)}
+          onOpenStorageManager={handleOpenStorageManager}
+          onGoogleSignIn={handleGoogleSignIn}
+          onSignOut={handleSignOut}
+          onEnterGame={() => {
+            handleSwitchGameMode('play');
+            setScreen('world');
+            setMobilePanelOpen(false);
+            if (currentPlayer) {
+              setFocusTarget({
+                x: currentPlayer.spawnX,
+                y: currentPlayer.spawnY,
+                seq: Date.now(),
+              });
+            }
+            tacticalAudio.play('click');
+          }}
+          onEnterEditor={() => {
+            if (!admin) return;
+            handleSwitchGameMode('editor');
+            setScreen('world');
+            setMobilePanelOpen(false);
+            if (currentPlayer) {
+              setFocusTarget({
+                x: currentPlayer.spawnX,
+                y: currentPlayer.spawnY,
+                seq: Date.now(),
+              });
+            }
+            tacticalAudio.play('click');
+          }}
+        />
+      ) : screen === 'global_map' ? (
+        <GeorgiaGlobalMapView
+          currentUid={user.uid}
+          mySectorId={mySectorId}
+          activeSectorId={activeSectorId}
+          globalSectors={globalSectors}
+          raidAlert={raidAlert}
+          busy={globalMapBusy}
+          onRefreshSectors={() => void refreshGlobalSectors()}
+          onClaimSector={(sec) => void handleClaimSector(sec)}
+          onEnterMySector={(sec) => void handleEnterMySector(sec)}
+          onLaunchRaid={(sec, force) => void handleLaunchRaid(sec, force)}
+          onReturnToActiveEstate={() => {
+            setScreen('world');
+            tacticalAudio.play('click');
+          }}
+        />
+      ) : (
+        <div className="h-dvh w-screen flex flex-col bg-[#1B241E] text-[#F2E9D8] overflow-hidden">
+          <TopResourceBar
+            snapshot={snapshot}
+            currentPlayer={currentPlayer}
+            isAdmin={admin}
+            mode={mode}
+            muted={muted}
+            isRaiding={isRaiding}
+            savingEstate={savingEstate}
+            raidAlert={raidAlert}
+            onOpenGlobalMap={() => void handleOpenGlobalMap()}
+            onSaveEstateNow={() =>
+              void persistOwnEstate({ toCloud: true, notify: true })
+            }
+            onRetreatHome={() => void handleRetreatHome()}
+            onDefendHomeEstate={() => void handleDefendHomeEstate()}
+            onToggleMute={() => {
+              const next = !muted;
+              setMuted(next);
+              tacticalAudio.muted = next;
+            }}
+            onSetMode={(nextMode) => {
+              handleSwitchGameMode(nextMode);
+            }}
+            onSetTime={(paused, speed) => {
+              if (mode === 'editor') {
+                wasPausedBeforeEditorRef.current = paused;
+              }
+              sendCommand({ type: 'admin:set_time', paused, speed });
+            }}
+            onSignOut={() => void handleSignOut()}
+          />
+
+          <div
+            className={`flex-1 flex min-h-0 relative overflow-hidden ${
+              mode === 'editor' && admin ? 'flex-row' : 'flex-col'
+            }`}
+          >
+            <main className="flex-1 relative min-w-0 min-h-0">
+              <IsometricMapCanvas
+                snapshot={snapshot}
+                currentUid={user.uid}
+                selectedIds={selectedIds}
+                onSelectEntities={(ids, additive) => {
+                  if (ids.length > 0) tacticalAudio.play('click');
+                  setPendingPatrolMode(false);
+                  setSelectedIds((prev) => {
+                    if (additive) {
+                      const next = new Set(prev);
+                      for (const id of ids) next.add(id);
+                      return next;
+                    }
+                    return new Set(ids);
+                  });
+                }}
+                editorMode={mode === 'editor' && admin}
+                pendingBuildModuleId={mode === 'play' ? pendingBuildModuleId : null}
+                pendingRallyBuildingId={
+                  mode === 'play' ? pendingRallyBuildingId : null
+                }
+                pendingPatrolMode={mode === 'play' ? pendingPatrolMode : false}
+                editorPlacementLabel={
+                  mode === 'editor' && admin ? editorState.moduleId : null
+                }
+                onTileLeftClick={(gx, gy, ent, shift) =>
+                  void handleTileLeftClick(gx, gy, ent, shift)
+                }
+                onTileRightClick={handleTileRightClick}
+                onRecenter={handleRecenterCamera}
+                focusTarget={focusTarget}
+              />
+
+              {/* Active Raid Context Banner */}
+              {isRaiding && mode === 'play' && (
+                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 bg-[#5C1A1B]/95 border border-[#EF4444]/70 px-4 py-1.5 rounded text-xs font-semibold text-[#FEE2E2] whitespace-nowrap z-10">
+                  ლაშქრობის რეჟიმი — {snapshot.estateOwnerName ?? activeSectorId}
+                </div>
+              )}
+
+              {/* Paused banner overlay (non-blocking) */}
+              {snapshot.paused && mode === 'play' && !isRaiding && (
+                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#C89B3C]/50 px-4 py-1.5 rounded text-xs font-semibold text-[#C89B3C] whitespace-nowrap z-10">
+                  სამყარო დაპაუზებულია
+                </div>
+              )}
+
+              {/* Toast notification */}
+              {toast && (
+                <div
+                  className={`absolute top-3 right-3 px-3.5 py-2 rounded text-xs font-semibold border transition-opacity max-w-[280px] z-20 ${
+                    toast.tone === 'error'
+                      ? 'bg-[#4A1C24]/95 border-[#EF4444]/60 text-[#F2E9D8]'
+                      : 'bg-[#24201B]/95 border-[#C89B3C]/50 text-[#F2E9D8]'
+                  }`}
+                >
+                  {toast.text}
+                </div>
+              )}
+
+              {/* Mobile / Tablet floating button to open Admin Editor drawer */}
+              {mode === 'editor' && admin && !mobilePanelOpen && (
+                <button
+                  type="button"
+                  onClick={() => setMobilePanelOpen(true)}
+                  className="lg:hidden absolute bottom-3 right-3 z-20 py-2.5 px-4 rounded font-semibold text-xs flex items-center gap-2 border shadow-lg cursor-pointer transition-colors whitespace-nowrap bg-[#C89B3C] text-[#1A1612] border-[#E5B942]"
+                >
+                  <Wrench className="w-4 h-4 shrink-0" />
+                  <span>ადმინ-რედაქტორი</span>
+                </button>
+              )}
+
+              {/* Cossacks-style translucent floating bottom HUD */}
+              {!(mode === 'editor' && admin) && (
+                <BottomRtsHud
+                  snapshot={snapshot}
+                  currentPlayer={currentPlayer}
+                  selectedEntities={selectedEntities}
+                  pendingBuildModuleId={pendingBuildModuleId}
+                  pendingRallyBuildingId={pendingRallyBuildingId}
+                  pendingPatrolMode={pendingPatrolMode}
+                  onStartBuildPlacement={(bId) => {
+                    setPendingRallyBuildingId(null);
+                    setPendingPatrolMode(false);
+                    setPendingBuildModuleId(bId);
+                  }}
+                  onStartRallyPlacement={(bEntityId) => {
+                    setPendingBuildModuleId(null);
+                    setPendingPatrolMode(false);
+                    setPendingRallyBuildingId(bEntityId);
+                  }}
+                  onStartPatrolPlacement={(active) => {
+                    setPendingBuildModuleId(null);
+                    setPendingRallyBuildingId(null);
+                    setPendingPatrolMode(active);
+                  }}
+                  onResetRallyPoint={(bEntityId) => {
+                    setPendingRallyBuildingId(null);
+                    sendCommand({
+                      type: 'command:set_rally_point',
+                      buildingEntityId: bEntityId,
+                      targetX: null,
+                      targetY: null,
+                    });
+                    tacticalAudio.play('click');
+                  }}
+                  onSelectAllMyWorkers={handleSelectAllMyWorkers}
+                  onSelectIdleMyWorkers={handleSelectIdleMyWorkers}
+                  onFocusSingleEntity={(ent) => {
+                    setPendingRallyBuildingId(null);
+                    setPendingPatrolMode(false);
+                    setSelectedIds(new Set([ent.id]));
+                    setFocusTarget({ x: ent.x, y: ent.y, seq: Date.now() });
+                    tacticalAudio.play('click');
+                  }}
+                  onTrainUnit={(
+                    buildingEntityId,
+                    unitModuleId,
+                    gender?: WorkerGender,
+                  ) => {
+                    sendCommand({
+                      type: 'command:train',
+                      buildingEntityId,
+                      unitModuleId,
+                      gender,
+                    });
+                    tacticalAudio.play('build');
+                  }}
+                  onUpgradeBuilding={(buildingEntityId) => {
+                    sendCommand({
+                      type: 'command:upgrade_building',
+                      buildingEntityId,
+                    });
+                    tacticalAudio.play('save');
+                  }}
+                  onReseedFarm={(buildingEntityId) => {
+                    sendCommand({
+                      type: 'command:reseed_farm',
+                      buildingEntityId,
+                    });
+                    tacticalAudio.play('build');
+                  }}
+                  onResearchTech={(buildingEntityId, techId) => {
+                    sendCommand({
+                      type: 'command:research_tech',
+                      buildingEntityId,
+                      techId,
+                    });
+                    tacticalAudio.play('save');
+                  }}
+                  onStopUnits={(unitIds) => {
+                    sendCommand({ type: 'command:stop', unitIds });
+                    tacticalAudio.play('click');
+                  }}
+                  onSetUnitsStance={(unitIds, stance) => {
+                    sendCommand({ type: 'command:set_stance', unitIds, stance });
+                    tacticalAudio.play('click');
+                  }}
+                  onReturnCargo={(workerIds) => {
+                    sendCommand({ type: 'command:return_cargo', workerIds });
+                    tacticalAudio.play('click');
+                  }}
+                  onEvaluateCouncil={handleEvaluateCouncil}
+                  councilLoading={councilLoading}
+                  councilError={councilError}
+                  councilResult={councilResult}
+                />
+              )}
+            </main>
+
+            {mode === 'editor' && admin && (
+              <>
+                {mobilePanelOpen && (
+                  <div
+                    onClick={() => setMobilePanelOpen(false)}
+                    className="lg:hidden absolute inset-0 bg-black/55 z-20"
+                  />
+                )}
+                <div
+                  className={`${
+                    mobilePanelOpen
+                      ? 'absolute lg:static inset-y-0 right-0 z-30 w-[min(92vw,390px)] lg:w-auto flex'
+                      : 'hidden lg:flex'
+                  } h-full shrink-0`}
+                >
+                  <AdminEditorPanel
+                    parameters={snapshot.parameters}
+                    permanentElements={permanentElements}
+                    editorState={editorState}
+                    savingBusy={savingBusy}
+                    onChangeEditorState={setEditorState}
+                    onDeletePermanentElement={handleDeletePermanentElement}
+                    onSaveParameters={handleSaveParameters}
+                    onRegenerateMap={handleRegenerateMap}
+                    onResetMySession={() =>
+                      sendCommand({ type: 'admin:reset_player_session' })
+                    }
+                    onCheckAssetUpdates={() => runAssetSync(true)}
+                    onOpenStorageManager={handleOpenStorageManager}
+                    syncingAssets={syncingAssets}
+                    onClose={() => setMobilePanelOpen(false)}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      <StorageManagerModal
+        open={storageModalOpen}
+        stats={cacheStats}
+        syncingAssets={syncingAssets}
+        onClose={() => setStorageModalOpen(false)}
+        onCheckUpdates={() => runAssetSync(true)}
+        onRequestPersistentStorage={handleRequestPersistentStorage}
+        onClearStorage={handleClearLocalStorage}
+      />
+      </InstallPromptGate>
+    </ErrorBoundary>
+  );
+}

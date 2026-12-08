@@ -1,0 +1,308 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Basic profile for an authenticated Feodalebi player (non-PII public profile).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "houseColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "houseColor", "createdAt", "updatedAt"]
+    },
+    "WorldMapMeta": {
+      "title": "WorldMapMeta",
+      "description": "Shared permanent world map metadata and terrain overrides editable exclusively by the admin.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "gridWidth": {
+          "type": "number"
+        },
+        "gridHeight": {
+          "type": "number"
+        },
+        "terrainOverrides": {
+          "type": "object"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "gridWidth", "gridHeight", "terrainOverrides", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "PermanentMapElement": {
+      "title": "PermanentMapElement",
+      "description": "A manually placed building or unit persisted permanently by the admin until manually deleted.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "moduleId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "entityType": {
+          "type": "string",
+          "enum": ["building", "unit"]
+        },
+        "faction": {
+          "type": "string",
+          "enum": ["enemy", "neutral", "admin", "ally"]
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["male", "female", "none"]
+        },
+        "gridX": {
+          "type": "number"
+        },
+        "gridY": {
+          "type": "number"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "moduleId", "entityType", "faction", "gender", "gridX", "gridY", "createdBy", "createdAt", "updatedAt"]
+    },
+    "GameConfigLive": {
+      "title": "GameConfigLive",
+      "description": "Admin-managed live game parameters including map generation ranges, numbers, labels, percentages, and limits.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number"
+        },
+        "general": {
+          "type": "object"
+        },
+        "limits": {
+          "type": "object"
+        },
+        "resources": {
+          "type": "object"
+        },
+        "terrain": {
+          "type": "object"
+        },
+        "buildings": {
+          "type": "object"
+        },
+        "units": {
+          "type": "object"
+        },
+        "technologies": {
+          "type": "object"
+        },
+        "modifiers": {
+          "type": "object"
+        },
+        "factions": {
+          "type": "object"
+        },
+        "mapGeneration": {
+          "type": "object"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["version", "general", "limits", "resources", "terrain", "buildings", "units", "modifiers", "factions", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "GlobalSector": {
+      "title": "GlobalSector",
+      "description": "Public ownership summary of a Georgian global map sector (non-PII).",
+      "type": "object",
+      "properties": {
+        "sectorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "regionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "buildingsCount": {
+          "type": "number"
+        },
+        "unitsCount": {
+          "type": "number"
+        },
+        "underRaid": {
+          "type": "boolean"
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sectorId", "regionId", "ownerUid", "ownerName", "ownerColor", "buildingsCount", "unitsCount", "underRaid", "updatedAtMs", "createdAt", "updatedAt"]
+    },
+    "PlayerEstate": {
+      "title": "PlayerEstate",
+      "description": "Serialized individual 128x128 local estate snapshot stored per sector for owner persistence and live raid hydration.",
+      "type": "object",
+      "properties": {
+        "sectorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "regionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "mapWidth": {
+          "type": "number"
+        },
+        "mapHeight": {
+          "type": "number"
+        },
+        "mapSeed": {
+          "type": "number"
+        },
+        "savedAtMs": {
+          "type": "number"
+        },
+        "payloadJson": {
+          "type": "string",
+          "maxLength": 800000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sectorId", "regionId", "ownerUid", "ownerName", "mapWidth", "mapHeight", "mapSeed", "savedAtMs", "payloadJson", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Non-PII player profile documents scoped strictly to the owner."
+    },
+    "/worldMaps/{mapId}": {
+      "schema": { "$ref": "#/entities/WorldMapMeta" },
+      "description": "Shared world map metadata and terrain overrides; readable by signed-in players, writable strictly by admin."
+    },
+    "/worldMaps/{mapId}/elements/{elementId}": {
+      "schema": { "$ref": "#/entities/PermanentMapElement" },
+      "description": "Permanent manually-placed map elements; readable by signed-in players, writable/deletable strictly by admin."
+    },
+    "/gameConfig/{configId}": {
+      "schema": { "$ref": "#/entities/GameConfigLive" },
+      "description": "Live centralized game parameters config; readable by signed-in players, writable strictly by admin."
+    },
+    "/globalSectors/{sectorId}": {
+      "schema": { "$ref": "#/entities/GlobalSector" },
+      "description": "Global Map of Georgia estate sector ownership registry; readable by signed-in players, claimable/updatable by sector owner or admin."
+    },
+    "/estates/{sectorId}": {
+      "schema": { "$ref": "#/entities/PlayerEstate" },
+      "description": "Individual player 128x128 local estate snapshot; readable by ID for raid hydration, writable strictly by estate owner or admin."
+    }
+  }
+}
