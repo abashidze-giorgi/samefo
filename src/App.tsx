@@ -1656,6 +1656,21 @@ export default function App() {
                     });
                     tacticalAudio.play('save');
                   }}
+                  onMarketTrade={(
+                    buildingEntityId,
+                    sellResourceId,
+                    buyResourceId,
+                    sellAmount,
+                  ) => {
+                    sendCommand({
+                      type: 'command:market_trade',
+                      buildingEntityId,
+                      sellResourceId,
+                      buyResourceId,
+                      sellAmount,
+                    });
+                    tacticalAudio.play('save');
+                  }}
                   onStopUnits={(unitIds) => {
                     sendCommand({ type: 'command:stop', unitIds });
                     tacticalAudio.play('click');

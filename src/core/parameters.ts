@@ -107,6 +107,131 @@ export function formatResourceCost(
   }));
 }
 
+export const MARKET_TRADE_QUANTITIES = [10, 50, 100, 500, 1000] as const;
+
+export const MARKET_BASE_WEIGHTS: Record<ResourceId, number> = {
+  food: 1.0,
+  wood: 1.0,
+  stone: 1.35,
+  coal: 1.85,
+  iron: 2.25,
+  gold: 3.0,
+};
+
+export const MARKET_MIN_RATE = 0.35;
+export const MARKET_MAX_RATE = 2.8;
+export const MARKET_FEE_FACTOR = 0.86;
+
+export function createDefaultMarketRates(): Record<ResourceId, number> {
+  return {
+    food: 1,
+    wood: 1,
+    stone: 1,
+    iron: 1,
+    gold: 1,
+    coal: 1,
+  };
+}
+
+export interface MarketTradeQuote {
+  sellResourceId: ResourceId;
+  buyResourceId: ResourceId;
+  sellAmount: number;
+  receiveAmount: number;
+  effectiveRatePer100: number;
+  sellPriceIndex: number;
+  buyPriceIndex: number;
+  nextRates: Record<ResourceId, number>;
+}
+
+/**
+ * Cossacks-style dynamic market exchange quote & post-trade rate transition:
+ * - Selling a resource drives its price index down; buying a resource drives its price index up.
+ * - Integrates in 10-unit steps so trading 1000 at once equals 10x100 trades (no batching exploit).
+ */
+export function calculateMarketTradeQuote(args: {
+  sellResourceId: ResourceId;
+  buyResourceId: ResourceId;
+  sellAmount: number;
+  marketRates?: Partial<Record<ResourceId, number>> | null;
+}): MarketTradeQuote {
+  const { sellResourceId, buyResourceId } = args;
+  const sellAmount = Math.max(10, Math.min(1000, Math.round(args.sellAmount)));
+  const baseRates = createDefaultMarketRates();
+  const currentRates: Record<ResourceId, number> = {
+    ...baseRates,
+    ...(args.marketRates ?? {}),
+  };
+  for (const id of RESOURCE_IDS) {
+    const val = Number(currentRates[id]);
+    currentRates[id] = Number.isFinite(val)
+      ? Math.max(MARKET_MIN_RATE, Math.min(MARKET_MAX_RATE, val))
+      : 1;
+  }
+
+  const startSellRate = currentRates[sellResourceId];
+  const startBuyRate = currentRates[buyResourceId];
+
+  if (sellResourceId === buyResourceId) {
+    return {
+      sellResourceId,
+      buyResourceId,
+      sellAmount,
+      receiveAmount: sellAmount,
+      effectiveRatePer100: 100,
+      sellPriceIndex: Math.round(startSellRate * 100),
+      buyPriceIndex: Math.round(startBuyRate * 100),
+      nextRates: currentRates,
+    };
+  }
+
+  const nextRates = { ...currentRates };
+  const sellBase = MARKET_BASE_WEIGHTS[sellResourceId] ?? 1;
+  const buyBase = MARKET_BASE_WEIGHTS[buyResourceId] ?? 1;
+
+  let remaining = sellAmount;
+  let totalReceivedRaw = 0;
+
+  while (remaining > 0) {
+    const step = Math.min(10, remaining);
+    const sRate = nextRates[sellResourceId];
+    const bRate = nextRates[buyResourceId];
+
+    const stepValue = step * sellBase * sRate * MARKET_FEE_FACTOR;
+    const stepBought = stepValue / Math.max(0.05, buyBase * bRate);
+    totalReceivedRaw += stepBought;
+
+    const scale = step / 10;
+    nextRates[sellResourceId] = Math.max(
+      MARKET_MIN_RATE,
+      Number((sRate * Math.pow(0.9935, scale)).toFixed(4)),
+    );
+    nextRates[buyResourceId] = Math.min(
+      MARKET_MAX_RATE,
+      Number((bRate * Math.pow(1.0075, scale)).toFixed(4)),
+    );
+
+    remaining -= step;
+  }
+
+  const receiveAmount = Math.max(1, Math.round(totalReceivedRaw));
+  const effectiveRatePer100 = Math.max(
+    1,
+    Math.round((totalReceivedRaw / sellAmount) * 100),
+  );
+
+  return {
+    sellResourceId,
+    buyResourceId,
+    sellAmount,
+    receiveAmount,
+    effectiveRatePer100,
+    sellPriceIndex: Math.round(startSellRate * 100),
+    buyPriceIndex: Math.round(startBuyRate * 100),
+    nextRates,
+  };
+}
+
 export function getBuildingUpgradeCost(
   bParams: BuildingParam,
   currentLevel: number,
@@ -760,6 +885,14 @@ export function sanitizeParameters(
         merged.buildings[bKey].description = base.buildings[bKey].description;
         merged.buildings[bKey].requiredTerrain = base.buildings[bKey].requiredTerrain;
       }
+      if (bKey === 'market') {
+        // Market is strictly a resource-exchange building: no levels, no passive gold, no worker drop-off
+        merged.buildings[bKey].maxLevel = 1;
+        merged.buildings[bKey].isDropoff = false;
+        merged.buildings[bKey].extractsResources = [];
+        merged.buildings[bKey].productionPerCycle = createEmptyResources();
+        merged.buildings[bKey].description = base.buildings[bKey].description;
+      }
     }
   }
 
@@ -831,6 +964,13 @@ export function sanitizeParameters(
       if (isLegacyPreV7 && tKey === 'tech_deep_shafts') {
         merged.technologies[tKey].buildingModuleId = 'smithy';
       }
+    }
+  }
+
+  // Ensure no technology remains assigned to the pure-exchange Market building
+  for (const tKey of Object.keys(merged.technologies)) {
+    if (merged.technologies[tKey]?.buildingModuleId === 'market') {
+      delete merged.technologies[tKey];
     }
   }
 

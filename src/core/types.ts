@@ -391,6 +391,7 @@ export interface PlayerState {
   isAdmin: boolean;
   connected: boolean;
   resources: ResourceBundle;
+  marketRates?: Record<ResourceId, number>;
   researchedTechs: string[];
   alliedUids?: string[];
   spawnX: number;
@@ -643,6 +644,13 @@ export type ClientCommand =
       type: 'command:research_tech';
       buildingEntityId: string;
       techId: string;
+    }
+  | {
+      type: 'command:market_trade';
+      buildingEntityId: string;
+      sellResourceId: ResourceId;
+      buyResourceId: ResourceId;
+      sellAmount: number;
     }
   | {
       type: 'command:set_rally_point';

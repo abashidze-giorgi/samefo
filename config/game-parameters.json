@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "general": {
     "gameTitle": "სამეფო",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
@@ -841,26 +841,26 @@
       "id": "market",
       "name": "ბაზარი",
       "shortName": "ბაზარი",
-      "description": "აჭარული სავაჭრო ბაზარი და ქარვასლა. იღებს ყველა რესურსს, ვაჭრობით აგროვებს ოქროს და ხსნის სავაჭრო გზების გამოგონებებს.",
+      "description": "აჭარული სავაჭრო ბაზარი. გამოიყენება მხოლოდ რესურსების გაცვლისთვის (დინამიკური სავაჭრო კურსით).",
       "requiresBuildings": [
         "warehouse"
       ],
-      "isDropoff": true,
+      "isDropoff": false,
       "footprintW": 3,
       "footprintH": 2,
       "visualScale": 4.2,
-      "maxLevel": 3,
+      "maxLevel": 1,
       "upgradeTimeSec": 12,
       "upgradeBaseCost": {
-        "food": 50,
-        "wood": 120,
-        "stone": 80,
-        "iron": 20,
-        "gold": 30,
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
         "coal": 0
       },
       "upgradeCostMultiplier": 1.55,
-      "hpBonusPerLevelPercent": 28,
+      "hpBonusPerLevelPercent": 0,
       "populationBonus": 0,
       "mineOreVisual": null,
       "maxHp": 760,
@@ -879,13 +879,11 @@
         "wood": 0,
         "stone": 0,
         "iron": 0,
-        "gold": 3,
+        "gold": 0,
         "coal": 0
       },
       "productionCycleSec": 8,
-      "extractsResources": [
-        "gold"
-      ],
+      "extractsResources": [],
       "trainsUnits": []
     },
     "artillery_foundry": {
@@ -1296,24 +1294,6 @@
       },
       "effectKind": "gather_speed_percent",
       "value": 20
-    },
-    "tech_caravan_trade": {
-      "id": "tech_caravan_trade",
-      "name": "საქარავნო ვაჭრობა",
-      "description": "ზრდის გლეხების ტვირთამწეობასა და ბაზრის სავაჭრო ბრუნვას (+15 ტვირთამწეობა).",
-      "buildingModuleId": "market",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
-      "cost": {
-        "food": 55,
-        "wood": 90,
-        "stone": 30,
-        "iron": 15,
-        "gold": 40,
-        "coal": 0
-      },
-      "effectKind": "carry_capacity_flat",
-      "value": 15
     },
     "tech_bronze_ordnance": {
       "id": "tech_bronze_ordnance",

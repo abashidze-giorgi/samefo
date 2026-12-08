@@ -1,21 +1,24 @@
-import type {
-  ActiveRaidInfo,
-  ClientCommand,
-  CombatEffect,
-  EntityInstance,
-  GameParameters,
-  GlobalRegionId,
-  PermanentMapElement,
-  PlayerState,
-  SavedEstateSnapshot,
-  TerrainType,
-  UnitCombatStance,
-  WorkerGender,
-  WorldSnapshot,
+import {
+  type ActiveRaidInfo,
+  type ClientCommand,
+  type CombatEffect,
+  type EntityInstance,
+  type GameParameters,
+  type GlobalRegionId,
+  type PermanentMapElement,
+  type PlayerState,
+  RESOURCE_IDS,
+  type SavedEstateSnapshot,
+  type TerrainType,
+  type UnitCombatStance,
+  type WorkerGender,
+  type WorldSnapshot,
 } from '../core/types.ts';
 import {
   addResources,
+  calculateMarketTradeQuote,
   canAfford,
+  createDefaultMarketRates,
   createStartingResources,
   getBuildingFootprint,
   getBuildingRadius,
@@ -25,6 +28,7 @@ import {
   getFootprintCells,
   getTechBonusTotal,
   hasNonZeroResources,
+  MARKET_TRADE_QUANTITIES,
   resolveDiplomaticRelation,
   sanitizeParameters,
   subtractResources,
@@ -198,6 +202,7 @@ export class WorldSimulationEngine {
         ...createStartingResources(this.parameters),
         ...(saved.resources ?? {}),
       },
+      marketRates: createDefaultMarketRates(),
       researchedTechs: Array.isArray(saved.researchedTechs) ? [...saved.researchedTechs] : [],
       alliedUids: [],
       spawnX: Number.isFinite(saved.spawnX) ? saved.spawnX : spawn.x,
@@ -280,6 +285,7 @@ export class WorldSimulationEngine {
       isAdmin,
       connected: true,
       resources: createStartingResources(this.parameters),
+      marketRates: createDefaultMarketRates(),
       researchedTechs: [],
       alliedUids: [],
       spawnX: spawn.x,
@@ -325,6 +331,7 @@ export class WorldSimulationEngine {
         isAdmin,
         connected: true,
         resources: createStartingResources(this.parameters),
+        marketRates: createDefaultMarketRates(),
         researchedTechs: [],
         alliedUids: [],
         spawnX: entry.x,
@@ -849,6 +856,7 @@ export class WorldSimulationEngine {
       }
     }
     player.resources = createStartingResources(this.parameters);
+    player.marketRates = createDefaultMarketRates();
     player.researchedTechs = [];
     this.spawnInitialWorkersForPlayer(player);
     return {
@@ -1810,6 +1818,70 @@ export class WorldSimulationEngine {
         };
       }
 
+      case 'command:market_trade': {
+        const market = this.entities[cmd.buildingEntityId];
+        if (
+          !market ||
+          market.entityType !== 'building' ||
+          market.ownerUid !== senderUid ||
+          !market.completed ||
+          market.moduleId !== 'market'
+        ) {
+          return { ok: false, error: 'დასრულებული საკუთარი ბაზარი ვერ მოიძებნა.' };
+        }
+
+        const sellId = cmd.sellResourceId;
+        const buyId = cmd.buyResourceId;
+        if (!RESOURCE_IDS.includes(sellId) || !RESOURCE_IDS.includes(buyId)) {
+          return { ok: false, error: 'არასწორი რესურსის ტიპი.' };
+        }
+        if (sellId === buyId) {
+          return { ok: false, error: 'აირჩიეთ სხვადასხვა გასაყიდი და საყიდელი რესურსი.' };
+        }
+
+        const allowedAmounts: readonly number[] = MARKET_TRADE_QUANTITIES;
+        const sellAmount = allowedAmounts.includes(cmd.sellAmount)
+          ? cmd.sellAmount
+          : 100;
+
+        const sellName = this.parameters.resources[sellId]?.name ?? sellId;
+        const buyName = this.parameters.resources[buyId]?.name ?? buyId;
+        const haveAmount = player.resources[sellId] ?? 0;
+
+        if (haveAmount < sellAmount) {
+          return {
+            ok: false,
+            error: `არასაკმარისი ${sellName} (${Math.floor(haveAmount)} / ${sellAmount}).`,
+          };
+        }
+
+        const quote = calculateMarketTradeQuote({
+          sellResourceId: sellId,
+          buyResourceId: buyId,
+          sellAmount,
+          marketRates: player.marketRates,
+        });
+
+        player.resources[sellId] = Math.max(0, haveAmount - sellAmount);
+        player.resources[buyId] = (player.resources[buyId] ?? 0) + quote.receiveAmount;
+        player.marketRates = quote.nextRates;
+
+        this.pushEffect({
+          fromX: market.x,
+          fromY: market.y,
+          toX: market.x,
+          toY: market.y,
+          damage: quote.receiveAmount,
+          kind: 'deposit',
+          label: `+${quote.receiveAmount} ${buyName}`,
+        });
+
+        return {
+          ok: true,
+          notice: `ბაზარი: -${sellAmount} ${sellName} → +${quote.receiveAmount} ${buyName}`,
+        };
+      }
+
       case 'command:set_rally_point': {
         const building = this.entities[cmd.buildingEntityId];
         if (
@@ -1963,6 +2035,23 @@ export class WorldSimulationEngine {
 
     const dt = realDtSec * this.speed;
     this.tick += 1;
+
+    // Gentle Cossacks-style market price equilibrium recovery toward 1.0 over time
+    for (const p of Object.values(this.players)) {
+      if (!p.marketRates) {
+        p.marketRates = createDefaultMarketRates();
+        continue;
+      }
+      for (const rId of RESOURCE_IDS) {
+        const cur = p.marketRates[rId] ?? 1;
+        if (Math.abs(cur - 1) > 0.002) {
+          const next = cur + (1 - cur) * Math.min(1, dt * 0.008);
+          p.marketRates[rId] = Number(next.toFixed(4));
+        } else if (cur !== 1) {
+          p.marketRates[rId] = 1;
+        }
+      }
+    }
 
     const allEntities = Object.values(this.entities);
 

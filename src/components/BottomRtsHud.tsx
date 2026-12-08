@@ -35,6 +35,7 @@ import {
   EntityInstance,
   GameParameters,
   PlayerState,
+  RESOURCE_IDS,
   ResourceId,
   TechnologyEffectKind,
   UnitCombatStance,
@@ -43,6 +44,7 @@ import {
 } from '../core/types.ts';
 import { EntityRegistry } from '../core/registry/entityRegistry.ts';
 import {
+  calculateMarketTradeQuote,
   canAfford,
   formatResourceCost,
   getBuildingFootprint,
@@ -53,6 +55,7 @@ import {
   getFootprintCells,
   getTechBonusTotal,
   hasNonZeroResources,
+  MARKET_TRADE_QUANTITIES,
   resolveDiplomaticRelation,
   UNIT_STANCE_LABELS,
 } from '../core/parameters.ts';
@@ -96,6 +99,12 @@ interface BottomRtsHudProps {
   onUpgradeBuilding: (buildingEntityId: string) => void;
   onReseedFarm: (buildingEntityId: string) => void;
   onResearchTech: (buildingEntityId: string, techId: string) => void;
+  onMarketTrade: (
+    buildingEntityId: string,
+    sellResourceId: ResourceId,
+    buyResourceId: ResourceId,
+    sellAmount: number,
+  ) => void;
   onStopUnits: (unitIds: string[]) => void;
   onSetUnitsStance: (unitIds: string[], stance: UnitCombatStance) => void;
   onReturnCargo: (workerIds: string[]) => void;
@@ -176,6 +185,9 @@ function describeEntityActivity(
       );
       const remF = Math.max(0, Math.round(ent.farmFoodRemaining ?? maxF));
       return `მოსავლის მარაგი: ${remF} / ${Math.round(maxF)}`;
+    }
+    if (ent.moduleId === 'market') {
+      return 'რესურსების გაცვლა';
     }
     return 'მზადყოფნაშია';
   }
@@ -419,6 +431,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   onUpgradeBuilding,
   onReseedFarm,
   onResearchTech,
+  onMarketTrade,
   onStopUnits,
   onSetUnitsStance,
   onReturnCargo,
@@ -431,6 +444,9 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   const [drawer, setDrawer] = useState<'none' | 'formulas' | 'council'>('none');
   const [activeTooltip, setActiveTooltip] = useState<ActionTooltipData | null>(null);
   const [tooltipPinned, setTooltipPinned] = useState(false);
+  const [marketSellRes, setMarketSellRes] = useState<ResourceId>('wood');
+  const [marketBuyRes, setMarketBuyRes] = useState<ResourceId>('gold');
+  const [marketSellAmount, setMarketSellAmount] = useState<number>(100);
 
   const params = snapshot.parameters;
   const uid = currentPlayer?.uid ?? '';
@@ -1146,7 +1162,9 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
               {mySelectedWorkers.length > 0
                 ? 'მშენებლობა · დააჭირე ან გააჩერე პარამეტრებისთვის'
                 : primary?.entityType === 'building' && primary.ownerUid === uid
-                  ? 'წარმოება, დონე და გამოგონებები'
+                  ? primary.moduleId === 'market'
+                    ? 'ბაზარი · რესურსების დინამიკური გაცვლა'
+                    : 'წარმოება, დონე და გამოგონებები'
                   : primary
                     ? `${primaryTitle} · ბრძანებები`
                     : 'სწრაფი მართვა'}
@@ -1350,8 +1368,245 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                     <div className="py-3 px-2 text-xs text-[#E5C169] flex items-center gap-2">
                       <Hammer className="w-4 h-4 shrink-0" />
                       <span>
-                        მიმდინარეობს მშენებლობა ({Math.round(primary.buildProgress * 100)}%) — წარმოება და გამოგონებები გაიხსნება დასრულების შემდეგ.
+                        მიმდინარეობს მშენებლობა ({Math.round(primary.buildProgress * 100)}%) — გაიხსნება დასრულების შემდეგ.
                       </span>
+                    </div>
+                  );
+                }
+
+                // Pure Resource-Exchange UI for Market (ბაზარი)
+                if (primary.moduleId === 'market') {
+                  const activeQuote = calculateMarketTradeQuote({
+                    sellResourceId: marketSellRes,
+                    buyResourceId: marketBuyRes,
+                    sellAmount: marketSellAmount,
+                    marketRates: currentPlayer?.marketRates,
+                  });
+                  const sellResParam = params.resources[marketSellRes];
+                  const buyResParam = params.resources[marketBuyRes];
+                  const haveSellAmount = Math.floor(
+                    currentPlayer?.resources[marketSellRes] ?? 0,
+                  );
+                  const canExecuteTrade =
+                    marketSellRes !== marketBuyRes &&
+                    haveSellAmount >= marketSellAmount;
+
+                  return (
+                    <div className="space-y-1.5 min-w-[300px] sm:min-w-[440px]">
+                      {/* Top Bar: Sell Quantity Switcher (10, 50, 100, 500, 1000) */}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 bg-[#121910]/80 border border-[#6B4A27]/80 px-2 py-1">
+                        <span className="text-[10px] font-semibold text-[#D6C9B4]">
+                          გასაყიდი რაოდენობა:
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {MARKET_TRADE_QUANTITIES.map((qty) => {
+                            const selected = marketSellAmount === qty;
+                            const enough = haveSellAmount >= qty;
+                            return (
+                              <button
+                                key={qty}
+                                type="button"
+                                onClick={() => setMarketSellAmount(qty)}
+                                className={`px-2 py-0.5 text-[11px] font-bold font-numeric border cursor-pointer transition-colors ${
+                                  selected
+                                    ? 'bg-[#7A5730] border-[#F2C94C] text-[#FFF7E0] shadow-[inset_0_0_0_1px_#F2C94C]'
+                                    : enough
+                                      ? 'bg-[#201A13]/95 border-[#8C6A3D] text-[#E5C169] hover:border-[#E5C169]'
+                                      : 'bg-[#1A1510]/80 border-[#544636]/70 text-[#9CA3AF] hover:border-[#8C6A3D]'
+                                }`}
+                              >
+                                {qty}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Middle Split: Left = Resources to Sell | Right = Resources to Buy */}
+                      <div className="grid grid-cols-2 gap-2">
+                        {/* LEFT HALF: გასაყიდი რესურსები */}
+                        <div className="p-1.5 bg-[#19150F]/85 border border-[#7A5230] space-y-1">
+                          <div className="flex items-center justify-between text-[10px] font-bold text-[#F59E0B] border-b border-[#6B4A27]/60 pb-0.5">
+                            <span>გასაყიდი რესურსი</span>
+                            <span className="font-numeric text-[#C8B99B]">მარაგი</span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
+                            {RESOURCE_IDS.map((rId) => {
+                              const rParam = params.resources[rId];
+                              const stock = Math.floor(
+                                currentPlayer?.resources[rId] ?? 0,
+                              );
+                              const rateIdx = Math.round(
+                                (currentPlayer?.marketRates?.[rId] ?? 1) * 100,
+                              );
+                              const isSelected = marketSellRes === rId;
+                              const enoughForQty = stock >= marketSellAmount;
+                              return (
+                                <button
+                                  key={`sell_${rId}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setMarketSellRes(rId);
+                                    if (rId === marketBuyRes) {
+                                      setMarketBuyRes(
+                                        marketSellRes !== rId
+                                          ? marketSellRes
+                                          : rId === 'gold'
+                                            ? 'wood'
+                                            : 'gold',
+                                      );
+                                    }
+                                  }}
+                                  className={`px-1.5 py-1 text-left border cursor-pointer transition-colors flex flex-col justify-between ${
+                                    isSelected
+                                      ? 'bg-[#3E2E17] border-[#F2C94C] shadow-[inset_0_0_0_1px_#F2C94C]'
+                                      : 'bg-[#211B13]/90 border-[#6B4A27]/80 hover:border-[#C89B3C]'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1 min-w-0">
+                                    <span
+                                      className="w-2 h-2 rounded-xs shrink-0"
+                                      style={{
+                                        backgroundColor: rParam?.color ?? '#D99B26',
+                                      }}
+                                    />
+                                    <span className="text-[10px] font-semibold text-[#F4E9D2] truncate">
+                                      {rParam?.name ?? rId}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1 mt-0.5 font-numeric text-[10px]">
+                                    <span
+                                      className={
+                                        enoughForQty
+                                          ? 'font-bold text-[#F7DC8C]'
+                                          : 'font-bold text-[#F87171]'
+                                      }
+                                    >
+                                      {stock}
+                                    </span>
+                                    <span className="text-[9px] text-[#B8AA92]">
+                                      {rateIdx}%
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* RIGHT HALF: საყიდელი რესურსები */}
+                        <div className="p-1.5 bg-[#121B12]/85 border border-[#3E6B48] space-y-1">
+                          <div className="flex items-center justify-between text-[10px] font-bold text-[#4ADE80] border-b border-[#3E6B48]/60 pb-0.5">
+                            <span>საყიდელი რესურსი</span>
+                            <span className="font-numeric text-[#C8B99B]">მიიღებთ</span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
+                            {RESOURCE_IDS.map((rId) => {
+                              const rParam = params.resources[rId];
+                              const isSameAsSell = rId === marketSellRes;
+                              const isSelected = marketBuyRes === rId;
+                              const previewQuote = isSameAsSell
+                                ? null
+                                : calculateMarketTradeQuote({
+                                    sellResourceId: marketSellRes,
+                                    buyResourceId: rId,
+                                    sellAmount: marketSellAmount,
+                                    marketRates: currentPlayer?.marketRates,
+                                  });
+                              const rateIdx = Math.round(
+                                (currentPlayer?.marketRates?.[rId] ?? 1) * 100,
+                              );
+                              return (
+                                <button
+                                  key={`buy_${rId}`}
+                                  type="button"
+                                  disabled={isSameAsSell}
+                                  onClick={() => {
+                                    if (!isSameAsSell) {
+                                      setMarketBuyRes(rId);
+                                    }
+                                  }}
+                                  className={`px-1.5 py-1 text-left border transition-colors flex flex-col justify-between ${
+                                    isSameAsSell
+                                      ? 'bg-[#171815]/60 border-[#4A4338]/40 opacity-40 cursor-not-allowed'
+                                      : isSelected
+                                        ? 'bg-[#1C3824] border-[#4ADE80] shadow-[inset_0_0_0_1px_#4ADE80] cursor-pointer'
+                                        : 'bg-[#182218]/90 border-[#3E6B48]/80 hover:border-[#4ADE80] cursor-pointer'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1 min-w-0">
+                                    <span
+                                      className="w-2 h-2 rounded-xs shrink-0"
+                                      style={{
+                                        backgroundColor: rParam?.color ?? '#D99B26',
+                                      }}
+                                    />
+                                    <span className="text-[10px] font-semibold text-[#F4E9D2] truncate">
+                                      {rParam?.name ?? rId}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1 mt-0.5 font-numeric text-[10px]">
+                                    <span className="font-bold text-[#4ADE80]">
+                                      {previewQuote
+                                        ? `+${previewQuote.receiveAmount}`
+                                        : '—'}
+                                    </span>
+                                    <span className="text-[9px] text-[#B8AA92]">
+                                      {rateIdx}%
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bottom Strip: Exchange Rate Indicator & Execute Trade Button */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-[#16130E]/95 border border-[#8C6A3D] px-2.5 py-1.5">
+                        <div className="flex flex-col text-[11px]">
+                          <div className="flex items-center gap-1.5 font-numeric">
+                            <span className="text-[#F87171] font-bold">
+                              -{marketSellAmount} {sellResParam?.name ?? marketSellRes}
+                            </span>
+                            <span className="text-[#C8B99B]">→</span>
+                            <span className="text-[#4ADE80] font-bold">
+                              +{activeQuote.receiveAmount}{' '}
+                              {buyResParam?.name ?? marketBuyRes}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-[#C8B99B] font-numeric">
+                            დინამიკური კურსი: 100 {sellResParam?.name ?? marketSellRes} ={' '}
+                            <strong className="text-[#F7DC8C]">
+                              {activeQuote.effectiveRatePer100}{' '}
+                              {buyResParam?.name ?? marketBuyRes}
+                            </strong>{' '}
+                            ({activeQuote.sellPriceIndex}% → {activeQuote.buyPriceIndex}%)
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={!canExecuteTrade}
+                          onClick={() =>
+                            onMarketTrade(
+                              primary.id,
+                              marketSellRes,
+                              marketBuyRes,
+                              marketSellAmount,
+                            )
+                          }
+                          className={`px-3 py-1 text-xs font-bold border transition-colors ${
+                            canExecuteTrade
+                              ? 'bg-[#7A5730] hover:bg-[#936A3B] border-[#F2C94C] text-[#FFF7E0] cursor-pointer shadow'
+                              : 'bg-[#241E18] border-[#544636] text-[#9CA3AF] opacity-65 cursor-not-allowed'
+                          }`}
+                        >
+                          {canExecuteTrade
+                            ? `გაცვლა (-${marketSellAmount} → +${activeQuote.receiveAmount})`
+                            : `არასაკმარისი ${sellResParam?.name ?? marketSellRes}`}
+                        </button>
+                      </div>
                     </div>
                   );
                 }
