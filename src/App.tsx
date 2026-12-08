@@ -441,16 +441,16 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Periodic dual-persistence auto-save (localStorage every 6s, Firestore every 28s)
+  // Periodic auto-save to Browser localStorage every 8s (cloud sync is triggered on explicit save, sector switch, or >= 5 min interval to preserve Firestore daily write quota)
   useEffect(() => {
     if (!user || screen !== 'world' || isRaiding) return;
     const localTimer = window.setInterval(() => {
       void persistOwnEstate({ toCloud: false, notify: false });
       const now = Date.now();
-      if (now - lastCloudSaveMsRef.current >= 28_000) {
+      if (now - lastCloudSaveMsRef.current >= 300_000) {
         void persistOwnEstate({ toCloud: true, notify: false });
       }
-    }, 6_000);
+    }, 8_000);
     return () => window.clearInterval(localTimer);
   }, [user, screen, isRaiding, persistOwnEstate]);
 
@@ -1623,12 +1623,14 @@ export default function App() {
                     buildingEntityId,
                     unitModuleId,
                     gender?: WorkerGender,
+                    count?: number,
                   ) => {
                     sendCommand({
                       type: 'command:train',
                       buildingEntityId,
                       unitModuleId,
                       gender,
+                      count,
                     });
                     tacticalAudio.play('build');
                   }}

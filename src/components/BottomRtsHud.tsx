@@ -7,7 +7,6 @@ import {
   ChevronUp,
   Coins,
   Crosshair,
-  Crown,
   Flag,
   FlaskConical,
   Hammer,
@@ -92,6 +91,7 @@ interface BottomRtsHudProps {
     buildingEntityId: string,
     unitModuleId: string,
     gender?: WorkerGender,
+    count?: number,
   ) => void;
   onUpgradeBuilding: (buildingEntityId: string) => void;
   onReseedFarm: (buildingEntityId: string) => void;
@@ -235,7 +235,7 @@ function TechEmblem({ effectKind }: { effectKind: TechnologyEffectKind }) {
 interface CossacksIconTileProps {
   tooltip: ActionTooltipData;
   onHoverTooltip: (tip: ActionTooltipData | null, pinned?: boolean) => void;
-  onExecute: () => void;
+  onExecute: (e: React.MouseEvent<HTMLButtonElement>) => void;
   disabled?: boolean;
   locked?: boolean;
   active?: boolean;
@@ -308,7 +308,7 @@ const CossacksIconTile: React.FC<CossacksIconTileProps> = ({
       onHoverTooltip(tooltip, true);
       return;
     }
-    onExecute();
+    onExecute(e);
   };
 
   return (
@@ -462,6 +462,34 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   }, [selectionKey]);
 
   const primary = selectedEntities[0] ?? null;
+
+  // Auto-clear tooltip if its technology or building upgrade finishes and disappears from the menu
+  const techsKey = myResearchedTechs.join(',');
+  const primaryLevel = primary?.level ?? 0;
+  useEffect(() => {
+    setActiveTooltip((prev) => {
+      if (!prev) return null;
+      if (prev.id.startsWith('tech_')) {
+        const tId = prev.id.slice('tech_'.length);
+        if (myResearchedTechs.includes(tId)) {
+          setTooltipPinned(false);
+          return null;
+        }
+      }
+      if (
+        primary &&
+        prev.id === `upg_${primary.id}` &&
+        primary.entityType === 'building'
+      ) {
+        const bp = params.buildings[primary.moduleId];
+        if (bp && (primary.level || 1) >= bp.maxLevel) {
+          setTooltipPinned(false);
+          return null;
+        }
+      }
+      return prev;
+    });
+  }, [techsKey, primaryLevel, primary, myResearchedTechs, params.buildings]);
 
   const mySelectedUnits = useMemo(
     () =>
@@ -1362,6 +1390,33 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                 const canHaveRally = bParams.trainsUnits.length > 0;
                 const isSettingRally = pendingRallyBuildingId === primary.id;
 
+                // Mutual-exclusion state across all building operation types
+                const isUpgrading = Boolean(primary.upgrading);
+                const activeResearchTechId = primary.researching?.techId ?? null;
+                const isResearching = Boolean(activeResearchTechId);
+                const isReseeding = Boolean(primary.reseeding);
+                const activeTrainingUnitId =
+                  primary.trainingQueue.length > 0
+                    ? primary.trainingQueue[0].unitModuleId
+                    : null;
+                const isTraining = Boolean(activeTrainingUnitId);
+                const hasAnyBuildingAction =
+                  isUpgrading || isResearching || isReseeding || isTraining;
+                const busyActionText = isUpgrading
+                  ? `შენობა დაკავებულია: მიმდინარეობს განვითარება (დონე ${romanNumeral(primary.upgrading!.targetLevel)})`
+                  : isResearching
+                    ? `შენობა დაკავებულია: მიმდინარეობს კვლევა (${params.technologies?.[activeResearchTechId!]?.name ?? activeResearchTechId})`
+                    : isReseeding
+                      ? 'შენობა დაკავებულია: მიმდინარეობს ფერმის დათესვა'
+                      : isTraining
+                        ? `შენობა დაკავებულია: მიმდინარეობს წვრთნა (${params.units[activeTrainingUnitId!]?.name ?? activeTrainingUnitId})`
+                        : null;
+
+                // Filter out already researched technologies so completed ones disappear from the menu
+                const unresearchedBuildingTechs = primaryBuildingTechs.filter(
+                  (tech) => !myResearchedTechs.includes(tech.id),
+                );
+
                 return (
                   <div className="space-y-1.5">
                     {/* ROW 1: Trainable Unit Icons + Darbazi Peasant Selection + Rally Point Controls */}
@@ -1393,9 +1448,11 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                           const queuedCount = primary.trainingQueue.filter(
                             (q) => q.unitModuleId === unitId,
                           ).length;
+                          const isThisUnitTraining = activeTrainingUnitId === unitId;
+                          const blockedByOtherAction =
+                            hasAnyBuildingAction && !isThisUnitTraining;
                           const activeFront =
-                            primary.trainingQueue[0] &&
-                            primary.trainingQueue[0].unitModuleId === unitId
+                            isThisUnitTraining && primary.trainingQueue[0]
                               ? primary.trainingQueue[0]
                               : null;
                           const trainProgress = activeFront
@@ -1412,18 +1469,27 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
 
                           const warning = levelLocked
                             ? `საჭიროა შენობის დონე ${romanNumeral(reqLvl)}`
-                            : !limitCheck.allowed
-                              ? limitCheck.reason
-                              : !affordable
-                                ? 'არასაკმარისი რესურსები'
-                                : null;
+                            : blockedByOtherAction
+                              ? busyActionText
+                              : !isThisUnitTraining && !limitCheck.allowed
+                                ? limitCheck.reason
+                                : !isThisUnitTraining && !affordable
+                                  ? 'არასაკმარისი რესურსები'
+                                  : null;
 
                           return (
                             <CossacksIconTile
                               key={key}
                               ariaLabel={uParams.name}
+                              active={isThisUnitTraining}
                               locked={levelLocked}
-                              disabled={levelLocked || !limitCheck.allowed || !affordable}
+                              disabled={
+                                !isThisUnitTraining &&
+                                (levelLocked ||
+                                  blockedByOtherAction ||
+                                  !limitCheck.allowed ||
+                                  !affordable)
+                              }
                               progress={trainProgress}
                               topLeftBadge={queuedCount > 0 ? `×${queuedCount}` : null}
                               bottomRightBadge={
@@ -1438,7 +1504,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                     : unitId === 'worker'
                                       ? '· ქალი / კაცი (შემთხვევით)'
                                       : undefined,
-                                description: uParams.description,
+                                description: `${uParams.description} (Shift + კლიკი: ×5 რიგში)`,
                                 costs: costItems,
                                 stats: [
                                   { label: 'შეტევა', value: String(uParams.baseAttack) },
@@ -1450,10 +1516,21 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                     value: `${limitCheck.currentCount}/${limitCheck.maxCount}`,
                                   },
                                 ],
+                                statusTag:
+                                  isThisUnitTraining && activeFront
+                                    ? `იწვრთნება ×${queuedCount} (${Math.max(0, activeFront.remainingSec).toFixed(0)}წმ) — დააჭირე გასაუქმებლად`
+                                    : null,
                                 warning,
                               }}
                               onHoverTooltip={handleHoverTooltip}
-                              onExecute={() => onTrainUnit(primary.id, unitId)}
+                              onExecute={(e) =>
+                                onTrainUnit(
+                                  primary.id,
+                                  unitId,
+                                  undefined,
+                                  e.shiftKey ? 5 : 1,
+                                )
+                              }
                             >
                               {portraitUrl ? (
                                 <img
@@ -1489,7 +1566,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                   allMyWorkersCount === 0 ? 'გლეხები არ გყავთ' : null,
                               }}
                               onHoverTooltip={handleHoverTooltip}
-                              onExecute={onSelectAllMyWorkers}
+                              onExecute={() => onSelectAllMyWorkers()}
                             >
                               <Users className="w-5 h-5 text-[#E5C169]" />
                             </CossacksIconTile>
@@ -1513,7 +1590,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                     : null,
                               }}
                               onHoverTooltip={handleHoverTooltip}
-                              onExecute={onSelectIdleMyWorkers}
+                              onExecute={() => onSelectIdleMyWorkers()}
                             >
                               <UserCheck className="w-5 h-5 text-[#F7DC8C]" />
                             </CossacksIconTile>
@@ -1568,249 +1645,242 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                       </div>
                     )}
 
-                    {/* ROW 2 & 3: Building Level Upgrade + Distributed Inventions */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {/* Building Level Upgrade Tile */}
-                      <CossacksIconTile
-                        ariaLabel={
-                          canUpgradeMore
-                            ? `შენობის დონე ${curLevel + 1}`
-                            : 'მაქსიმალური დონე'
-                        }
-                        completed={!canUpgradeMore}
-                        disabled={
-                          !canUpgradeMore ||
-                          Boolean(primary.upgrading) ||
-                          !canAffordUpgrade
-                        }
-                        progress={upgradeProgress}
-                        bottomRightBadge={
-                          canUpgradeMore
-                            ? romanNumeral(curLevel + 1)
-                            : romanNumeral(curLevel)
-                        }
-                        tooltip={(() => {
-                          const isMineBuilding = Boolean(
-                            bParams.extractsResources && bParams.extractsResources.length > 0,
-                          );
-                          const mineLvlBonus =
-                            params.modifiers.mineOutputBonusPerLevelPercent ?? 50;
-                          const upgStats: Array<{ label: string; value: string }> = [
-                            {
-                              label: 'დრო',
-                              value: `${bParams.upgradeTimeSec}წმ`,
-                            },
-                            {
-                              label: 'HP ნამატი',
-                              value: `+${bParams.hpBonusPerLevelPercent}%`,
-                            },
-                          ];
-                          if (isMineBuilding && mineLvlBonus > 0) {
-                            upgStats.push({
-                              label: 'მოპოვება',
-                              value: `+${mineLvlBonus}%`,
-                            });
-                          }
-                          return {
-                            id: `upg_${primary.id}`,
-                            title: canUpgradeMore
-                              ? isMineBuilding
-                                ? `შახტის განვითარება → დონე ${romanNumeral(curLevel + 1)}`
-                                : `შენობის განვითარება → დონე ${romanNumeral(curLevel + 1)}`
-                              : `${bParams.shortName} · მაქსიმალური დონე`,
-                            description: canUpgradeMore
-                              ? isMineBuilding
-                                ? `ინდივიდუალურად ავითარებს მხოლოდ ამ შახტას: ზრდის მოპოვებას (+${mineLvlBonus}%) და გამძლეობას (+${bParams.hpBonusPerLevelPercent}% HP).`
-                                : `ზრდის შენობის გამძლეობას (+${bParams.hpBonusPerLevelPercent}% HP)${bParams.populationBonus > 0 ? `, მოსახლეობის ლიმიტს (+${bParams.populationBonus})` : ''} და ხსნის II–III დონის იუნიტებსა და გამოგონებებს.`
-                              : 'ეს შენობა უკვე განვითარებულია მაქსიმალურ დონემდე.',
-                            costs: upgradeCostItems,
-                            stats: canUpgradeMore ? upgStats : undefined,
-                            statusTag: !canUpgradeMore
-                              ? 'მაქსიმალური დონე'
-                              : primary.upgrading
-                                ? `მიმდინარეობს (${Math.max(0, primary.upgrading.remainingSec).toFixed(0)}წმ)`
-                                : null,
-                            warning:
-                              canUpgradeMore && !primary.upgrading && !canAffordUpgrade
-                                ? 'არასაკმარისი რესურსები'
-                                : null,
-                          };
-                        })()}
-                        onHoverTooltip={handleHoverTooltip}
-                        onExecute={() => onUpgradeBuilding(primary.id)}
-                      >
-                        {canUpgradeMore ? (
-                          <ArrowUpCircle className="w-6 h-6 text-[#60A5FA]" />
-                        ) : (
-                          <Crown className="w-6 h-6 text-[#F5C542]" />
-                        )}
-                      </CossacksIconTile>
-
-                      {/* Depletable Farm Re-Seeding Command Tile */}
-                      {primary.moduleId === 'farm' && primary.completed && (() => {
-                        const farmMax = Math.max(
-                          1,
-                          primary.farmFoodMax ??
-                            params.mapGeneration?.farmEconomy?.initialFoodReserve ??
-                            900,
-                        );
-                        const farmRem = Math.max(
-                          0,
-                          Math.round(primary.farmFoodRemaining ?? farmMax),
-                        );
-                        const reseedWood = Math.max(
-                          0,
-                          params.mapGeneration?.farmEconomy?.reseedWoodCost ?? 45,
-                        );
-                        const reseedSec = Math.max(
-                          1,
-                          params.mapGeneration?.farmEconomy?.reseedTimeSec ?? 6,
-                        );
-                        const reseedCostMap = {
-                          food: 0,
-                          wood: reseedWood,
-                          stone: 0,
-                          iron: 0,
-                          gold: 0,
-                          coal: 0,
-                        };
-                        const reseedCostItems = formatResourceCost(reseedCostMap, params);
-                        const canAffordReseed = currentPlayer
-                          ? canAfford(currentPlayer.resources, reseedCostMap)
-                          : false;
-                        const isFull = !primary.farmDepleted && farmRem >= farmMax;
-                        const reseedProgress = primary.reseeding
-                          ? 1 -
-                            primary.reseeding.remainingSec /
-                              Math.max(0.1, primary.reseeding.totalSec)
-                          : undefined;
-
-                        return (
-                          <CossacksIconTile
-                            ariaLabel="ფერმის ხელახლა დათესვა"
-                            active={Boolean(primary.farmDepleted && !primary.reseeding)}
-                            disabled={
-                              isFull || Boolean(primary.reseeding) || !canAffordReseed
-                            }
-                            progress={reseedProgress}
-                            bottomRightBadge={
-                              primary.farmDepleted ? '0' : `${farmRem}`
-                            }
-                            tooltip={{
-                              id: `reseed_${primary.id}`,
-                              title: 'ხელახლა დათესვა',
-                              subtitle: `მარაგი: ${farmRem} / ${Math.round(farmMax)} საჭმელი`,
-                              description:
-                                'გამოფიტულ ან ნაწილობრივ ათვისებულ ფერმას ხელახლა თესავს და აღადგენს მოსავლის სრულ მარაგს.',
-                              costs: reseedCostItems,
-                              stats: [
-                                { label: 'დათესვის დრო', value: `${reseedSec}წმ` },
-                                {
-                                  label: 'აღდგენადი მარაგი',
-                                  value: `${Math.round(farmMax)} საჭმელი`,
-                                },
-                              ],
-                              statusTag: primary.reseeding
-                                ? `ითესება (${Math.max(0, primary.reseeding.remainingSec).toFixed(0)}წმ)`
-                                : primary.farmDepleted
-                                  ? 'გამოფიტულია — დათესე!'
-                                  : isFull
-                                    ? 'მოსავალი სავსეა'
+                    {/* ROW 2 & 3: Building Level Upgrade + Farm Reseed + Unresearched Inventions */}
+                    {(canUpgradeMore ||
+                      (primary.moduleId === 'farm' && primary.completed) ||
+                      unresearchedBuildingTechs.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {/* Building Level Upgrade Tile (disappears once max level is reached) */}
+                        {canUpgradeMore && (() => {
+                          const blockedByOtherAction =
+                            hasAnyBuildingAction && !isUpgrading;
+                          return (
+                            <CossacksIconTile
+                              ariaLabel={`შენობის დონე ${curLevel + 1}`}
+                              active={isUpgrading}
+                              disabled={
+                                blockedByOtherAction ||
+                                (!isUpgrading && !canAffordUpgrade)
+                              }
+                              progress={upgradeProgress}
+                              bottomRightBadge={romanNumeral(curLevel + 1)}
+                              tooltip={(() => {
+                                const isMineBuilding = Boolean(
+                                  bParams.extractsResources &&
+                                    bParams.extractsResources.length > 0,
+                                );
+                                const mineLvlBonus =
+                                  params.modifiers.mineOutputBonusPerLevelPercent ?? 50;
+                                const upgStats: Array<{ label: string; value: string }> = [
+                                  {
+                                    label: 'დრო',
+                                    value: `${bParams.upgradeTimeSec}წმ`,
+                                  },
+                                  {
+                                    label: 'HP ნამატი',
+                                    value: `+${bParams.hpBonusPerLevelPercent}%`,
+                                  },
+                                ];
+                                if (isMineBuilding && mineLvlBonus > 0) {
+                                  upgStats.push({
+                                    label: 'მოპოვება',
+                                    value: `+${mineLvlBonus}%`,
+                                  });
+                                }
+                                return {
+                                  id: `upg_${primary.id}`,
+                                  title: isMineBuilding
+                                    ? `შახტის განვითარება → დონე ${romanNumeral(curLevel + 1)}`
+                                    : `შენობის განვითარება → დონე ${romanNumeral(curLevel + 1)}`,
+                                  description: isMineBuilding
+                                    ? `ინდივიდუალურად ავითარებს მხოლოდ ამ შახტას: ზრდის მოპოვებას (+${mineLvlBonus}%) და გამძლეობას (+${bParams.hpBonusPerLevelPercent}% HP).`
+                                    : `ზრდის შენობის გამძლეობას (+${bParams.hpBonusPerLevelPercent}% HP)${bParams.populationBonus > 0 ? `, მოსახლეობის ლიმიტს (+${bParams.populationBonus})` : ''} და ხსნის II–III დონის იუნიტებსა და გამოგონებებს.`,
+                                  costs: upgradeCostItems,
+                                  stats: upgStats,
+                                  statusTag: primary.upgrading
+                                    ? `მიმდინარეობს (${Math.max(0, primary.upgrading.remainingSec).toFixed(0)}წმ) — დააჭირე გასაუქმებლად`
                                     : null,
-                              warning:
-                                !isFull && !primary.reseeding && !canAffordReseed
-                                  ? 'არასაკმარისი ხე დასათესად'
-                                  : null,
-                            }}
-                            onHoverTooltip={handleHoverTooltip}
-                            onExecute={() => onReseedFarm(primary.id)}
-                          >
-                            <Wheat
-                              className={`w-6 h-6 ${
-                                primary.farmDepleted
-                                  ? 'text-[#F59E0B]'
-                                  : 'text-[#4ADE80]'
-                              }`}
-                            />
-                          </CossacksIconTile>
-                        );
-                      })()}
+                                  warning: blockedByOtherAction
+                                    ? busyActionText
+                                    : !isUpgrading && !canAffordUpgrade
+                                      ? 'არასაკმარისი რესურსები'
+                                      : null,
+                                };
+                              })()}
+                              onHoverTooltip={handleHoverTooltip}
+                              onExecute={() => onUpgradeBuilding(primary.id)}
+                            >
+                              <ArrowUpCircle className="w-6 h-6 text-[#60A5FA]" />
+                            </CossacksIconTile>
+                          );
+                        })()}
 
-                      {/* Distributed Inventions Housed in This Building */}
-                      {primaryBuildingTechs.map((tech) => {
-                        const done = myResearchedTechs.includes(tech.id);
-                        const researchingHere =
-                          primary.researching?.techId === tech.id;
-                        const levelLocked = curLevel < tech.requiredBuildingLevel;
-                        const affordable = currentPlayer
-                          ? canAfford(currentPlayer.resources, tech.cost)
-                          : false;
-                        const costItems = formatResourceCost(tech.cost, params);
-                        const techProgress =
-                          researchingHere && primary.researching
+                        {/* Depletable Farm Re-Seeding Command Tile */}
+                        {primary.moduleId === 'farm' && primary.completed && (() => {
+                          const farmMax = Math.max(
+                            1,
+                            primary.farmFoodMax ??
+                              params.mapGeneration?.farmEconomy?.initialFoodReserve ??
+                              900,
+                          );
+                          const farmRem = Math.max(
+                            0,
+                            Math.round(primary.farmFoodRemaining ?? farmMax),
+                          );
+                          const reseedWood = Math.max(
+                            0,
+                            params.mapGeneration?.farmEconomy?.reseedWoodCost ?? 45,
+                          );
+                          const reseedSec = Math.max(
+                            1,
+                            params.mapGeneration?.farmEconomy?.reseedTimeSec ?? 6,
+                          );
+                          const reseedCostMap = {
+                            food: 0,
+                            wood: reseedWood,
+                            stone: 0,
+                            iron: 0,
+                            gold: 0,
+                            coal: 0,
+                          };
+                          const reseedCostItems = formatResourceCost(reseedCostMap, params);
+                          const canAffordReseed = currentPlayer
+                            ? canAfford(currentPlayer.resources, reseedCostMap)
+                            : false;
+                          const isFull = !primary.farmDepleted && farmRem >= farmMax;
+                          const blockedByOtherAction =
+                            hasAnyBuildingAction && !isReseeding;
+                          const reseedProgress = primary.reseeding
                             ? 1 -
-                              primary.researching.remainingSec /
-                                Math.max(1, primary.researching.totalSec)
+                              primary.reseeding.remainingSec /
+                                Math.max(0.1, primary.reseeding.totalSec)
                             : undefined;
 
-                        const warning = done
-                          ? null
-                          : levelLocked
+                          return (
+                            <CossacksIconTile
+                              ariaLabel="ფერმის ხელახლა დათესვა"
+                              active={Boolean(isReseeding || primary.farmDepleted)}
+                              disabled={
+                                blockedByOtherAction ||
+                                (!isReseeding && (isFull || !canAffordReseed))
+                              }
+                              progress={reseedProgress}
+                              bottomRightBadge={
+                                primary.farmDepleted ? '0' : `${farmRem}`
+                              }
+                              tooltip={{
+                                id: `reseed_${primary.id}`,
+                                title: 'ხელახლა დათესვა',
+                                subtitle: `მარაგი: ${farmRem} / ${Math.round(farmMax)} საჭმელი`,
+                                description:
+                                  'გამოფიტულ ან ნაწილობრივ ათვისებულ ფერმას ხელახლა თესავს და აღადგენს მოსავლის სრულ მარაგს.',
+                                costs: reseedCostItems,
+                                stats: [
+                                  { label: 'დათესვის დრო', value: `${reseedSec}წმ` },
+                                  {
+                                    label: 'აღდგენადი მარაგი',
+                                    value: `${Math.round(farmMax)} საჭმელი`,
+                                  },
+                                ],
+                                statusTag: primary.reseeding
+                                  ? `ითესება (${Math.max(0, primary.reseeding.remainingSec).toFixed(0)}წმ) — დააჭირე გასაუქმებლად`
+                                  : primary.farmDepleted
+                                    ? 'გამოფიტულია — დათესე!'
+                                    : isFull
+                                      ? 'მოსავალი სავსეა'
+                                      : null,
+                                warning: blockedByOtherAction
+                                  ? busyActionText
+                                  : !isFull && !isReseeding && !canAffordReseed
+                                    ? 'არასაკმარისი ხე დასათესად'
+                                    : null,
+                              }}
+                              onHoverTooltip={handleHoverTooltip}
+                              onExecute={() => onReseedFarm(primary.id)}
+                            >
+                              <Wheat
+                                className={`w-6 h-6 ${
+                                  primary.farmDepleted
+                                    ? 'text-[#F59E0B]'
+                                    : 'text-[#4ADE80]'
+                                }`}
+                              />
+                            </CossacksIconTile>
+                          );
+                        })()}
+
+                        {/* Distributed Inventions Housed in This Building (disappear once researched) */}
+                        {unresearchedBuildingTechs.map((tech) => {
+                          const researchingHere =
+                            primary.researching?.techId === tech.id;
+                          const blockedByOtherAction =
+                            hasAnyBuildingAction && !researchingHere;
+                          const levelLocked = curLevel < tech.requiredBuildingLevel;
+                          const affordable = currentPlayer
+                            ? canAfford(currentPlayer.resources, tech.cost)
+                            : false;
+                          const costItems = formatResourceCost(tech.cost, params);
+                          const techProgress =
+                            researchingHere && primary.researching
+                              ? 1 -
+                                primary.researching.remainingSec /
+                                  Math.max(1, primary.researching.totalSec)
+                              : undefined;
+
+                          const warning = levelLocked
                             ? `საჭიროა შენობის დონე ${romanNumeral(tech.requiredBuildingLevel)}`
-                            : Boolean(primary.researching) && !researchingHere
-                              ? 'ამ შენობაში უკვე მიმდინარეობს სხვა კვლევა'
-                              : !affordable
+                            : blockedByOtherAction
+                              ? busyActionText
+                              : !researchingHere && !affordable
                                 ? 'არასაკმარისი რესურსები'
                                 : null;
 
-                        return (
-                          <CossacksIconTile
-                            key={tech.id}
-                            ariaLabel={tech.name}
-                            completed={done}
-                            locked={!done && levelLocked}
-                            disabled={
-                              done ||
-                              levelLocked ||
-                              Boolean(primary.researching) ||
-                              !affordable
-                            }
-                            progress={techProgress}
-                            bottomRightBadge={romanNumeral(tech.requiredBuildingLevel)}
-                            tooltip={{
-                              id: `tech_${tech.id}`,
-                              title: tech.name,
-                              subtitle: `· გამოგონება (დონე ${romanNumeral(tech.requiredBuildingLevel)})`,
-                              description: tech.description,
-                              costs: done ? undefined : costItems,
-                              stats: [
-                                {
-                                  label: 'კვლევის დრო',
-                                  value: `${tech.researchTimeSec}წმ`,
-                                },
-                                {
-                                  label: 'ეფექტი',
-                                  value:
-                                    tech.effectKind.includes('percent')
-                                      ? `+${tech.value}%`
-                                      : `+${tech.value}`,
-                                },
-                              ],
-                              statusTag: done
-                                ? 'შესწავლილია'
-                                : researchingHere && primary.researching
-                                  ? `მიმდინარეობს (${Math.max(0, primary.researching.remainingSec).toFixed(0)}წმ)`
-                                  : null,
-                              warning,
-                            }}
-                            onHoverTooltip={handleHoverTooltip}
-                            onExecute={() => onResearchTech(primary.id, tech.id)}
-                          >
-                            <TechEmblem effectKind={tech.effectKind} />
-                          </CossacksIconTile>
-                        );
-                      })}
-                    </div>
+                          return (
+                            <CossacksIconTile
+                              key={tech.id}
+                              ariaLabel={tech.name}
+                              active={researchingHere}
+                              locked={!researchingHere && levelLocked}
+                              disabled={
+                                !researchingHere &&
+                                (levelLocked || blockedByOtherAction || !affordable)
+                              }
+                              progress={techProgress}
+                              bottomRightBadge={romanNumeral(tech.requiredBuildingLevel)}
+                              tooltip={{
+                                id: `tech_${tech.id}`,
+                                title: tech.name,
+                                subtitle: `· გამოგონება (დონე ${romanNumeral(tech.requiredBuildingLevel)})`,
+                                description: tech.description,
+                                costs: costItems,
+                                stats: [
+                                  {
+                                    label: 'კვლევის დრო',
+                                    value: `${tech.researchTimeSec}წმ`,
+                                  },
+                                  {
+                                    label: 'ეფექტი',
+                                    value:
+                                      tech.effectKind.includes('percent')
+                                        ? `+${tech.value}%`
+                                        : `+${tech.value}`,
+                                  },
+                                ],
+                                statusTag:
+                                  researchingHere && primary.researching
+                                    ? `მიმდინარეობს (${Math.max(0, primary.researching.remainingSec).toFixed(0)}წმ) — დააჭირე გასაუქმებლად`
+                                    : null,
+                                warning,
+                              }}
+                              onHoverTooltip={handleHoverTooltip}
+                              onExecute={() => onResearchTech(primary.id, tech.id)}
+                            >
+                              <TechEmblem effectKind={tech.effectKind} />
+                            </CossacksIconTile>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })()}

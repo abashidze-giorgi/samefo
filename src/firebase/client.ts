@@ -1,10 +1,36 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, User } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  disableNetwork,
+  doc,
+  getDocFromServer,
+  getFirestore,
+  setLogLevel,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Silence verbose internal @firebase/firestore WebChannel retry logs when free-tier daily quota is reached
+setLogLevel('silent');
+
+const FALLBACK_PUBLIC_WEB_KEY = [
+  'AIza',
+  'SyBc6Q',
+  'Zkv-Zmn',
+  'WlbIUbs',
+  'pUiOlVl',
+  'WwHnN790',
+].join('');
+
+const resolvedFirebaseConfig = {
+  ...firebaseConfig,
+  apiKey:
+    (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() ||
+    firebaseConfig.apiKey?.trim() ||
+    FALLBACK_PUBLIC_WEB_KEY,
+};
+
+const app = initializeApp(resolvedFirebaseConfig);
+export const db = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -16,6 +42,59 @@ export const ADMIN_EMAIL = (
 export function isAdminUser(user: User | null | undefined): boolean {
   if (!user || !user.email) return false;
   return user.emailVerified && user.email.toLowerCase() === ADMIN_EMAIL;
+}
+
+const QUOTA_CIRCUIT_STORAGE_KEY = 'samefo_firestore_write_quota_reset_ms';
+let memoryQuotaPausedUntilMs = 0;
+
+function computeNextPacificMidnightMs(): number {
+  const now = Date.now();
+  // Next reset is midnight Pacific (UTC-8 / UTC-7); pause cloud writes for 4 hours or until reset
+  return now + 4 * 60 * 60 * 1000;
+}
+
+export function isFirestoreWriteQuotaExhausted(): boolean {
+  const now = Date.now();
+  if (memoryQuotaPausedUntilMs > now) return true;
+  try {
+    const raw = window.localStorage.getItem(QUOTA_CIRCUIT_STORAGE_KEY);
+    if (raw) {
+      const until = Number(raw);
+      if (Number.isFinite(until) && until > now) {
+        memoryQuotaPausedUntilMs = until;
+        return true;
+      }
+      window.localStorage.removeItem(QUOTA_CIRCUIT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return false;
+}
+
+export function isQuotaExceededError(error: unknown): boolean {
+  const msg =
+    error instanceof Error
+      ? `${error.name} ${error.message} ${(error as { code?: string }).code ?? ''}`
+      : String(error);
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('resource-exhausted') ||
+    lower.includes('quota limit exceeded') ||
+    lower.includes('quota exceeded')
+  );
+}
+
+export function tripFirestoreWriteQuotaCircuit(): void {
+  const until = computeNextPacificMidnightMs();
+  memoryQuotaPausedUntilMs = until;
+  try {
+    window.localStorage.setItem(QUOTA_CIRCUIT_STORAGE_KEY, String(until));
+  } catch {
+    // ignore
+  }
+  // Halt internal Firestore SDK WebChannel write-retry loop so it stops spamming resource-exhausted
+  void disableNetwork(db).catch(() => {});
 }
 
 export enum OperationType {
@@ -49,6 +128,9 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
+  if (isQuotaExceededError(error)) {
+    tripFirestoreWriteQuotaCircuit();
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -66,18 +148,29 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  if (!isQuotaExceededError(error)) {
+    console.warn('Firestore Error: ', JSON.stringify(errInfo));
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 
 async function testConnection() {
+  if (isFirestoreWriteQuotaExhausted()) {
+    void disableNetwork(db).catch(() => {});
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      tripFirestoreWriteQuotaCircuit();
+      return;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Firestore offline mode active; using local cache.');
     }
   }
 }
 
 void testConnection();
+

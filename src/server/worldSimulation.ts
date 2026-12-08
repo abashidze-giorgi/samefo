@@ -1232,16 +1232,44 @@ export class WorldSimulationEngine {
         ) {
           return { ok: false, error: 'საკუთარი ფერმა ვერ მოიძებნა.' };
         }
-        if (farm.reseeding) {
-          return { ok: false, error: 'ფერმის ხელახლა დათესვა უკვე მიმდინარეობს.' };
-        }
         const econ = this.parameters.mapGeneration.farmEconomy;
+        const woodCost = Math.max(0, econ.reseedWoodCost || 0);
+
+        // Clicking an in-progress reseed cancels it and refunds 100% of the wood cost
+        if (farm.reseeding) {
+          farm.reseeding = null;
+          player.resources.wood = (player.resources.wood ?? 0) + woodCost;
+          return {
+            ok: true,
+            notice: `ფერმის დათესვა გაუქმდა (+${woodCost} ხე დაბრუნდა).`,
+          };
+        }
+
+        // Mutual exclusion: block if another operation is running on this building
+        if (farm.upgrading) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს შენობის განვითარება.',
+          };
+        }
+        if (farm.researching) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს გამოგონების კვლევა.',
+          };
+        }
+        if (farm.trainingQueue.length > 0) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს იუნიტის წვრთნა.',
+          };
+        }
+
         const maxFood = Math.max(50, econ.initialFoodReserve || 600);
         const curFood = farm.farmFoodRemaining ?? maxFood;
         if (!farm.farmDepleted && curFood >= maxFood) {
           return { ok: false, error: 'ფერმას მოსავლის მარაგი სრული აქვს.' };
         }
-        const woodCost = Math.max(0, econ.reseedWoodCost || 0);
         if ((player.resources.wood ?? 0) < woodCost) {
           return {
             ok: false,
@@ -1510,42 +1538,124 @@ export class WorldSimulationEngine {
           };
         }
 
-        const limitCheck = checkLimitsAndUnlocks({
-          ownerUid: senderUid,
-          moduleId: cmd.unitModuleId,
-          entityType: 'unit',
-          allEntities: this.entities,
-          params: this.parameters,
-        });
-        if (!limitCheck.allowed) {
-          return { ok: false, error: limitCheck.reason ?? 'ლიმიტი ამოწურულია.' };
+        // Mutual exclusion: block if building is upgrading, researching, reseeding, or training a different unit type
+        if (building.upgrading) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს შენობის განვითარება.',
+          };
+        }
+        if (building.researching) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს გამოგონების კვლევა.',
+          };
+        }
+        if (building.reseeding) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს ფერმის დათესვა.',
+          };
+        }
+        if (
+          building.trainingQueue.length > 0 &&
+          building.trainingQueue[0].unitModuleId !== cmd.unitModuleId
+        ) {
+          const activeUnitId = building.trainingQueue[0].unitModuleId;
+          const activeUnitName =
+            this.parameters.units[activeUnitId]?.name ?? activeUnitId;
+          return {
+            ok: false,
+            error: `შენობა დაკავებულია: მიმდინარეობს ${activeUnitName}-ის წვრთნა.`,
+          };
         }
 
-        const costRes = calculateCost({
-          moduleId: cmd.unitModuleId,
-          entityType: 'unit',
-          existingSameTypeCount: limitCheck.currentCount,
-          params: this.parameters,
-        });
-        if (!canAfford(player.resources, costRes.cost)) {
-          return { ok: false, error: 'არასაკმარისი რესურსები იუნიტის გამოსაშვებად.' };
+        const requestedCount = Math.min(
+          5,
+          Math.max(1, Math.floor(cmd.count ?? 1)),
+        );
+
+        // Clicking an in-progress unit training tile again (without Shift+Click batch) cancels the active training and refunds 100%
+        if (
+          building.trainingQueue.length > 0 &&
+          building.trainingQueue[0].unitModuleId === cmd.unitModuleId &&
+          requestedCount <= 1
+        ) {
+          const refundCount = building.trainingQueue.length;
+          for (const queuedItem of building.trainingQueue) {
+            const refundRes = calculateCost({
+              moduleId: queuedItem.unitModuleId,
+              entityType: 'unit',
+              existingSameTypeCount: 0,
+              params: this.parameters,
+            });
+            player.resources = addResources(player.resources, refundRes.cost);
+          }
+          building.trainingQueue = [];
+          return {
+            ok: true,
+            notice: `წვრთნა გაუქმდა: ${uParams.name} (×${refundCount}, რესურსები დაბრუნდა).`,
+          };
         }
 
-        player.resources = subtractResources(player.resources, costRes.cost);
-        const chosenGender: WorkerGender | undefined = uMod.supportsGender
-          ? cmd.gender ?? (Math.random() < 0.5 ? 'male' : 'female')
-          : undefined;
+        let queuedNow = 0;
+        let lastFailReason: string | null = null;
+        let singleGenderLabel = '';
 
-        building.trainingQueue.push({
-          unitModuleId: cmd.unitModuleId,
-          gender: chosenGender,
-          remainingSec: uParams.trainTimeSec,
-          totalSec: uParams.trainTimeSec,
-        });
+        for (let i = 0; i < requestedCount; i++) {
+          const limitCheck = checkLimitsAndUnlocks({
+            ownerUid: senderUid,
+            moduleId: cmd.unitModuleId,
+            entityType: 'unit',
+            allEntities: this.entities,
+            params: this.parameters,
+          });
+          if (!limitCheck.allowed) {
+            lastFailReason = limitCheck.reason ?? 'ლიმიტი ამოწურულია.';
+            break;
+          }
+
+          const costRes = calculateCost({
+            moduleId: cmd.unitModuleId,
+            entityType: 'unit',
+            existingSameTypeCount: limitCheck.currentCount,
+            params: this.parameters,
+          });
+          if (!canAfford(player.resources, costRes.cost)) {
+            lastFailReason = 'არასაკმარისი რესურსები იუნიტის გამოსაშვებად.';
+            break;
+          }
+
+          player.resources = subtractResources(player.resources, costRes.cost);
+          const chosenGender: WorkerGender | undefined = uMod.supportsGender
+            ? cmd.gender ?? (Math.random() < 0.5 ? 'male' : 'female')
+            : undefined;
+          if (queuedNow === 0 && chosenGender) {
+            singleGenderLabel = ` (${this.parameters.general.workerGenderLabels[chosenGender]})`;
+          }
+
+          building.trainingQueue.push({
+            unitModuleId: cmd.unitModuleId,
+            gender: chosenGender,
+            remainingSec: uParams.trainTimeSec,
+            totalSec: uParams.trainTimeSec,
+          });
+          queuedNow += 1;
+        }
+
+        if (queuedNow === 0) {
+          return {
+            ok: false,
+            error: lastFailReason ?? 'არასაკმარისი რესურსები იუნიტის გამოსაშვებად.',
+          };
+        }
 
         return {
           ok: true,
-          notice: `წვრთნის რიგშია: ${uParams.name}${chosenGender ? ` (${this.parameters.general.workerGenderLabels[chosenGender]})` : ''}`,
+          notice:
+            queuedNow > 1
+              ? `წვრთნის რიგშია: ${uParams.name} (×${queuedNow})`
+              : `წვრთნის რიგშია: ${uParams.name}${singleGenderLabel}`,
         };
       }
 
@@ -1564,13 +1674,42 @@ export class WorldSimulationEngine {
           return { ok: false, error: 'უცნობი შენობა.' };
         }
         const curLevel = Math.max(1, building.level || 1);
+        const cost = getBuildingUpgradeCost(bParams, curLevel);
+
+        // Clicking an in-progress upgrade cancels it and refunds 100% of resources
+        if (building.upgrading) {
+          building.upgrading = null;
+          player.resources = addResources(player.resources, cost);
+          return {
+            ok: true,
+            notice: `განვითარება გაუქმდა: ${bParams.shortName} (რესურსები დაბრუნდა).`,
+          };
+        }
+
         if (curLevel >= bParams.maxLevel) {
           return { ok: false, error: 'შენობა უკვე მაქსიმალურ დონეზეა.' };
         }
-        if (building.upgrading) {
-          return { ok: false, error: 'შენობის განვითარება უკვე მიმდინარეობს.' };
+
+        // Mutual exclusion: block if another operation is running on this building
+        if (building.researching) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს გამოგონების კვლევა.',
+          };
         }
-        const cost = getBuildingUpgradeCost(bParams, curLevel);
+        if (building.trainingQueue.length > 0) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს იუნიტის წვრთნა.',
+          };
+        }
+        if (building.reseeding) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს ფერმის დათესვა.',
+          };
+        }
+
         if (!canAfford(player.resources, cost)) {
           return { ok: false, error: 'არასაკმარისი რესურსები განვითარებისთვის.' };
         }
@@ -1603,6 +1742,17 @@ export class WorldSimulationEngine {
         if (tech.buildingModuleId !== building.moduleId) {
           return { ok: false, error: 'ეს გამოგონება სხვა შენობაში იკვლევა.' };
         }
+
+        // Clicking an in-progress technology research button again cancels it and refunds 100% of resources
+        if (building.researching?.techId === tech.id) {
+          building.researching = null;
+          player.resources = addResources(player.resources, tech.cost);
+          return {
+            ok: true,
+            notice: `კვლევა გაუქმდა: ${tech.name} (რესურსები დაბრუნდა).`,
+          };
+        }
+
         if ((building.level || 1) < tech.requiredBuildingLevel) {
           return {
             ok: false,
@@ -1612,9 +1762,30 @@ export class WorldSimulationEngine {
         if (player.researchedTechs.includes(tech.id)) {
           return { ok: false, error: 'ეს გამოგონება უკვე გამოკვლეულია.' };
         }
+
+        // Mutual exclusion: block if another operation is running on this building
         if (building.researching) {
-          return { ok: false, error: 'ამ შენობაში უკვე მიმდინარეობს კვლევა.' };
+          return { ok: false, error: 'ამ შენობაში უკვე მიმდინარეობს სხვა კვლევა.' };
         }
+        if (building.upgrading) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს შენობის განვითარება.',
+          };
+        }
+        if (building.trainingQueue.length > 0) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს იუნიტის წვრთნა.',
+          };
+        }
+        if (building.reseeding) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს ფერმის დათესვა.',
+          };
+        }
+
         const alreadyResearchingElsewhere = Object.values(this.entities).some(
           (e) =>
             e.ownerUid === senderUid &&

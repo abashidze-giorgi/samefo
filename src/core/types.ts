@@ -633,6 +633,7 @@ export type ClientCommand =
       buildingEntityId: string;
       unitModuleId: string;
       gender?: WorkerGender;
+      count?: number;
     }
   | {
       type: 'command:upgrade_building';

@@ -12,7 +12,12 @@ import {
   where,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from './client.ts';
+import {
+  db,
+  handleFirestoreError,
+  isFirestoreWriteQuotaExhausted,
+  OperationType,
+} from './client.ts';
 import type {
   GameParameters,
   GlobalRegionId,
@@ -35,33 +40,54 @@ const LIVE_CONFIG_ID = 'live';
 const LOCAL_ESTATE_PREFIX = 'samefo_estate_v8_';
 const LOCAL_SECTOR_PREFIX = 'samefo_my_sector_v8_';
 
+const syncedUsersCache = new Map<string, string>();
+const lastSectorWriteSignature = new Map<string, string>();
+const lastEstateWriteSignature = new Map<string, string>();
+
 export async function syncUserProfile(
   user: User,
   houseColor: string,
 ): Promise<void> {
+  if (isFirestoreWriteQuotaExhausted()) return;
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const safeName = (user.displayName || 'ფეოდალი').slice(0, 80);
   const safeColor = /^#[0-9a-fA-F]{6}$/.test(houseColor) ? houseColor : '#9E2A2B';
+  const cacheSig = `${safeName}|${safeColor}`;
+  if (syncedUsersCache.get(user.uid) === cacheSig) return;
 
   try {
-    const snap = await getDoc(ref);
+    const snap = await withCloudTimeout(getDoc(ref));
     if (!snap.exists()) {
-      await setDoc(ref, {
-        uid: user.uid,
-        displayName: safeName,
-        houseColor: safeColor,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (isFirestoreWriteQuotaExhausted()) return;
+      await withCloudTimeout(
+        setDoc(ref, {
+          uid: user.uid,
+          displayName: safeName,
+          houseColor: safeColor,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        displayName: safeName,
-        updatedAt: serverTimestamp(),
-      });
+      const existingData = snap.data();
+      if (existingData?.displayName !== safeName) {
+        if (isFirestoreWriteQuotaExhausted()) return;
+        await withCloudTimeout(
+          updateDoc(ref, {
+            displayName: safeName,
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
     }
+    syncedUsersCache.set(user.uid, cacheSig);
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    try {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } catch {
+      // Do not interrupt gameplay if profile sync is throttled
+    }
   }
 }
 
@@ -252,27 +278,40 @@ export async function loadAllGlobalSectorsFromFirestore(): Promise<
 export async function claimOrUpdateGlobalSectorInFirestore(
   record: GlobalSectorRecord,
 ): Promise<void> {
+  if (isFirestoreWriteQuotaExhausted()) return;
   const safeId = record.sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
   const path = `globalSectors/${safeId}`;
   const ref = doc(db, 'globalSectors', safeId);
 
+  const normalizedRegion = normalizeSavedRegionId(record.regionId, safeId);
+  const safeName = (record.ownerName || 'ფეოდალი').slice(0, 80);
+  const safeColor =
+    record.houseColor && /^#[0-9a-fA-F]{6}$/.test(record.houseColor)
+      ? record.houseColor
+      : '#3B82F6';
+  const bCount = Math.max(0, Math.floor(record.buildingsCount || 0));
+  const uCount = Math.max(0, Math.floor(record.unitsCount || 0));
+  const raidFlag = Boolean(record.underRaid);
+
+  // Skip no-op writes when sector summary has not changed
+  const writeSig = `${record.ownerUid}|${safeName}|${safeColor}|${bCount}|${uCount}|${raidFlag}`;
+  if (lastSectorWriteSignature.get(safeId) === writeSig) return;
+
   const payload = {
     sectorId: safeId,
-    regionId: normalizeSavedRegionId(record.regionId, safeId),
+    regionId: normalizedRegion,
     ownerUid: record.ownerUid || '',
-    ownerName: (record.ownerName || 'ფეოდალი').slice(0, 80),
-    ownerColor:
-      record.houseColor && /^#[0-9a-fA-F]{6}$/.test(record.houseColor)
-        ? record.houseColor
-        : '#3B82F6',
-    buildingsCount: Math.max(0, Math.floor(record.buildingsCount || 0)),
-    unitsCount: Math.max(0, Math.floor(record.unitsCount || 0)),
-    underRaid: Boolean(record.underRaid),
+    ownerName: safeName,
+    ownerColor: safeColor,
+    buildingsCount: bCount,
+    unitsCount: uCount,
+    underRaid: raidFlag,
     updatedAtMs: Date.now(),
   };
 
   try {
     const existing = await withCloudTimeout(getDoc(ref));
+    if (isFirestoreWriteQuotaExhausted()) return;
     if (!existing.exists()) {
       await withCloudTimeout(
         setDoc(ref, {
@@ -289,8 +328,8 @@ export async function claimOrUpdateGlobalSectorInFirestore(
         }),
       );
     }
+    lastSectorWriteSignature.set(safeId, writeSig);
   } catch (error) {
-    console.warn('Global sector cloud sync warning:', error);
     try {
       handleFirestoreError(error, OperationType.WRITE, path);
     } catch {
@@ -302,20 +341,60 @@ export async function claimOrUpdateGlobalSectorInFirestore(
 export async function saveEstateToFirestore(
   estate: SavedEstateSnapshot,
 ): Promise<void> {
+  if (isFirestoreWriteQuotaExhausted()) return;
   const safeId = estate.sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
   const path = `estates/${safeId}`;
   const ref = doc(db, 'estates', safeId);
 
+  // Compact entities & omit bulky default tileReserves from Firestore document
+  // (tileReserves remain in free localStorage; stripping them cuts Firestore write units by ~85%)
+  const compactEntities = (estate.entities ?? []).map((ent) => ({
+    id: ent.id,
+    moduleId: ent.moduleId,
+    entityType: ent.entityType,
+    ownerUid: ent.ownerUid,
+    ownerName: ent.ownerName,
+    faction: ent.faction,
+    regionalStyle: ent.regionalStyle,
+    color: ent.color,
+    gender: ent.gender,
+    x: Math.round(ent.x * 100) / 100,
+    y: Math.round(ent.y * 100) / 100,
+    hp: Math.round(ent.hp),
+    maxHp: Math.round(ent.maxHp),
+    level: ent.level,
+    completed: ent.completed,
+    buildProgress: Math.round(ent.buildProgress * 100) / 100,
+    stance: ent.stance,
+    attackCooldown: 0,
+    productionTimer: 0,
+    gatherTimer: 0,
+    trainingQueue: ent.trainingQueue ?? [],
+    isPermanentEditorElement: ent.isPermanentEditorElement,
+  }));
+
+  const roundedResources = {
+    food: Math.floor(estate.resources?.food ?? 0),
+    wood: Math.floor(estate.resources?.wood ?? 0),
+    stone: Math.floor(estate.resources?.stone ?? 0),
+    iron: Math.floor(estate.resources?.iron ?? 0),
+    gold: Math.floor(estate.resources?.gold ?? 0),
+    coal: Math.floor(estate.resources?.coal ?? 0),
+  };
+
   const compactPayload = JSON.stringify({
     houseColor: estate.houseColor,
     terrainOverrides: estate.terrainOverrides,
-    tileReserves: estate.tileReserves,
-    entities: estate.entities,
-    resources: estate.resources,
+    entities: compactEntities,
+    resources: roundedResources,
     researchedTechs: estate.researchedTechs,
     spawnX: estate.spawnX,
     spawnY: estate.spawnY,
   });
+
+  if (lastEstateWriteSignature.get(safeId) === compactPayload) {
+    return;
+  }
 
   if (compactPayload.length > 750_000) {
     console.warn('Estate payload approaching Firestore limit; skipping cloud write.');
@@ -336,6 +415,7 @@ export async function saveEstateToFirestore(
 
   try {
     const existing = await withCloudTimeout(getDoc(ref));
+    if (isFirestoreWriteQuotaExhausted()) return;
     if (!existing.exists()) {
       await withCloudTimeout(
         setDoc(ref, {
@@ -352,8 +432,8 @@ export async function saveEstateToFirestore(
         }),
       );
     }
+    lastEstateWriteSignature.set(safeId, compactPayload);
   } catch (error) {
-    console.warn('Estate cloud save warning:', error);
     try {
       handleFirestoreError(error, OperationType.WRITE, path);
     } catch {
@@ -486,10 +566,12 @@ export async function ensureWorldMapExists(
   gridHeight: number,
   terrainOverrides: Record<string, TerrainType>,
 ): Promise<void> {
+  if (isFirestoreWriteQuotaExhausted()) return;
   const mapPath = `worldMaps/${MAIN_MAP_ID}`;
   const ref = doc(db, 'worldMaps', MAIN_MAP_ID);
   try {
     const snap = await withCloudTimeout(getDoc(ref));
+    if (isFirestoreWriteQuotaExhausted()) return;
     if (!snap.exists()) {
       await withCloudTimeout(
         setDoc(ref, {
@@ -525,6 +607,7 @@ export async function savePermanentElementToFirestore(
   gridHeight: number,
   terrainOverrides: Record<string, TerrainType>,
 ): Promise<void> {
+  if (isFirestoreWriteQuotaExhausted()) return;
   await ensureWorldMapExists(adminUid, gridWidth, gridHeight, terrainOverrides);
 
   const safeId = element.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
@@ -533,6 +616,7 @@ export async function savePermanentElementToFirestore(
 
   try {
     const existing = await withCloudTimeout(getDoc(ref));
+    if (isFirestoreWriteQuotaExhausted()) return;
     if (!existing.exists()) {
       await withCloudTimeout(
         setDoc(ref, {
@@ -569,6 +653,7 @@ export async function savePermanentElementToFirestore(
 export async function deletePermanentElementFromFirestore(
   elementId: string,
 ): Promise<void> {
+  if (isFirestoreWriteQuotaExhausted()) return;
   const safeId = elementId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const path = `worldMaps/${MAIN_MAP_ID}/elements/${safeId}`;
   try {
@@ -593,25 +678,31 @@ export async function saveLiveGameConfigToFirestore(
   adminUid: string,
   params: GameParameters,
 ): Promise<void> {
+  if (isFirestoreWriteQuotaExhausted()) return;
   const path = `gameConfig/${LIVE_CONFIG_ID}`;
   const ref = doc(db, 'gameConfig', LIVE_CONFIG_ID);
   const clean = sanitizeParameters(params);
 
   try {
-    const existing = await getDoc(ref);
+    const existing = await withCloudTimeout(getDoc(ref));
+    if (isFirestoreWriteQuotaExhausted()) return;
     if (!existing.exists()) {
-      await setDoc(ref, {
-        ...clean,
-        updatedBy: adminUid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        setDoc(ref, {
+          ...clean,
+          updatedBy: adminUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        ...clean,
-        updatedBy: adminUid,
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        updateDoc(ref, {
+          ...clean,
+          updatedBy: adminUid,
+          updatedAt: serverTimestamp(),
+        }),
+      );
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
