@@ -139,6 +139,60 @@ export function saveEstateToBrowser(estate: SavedEstateSnapshot): void {
   }
 }
 
+const CLOUD_OP_TIMEOUT_MS = 3200;
+
+function withCloudTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs = CLOUD_OP_TIMEOUT_MS,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      reject(new Error('Cloud operation timed out'));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        globalThis.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        globalThis.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function normalizeSavedRegionId(
+  rawRegionId: unknown,
+  sectorId?: string,
+): GlobalRegionId {
+  const secDef = sectorId ? getSectorById(sectorId) : undefined;
+  if (secDef?.regionId) return secDef.regionId;
+  const clean = String(rawRegionId ?? '').trim().toLowerCase();
+  if (clean === 'kartli') return 'shida_kartli';
+  if (clean === 'meskheti') return 'samtskhe_javakheti';
+  if (clean === 'racha' || clean === 'lechkhumi') return 'racha_lechkhumi';
+  if (clean === 'tusheti' || clean === 'khevsureti') return 'mtskheta_mtianeti';
+  const validRegions: readonly GlobalRegionId[] = [
+    'adjara',
+    'guria',
+    'samegrelo',
+    'abkhazia',
+    'svaneti',
+    'racha_lechkhumi',
+    'imereti',
+    'samtskhe_javakheti',
+    'shida_kartli',
+    'kvemo_kartli',
+    'mtskheta_mtianeti',
+    'kakheti',
+  ];
+  if ((validRegions as readonly string[]).includes(clean)) {
+    return clean as GlobalRegionId;
+  }
+  return DEFAULT_REGION_ID;
+}
+
 export function loadEstateFromBrowser(sectorId: string): SavedEstateSnapshot | null {
   try {
     const raw = window.localStorage.getItem(`${LOCAL_ESTATE_PREFIX}${sectorId}`);
@@ -147,7 +201,10 @@ export function loadEstateFromBrowser(sectorId: string): SavedEstateSnapshot | n
     if (!parsed || typeof parsed !== 'object' || parsed.sectorId !== sectorId) {
       return null;
     }
-    return parsed;
+    return {
+      ...parsed,
+      regionId: normalizeSavedRegionId(parsed.regionId, sectorId),
+    };
   } catch {
     return null;
   }
@@ -160,7 +217,7 @@ export async function loadAllGlobalSectorsFromFirestore(): Promise<
   const result: Record<string, GlobalSectorRecord> = {};
   try {
     const q = query(collection(db, 'globalSectors'), limit(100));
-    const snap = await getDocs(q);
+    const snap = await withCloudTimeout(getDocs(q));
     snap.forEach((docSnap) => {
       const d = docSnap.data();
       const sectorId = String(d.sectorId ?? docSnap.id);
@@ -169,7 +226,7 @@ export async function loadAllGlobalSectorsFromFirestore(): Promise<
       const uCount = Number(d.unitsCount ?? 0);
       result[sectorId] = {
         sectorId,
-        regionId: String(d.regionId ?? DEFAULT_REGION_ID) as GlobalRegionId,
+        regionId: normalizeSavedRegionId(d.regionId, sectorId),
         sectorName: secDef?.name ?? sectorId,
         ownerUid: String(d.ownerUid ?? ''),
         ownerName: String(d.ownerName ?? ''),
@@ -201,7 +258,7 @@ export async function claimOrUpdateGlobalSectorInFirestore(
 
   const payload = {
     sectorId: safeId,
-    regionId: record.regionId,
+    regionId: normalizeSavedRegionId(record.regionId, safeId),
     ownerUid: record.ownerUid || '',
     ownerName: (record.ownerName || 'ფეოდალი').slice(0, 80),
     ownerColor:
@@ -215,21 +272,30 @@ export async function claimOrUpdateGlobalSectorInFirestore(
   };
 
   try {
-    const existing = await getDoc(ref);
+    const existing = await withCloudTimeout(getDoc(ref));
     if (!existing.exists()) {
-      await setDoc(ref, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        setDoc(ref, {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        ...payload,
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        updateDoc(ref, {
+          ...payload,
+          updatedAt: serverTimestamp(),
+        }),
+      );
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    console.warn('Global sector cloud sync warning:', error);
+    try {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } catch {
+      // Do not block UI flow when cloud write fails or times out
+    }
   }
 }
 
@@ -258,7 +324,7 @@ export async function saveEstateToFirestore(
 
   const baseFields = {
     sectorId: safeId,
-    regionId: estate.regionId,
+    regionId: normalizeSavedRegionId(estate.regionId, safeId),
     ownerUid: estate.ownerUid,
     ownerName: estate.ownerName.slice(0, 80),
     mapWidth: Math.max(24, Math.min(256, Math.round(estate.mapWidth))),
@@ -269,21 +335,30 @@ export async function saveEstateToFirestore(
   };
 
   try {
-    const existing = await getDoc(ref);
+    const existing = await withCloudTimeout(getDoc(ref));
     if (!existing.exists()) {
-      await setDoc(ref, {
-        ...baseFields,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        setDoc(ref, {
+          ...baseFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        ...baseFields,
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        updateDoc(ref, {
+          ...baseFields,
+          updatedAt: serverTimestamp(),
+        }),
+      );
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    console.warn('Estate cloud save warning:', error);
+    try {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } catch {
+      // Do not block UI flow when cloud save fails or times out
+    }
   }
 }
 
@@ -293,7 +368,7 @@ export async function loadEstateFromFirestore(
   const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
   const path = `estates/${safeId}`;
   try {
-    const snap = await getDoc(doc(db, 'estates', safeId));
+    const snap = await withCloudTimeout(getDoc(doc(db, 'estates', safeId)), 2400);
     if (!snap.exists()) return null;
     const d = snap.data();
     const parsed =
@@ -309,7 +384,7 @@ export async function loadEstateFromFirestore(
         : [];
     return {
       sectorId: resolvedId,
-      regionId: String(d.regionId ?? DEFAULT_REGION_ID) as GlobalRegionId,
+      regionId: normalizeSavedRegionId(d.regionId, resolvedId),
       sectorName: secDef?.name ?? resolvedId,
       ownerUid: String(d.ownerUid ?? ''),
       ownerName: String(d.ownerName ?? 'ფეოდალი'),
@@ -357,7 +432,7 @@ export async function loadPermanentWorldFromFirestore(): Promise<{
   const mapPath = `worldMaps/${MAIN_MAP_ID}`;
   let meta: WorldMapMeta | null = null;
   try {
-    const metaSnap = await getDoc(doc(db, 'worldMaps', MAIN_MAP_ID));
+    const metaSnap = await withCloudTimeout(getDoc(doc(db, 'worldMaps', MAIN_MAP_ID)));
     if (metaSnap.exists()) {
       const d = metaSnap.data();
       meta = {
@@ -380,7 +455,7 @@ export async function loadPermanentWorldFromFirestore(): Promise<{
       where('entityType', 'in', ['building', 'unit']),
       limit(250),
     );
-    const snap = await getDocs(q);
+    const snap = await withCloudTimeout(getDocs(q));
     snap.forEach((docSnap) => {
       const d = docSnap.data();
       elements.push({
@@ -414,25 +489,29 @@ export async function ensureWorldMapExists(
   const mapPath = `worldMaps/${MAIN_MAP_ID}`;
   const ref = doc(db, 'worldMaps', MAIN_MAP_ID);
   try {
-    const snap = await getDoc(ref);
+    const snap = await withCloudTimeout(getDoc(ref));
     if (!snap.exists()) {
-      await setDoc(ref, {
-        name: 'ქართლის სამეფო',
-        gridWidth,
-        gridHeight,
-        terrainOverrides,
-        updatedBy: adminUid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        setDoc(ref, {
+          name: 'ქართლის სამეფო',
+          gridWidth,
+          gridHeight,
+          terrainOverrides,
+          updatedBy: adminUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        gridWidth,
-        gridHeight,
-        terrainOverrides,
-        updatedBy: adminUid,
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        updateDoc(ref, {
+          gridWidth,
+          gridHeight,
+          terrainOverrides,
+          updatedBy: adminUid,
+          updatedAt: serverTimestamp(),
+        }),
+      );
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, mapPath);
@@ -453,30 +532,34 @@ export async function savePermanentElementToFirestore(
   const ref = doc(db, 'worldMaps', MAIN_MAP_ID, 'elements', safeId);
 
   try {
-    const existing = await getDoc(ref);
+    const existing = await withCloudTimeout(getDoc(ref));
     if (!existing.exists()) {
-      await setDoc(ref, {
-        id: safeId,
-        moduleId: element.moduleId,
-        entityType: element.entityType,
-        faction: element.faction,
-        gender: element.gender,
-        gridX: Math.round(element.gridX),
-        gridY: Math.round(element.gridY),
-        createdBy: adminUid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        setDoc(ref, {
+          id: safeId,
+          moduleId: element.moduleId,
+          entityType: element.entityType,
+          faction: element.faction,
+          gender: element.gender,
+          gridX: Math.round(element.gridX),
+          gridY: Math.round(element.gridY),
+          createdBy: adminUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     } else {
-      await updateDoc(ref, {
-        moduleId: element.moduleId,
-        entityType: element.entityType,
-        faction: element.faction,
-        gender: element.gender,
-        gridX: Math.round(element.gridX),
-        gridY: Math.round(element.gridY),
-        updatedAt: serverTimestamp(),
-      });
+      await withCloudTimeout(
+        updateDoc(ref, {
+          moduleId: element.moduleId,
+          entityType: element.entityType,
+          faction: element.faction,
+          gender: element.gender,
+          gridX: Math.round(element.gridX),
+          gridY: Math.round(element.gridY),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -489,7 +572,7 @@ export async function deletePermanentElementFromFirestore(
   const safeId = elementId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const path = `worldMaps/${MAIN_MAP_ID}/elements/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'worldMaps', MAIN_MAP_ID, 'elements', safeId));
+    await withCloudTimeout(deleteDoc(doc(db, 'worldMaps', MAIN_MAP_ID, 'elements', safeId)));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -498,7 +581,7 @@ export async function deletePermanentElementFromFirestore(
 export async function loadLiveGameConfigFromFirestore(): Promise<GameParameters | null> {
   const path = `gameConfig/${LIVE_CONFIG_ID}`;
   try {
-    const snap = await getDoc(doc(db, 'gameConfig', LIVE_CONFIG_ID));
+    const snap = await withCloudTimeout(getDoc(doc(db, 'gameConfig', LIVE_CONFIG_ID)));
     if (!snap.exists()) return null;
     return sanitizeParameters(snap.data() as Partial<GameParameters>);
   } catch (error) {

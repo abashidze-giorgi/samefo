@@ -647,16 +647,18 @@ export default function App() {
   }, [selectedIds, snapshot.entities]);
 
   // Global Map Handlers: Open, Claim, Enter Home, Launch Raid, Retreat
-  const handleOpenGlobalMap = async () => {
-    if (!isRaiding) {
-      await persistOwnEstate({ toCloud: true, notify: false });
-    }
+  const handleOpenGlobalMap = () => {
     setPendingBuildModuleId(null);
     setPendingRallyBuildingId(null);
+    setPendingPatrolMode(false);
     setSelectedIds(new Set());
     setScreen('global_map');
-    void refreshGlobalSectors();
     tacticalAudio.play('click');
+
+    if (!isRaiding) {
+      void persistOwnEstate({ toCloud: true, notify: false });
+    }
+    void refreshGlobalSectors();
   };
 
   const handleClaimSector = async (sector: GlobalSectorDef) => {
@@ -670,20 +672,9 @@ export default function App() {
       setRaidAlert(null);
       saveMyClaimedSectorId(user.uid, sector.id);
 
-      const saved = await loadBestSavedEstate(sector.id);
-      await claimOrUpdateGlobalSectorInFirestore({
-        sectorId: sector.id,
-        regionId: sector.regionId,
-        sectorName: sector.name,
-        ownerUid: user.uid,
-        ownerName,
-        houseColor: currentPlayer?.color ?? '#3B82F6',
-        buildingsCount: 1,
-        unitsCount: 4,
-        defensePower: 30,
-        underRaid: false,
-        updatedAtMs: Date.now(),
-      }).catch(() => {});
+      const saved = await loadBestSavedEstate(sector.id).catch(() =>
+        loadEstateFromBrowser(sector.id),
+      );
 
       sendCommand({
         type: 'estate:enter',
@@ -696,6 +687,20 @@ export default function App() {
       setScreen('world');
       showToast(`თქვენ დაიკავეთ სექცია „${sector.name}“.`);
       tacticalAudio.play('save');
+
+      void claimOrUpdateGlobalSectorInFirestore({
+        sectorId: sector.id,
+        regionId: sector.regionId,
+        sectorName: sector.name,
+        ownerUid: user.uid,
+        ownerName,
+        houseColor: currentPlayer?.color ?? '#3B82F6',
+        buildingsCount: 1,
+        unitsCount: 4,
+        defensePower: 30,
+        underRaid: false,
+        updatedAtMs: Date.now(),
+      }).catch(() => {});
     } finally {
       setGlobalMapBusy(false);
     }
@@ -710,7 +715,9 @@ export default function App() {
       if (raidAlert?.sectorId === sector.id) {
         setRaidAlert(null);
       }
-      const saved = await loadBestSavedEstate(sector.id);
+      const saved = await loadBestSavedEstate(sector.id).catch(() =>
+        loadEstateFromBrowser(sector.id),
+      );
       sendCommand({
         type: 'estate:enter',
         sectorId: sector.id,
@@ -733,10 +740,12 @@ export default function App() {
     setGlobalMapBusy(true);
     try {
       if (!isRaiding) {
-        await persistOwnEstate({ toCloud: true, notify: false });
+        void persistOwnEstate({ toCloud: true, notify: false });
       }
-      // Pull target player's saved estate from Firestore so raid happens on their real built base!
-      const targetEstate = await loadEstateFromFirestore(targetSector.id);
+      // Pull target player's saved estate from Firestore (bounded by timeout) so raid happens on their real built base
+      const targetEstate = await loadEstateFromFirestore(targetSector.id).catch(
+        () => loadEstateFromBrowser(targetSector.id),
+      );
 
       setIsRaiding(true);
       setActiveSectorId(targetSector.id);
@@ -744,6 +753,7 @@ export default function App() {
       setSelectedIds(new Set());
       setPendingBuildModuleId(null);
       setPendingRallyBuildingId(null);
+      setPendingPatrolMode(false);
 
       sendCommand({
         type: 'estate:raid',
@@ -764,10 +774,13 @@ export default function App() {
     if (!user) return;
     const homeId = mySectorId || DEFAULT_SECTOR_ID;
     const homeDef = getSectorById(homeId);
-    const homeEstate = await loadBestSavedEstate(homeId);
+    const homeEstate = await loadBestSavedEstate(homeId).catch(() =>
+      loadEstateFromBrowser(homeId),
+    );
     setIsRaiding(false);
     setActiveSectorId(homeId);
     setSelectedIds(new Set());
+    setPendingPatrolMode(false);
     sendCommand({
       type: 'estate:retreat',
       homeSectorId: homeId,
