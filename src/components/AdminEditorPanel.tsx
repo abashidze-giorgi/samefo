@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   MapPin,
   Sliders,
@@ -10,17 +10,33 @@ import {
   RefreshCw,
   HardDrive,
   X,
+  Plus,
+  ArrowLeft,
+  ChevronRight,
+  Lock,
 } from 'lucide-react';
 import {
+  BuildingUpgradeLevelParam,
   GameParameters,
   PermanentMapElement,
+  PrerequisiteRule,
   RESOURCE_IDS,
   TERRAIN_TYPES,
+  TechnologyEffectKind,
+  TechnologyParam,
   TerrainType,
+  UpgradeEffectKind,
   WorkerGender,
 } from '../core/types.ts';
 import { EntityRegistry } from '../core/registry/entityRegistry.ts';
-import { getDefaultParameters } from '../core/parameters.ts';
+import {
+  TECH_EFFECT_LABELS,
+  UPGRADE_EFFECT_LABELS,
+  createEmptyResources,
+  formatUpgradeEffectsSummary,
+  getDefaultParameters,
+  getEffectiveBuildingUpgradeLevels,
+} from '../core/parameters.ts';
 
 export type EditorToolMode = 'place_entity' | 'paint_terrain' | 'delete_entity';
 
@@ -33,11 +49,22 @@ export interface EditorSelectionState {
   terrain: TerrainType;
 }
 
+type ParamSectionId =
+  | 'general'
+  | 'mapgen'
+  | 'resources'
+  | 'buildings'
+  | 'units'
+  | 'technologies'
+  | 'modifiers';
+
 interface AdminEditorPanelProps {
   parameters: GameParameters;
   permanentElements: PermanentMapElement[];
   editorState: EditorSelectionState;
   savingBusy: boolean;
+  mapEditorEnabled: boolean;
+  onToggleMapEditor: (enabled: boolean) => void;
   onChangeEditorState: (next: EditorSelectionState) => void;
   onDeletePermanentElement: (elementId: string) => Promise<void>;
   onSaveParameters: (nextParams: GameParameters) => Promise<void>;
@@ -47,13 +74,37 @@ interface AdminEditorPanelProps {
   onOpenStorageManager?: () => void;
   syncingAssets?: boolean;
   onClose?: () => void;
+  onExitEditorMode?: () => void;
 }
+
+const PARAM_TABS: Array<{ id: ParamSectionId; label: string }> = [
+  { id: 'general', label: 'ლიმიტები' },
+  { id: 'mapgen', label: 'რუკა / გენერაცია' },
+  { id: 'resources', label: 'რესურსები' },
+  { id: 'buildings', label: 'შენობები' },
+  { id: 'units', label: 'იუნიტები' },
+  { id: 'technologies', label: 'გამოგონებები' },
+  { id: 'modifiers', label: 'პროცენტები' },
+];
+
+const UNIT_BRANCH_LABELS: Record<
+  'civilian' | 'infantry' | 'ranged' | 'cavalry' | 'siege',
+  string
+> = {
+  civilian: 'სამოქალაქო (გლეხი)',
+  infantry: 'ქვეითი',
+  ranged: 'მსროლელი',
+  cavalry: 'მხედრობა',
+  siege: 'ალყის მანქანა',
+};
 
 export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
   parameters,
   permanentElements,
   editorState,
   savingBusy,
+  mapEditorEnabled,
+  onToggleMapEditor,
   onChangeEditorState,
   onDeletePermanentElement,
   onSaveParameters,
@@ -63,21 +114,62 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
   onOpenStorageManager,
   syncingAssets = false,
   onClose,
+  onExitEditorMode,
 }) => {
-  const [tab, setTab] = useState<'map' | 'params'>('map');
-  const [paramSection, setParamSection] = useState<
-    'general' | 'mapgen' | 'resources' | 'buildings' | 'units' | 'technologies' | 'modifiers'
-  >('general');
+  const [paramSection, setParamSection] = useState<ParamSectionId>('general');
   const [draft, setDraft] = useState<GameParameters>(() =>
     JSON.parse(JSON.stringify(parameters)),
   );
   const [dirty, setDirty] = useState(false);
+
+  // Selected entity keys inside list->detail views
+  const [selectedResourceId, setSelectedResourceId] = useState(RESOURCE_IDS[0]);
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string>(() => {
+    const keys = Object.keys(parameters.buildings);
+    return keys.includes('samamasakhliso') ? 'samamasakhliso' : keys[0] ?? '';
+  });
+  const [selectedUpgradeLevel, setSelectedUpgradeLevel] = useState<number>(2);
+  const [selectedUnitId, setSelectedUnitId] = useState<string>(() => {
+    const keys = Object.keys(parameters.units);
+    return keys[0] ?? '';
+  });
+  const [selectedTechId, setSelectedTechId] = useState<string>(() => {
+    const keys = Object.keys(parameters.technologies ?? {});
+    return keys[0] ?? '';
+  });
+  const [techBuildingFilter, setTechBuildingFilter] = useState<string>('all');
 
   useEffect(() => {
     if (!dirty) {
       setDraft(JSON.parse(JSON.stringify(parameters)));
     }
   }, [parameters, dirty]);
+
+  const buildingIds = useMemo(() => Object.keys(draft.buildings), [draft.buildings]);
+  const unitIds = useMemo(() => Object.keys(draft.units), [draft.units]);
+  const allTechIds = useMemo(
+    () => Object.keys(draft.technologies ?? {}),
+    [draft.technologies],
+  );
+
+  // Ensure valid selection keys when draft changes
+  useEffect(() => {
+    if (!draft.buildings[selectedBuildingId] && buildingIds.length > 0) {
+      setSelectedBuildingId(buildingIds[0]);
+    }
+  }, [draft.buildings, selectedBuildingId, buildingIds]);
+
+  useEffect(() => {
+    if (!draft.units[selectedUnitId] && unitIds.length > 0) {
+      setSelectedUnitId(unitIds[0]);
+    }
+  }, [draft.units, selectedUnitId, unitIds]);
+
+  useEffect(() => {
+    if (!draft.technologies?.[selectedTechId]) {
+      setSelectedTechId(allTechIds[0] ?? '');
+    }
+  }, [draft.technologies, selectedTechId, allTechIds]);
 
   const updateDraft = (updater: (next: GameParameters) => void) => {
     setDraft((prev) => {
@@ -110,88 +202,130 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const allBuildings = EntityRegistry.listBuildings();
-  const allUnits = EntityRegistry.listUnits();
+  const handleCreateTech = (hostBuildingId?: string) => {
+    const targetBId = hostBuildingId || buildingIds[0] || 'samamasakhliso';
+    const newId = `tech_${Date.now().toString(36)}_${Math.floor(Math.random() * 99)}`;
+    const newTech: TechnologyParam = {
+      id: newId,
+      name: 'ახალი გამოგონება',
+      description: 'გამოგონების აღწერა.',
+      buildingModuleId: targetBId,
+      requiredBuildingLevel: 1,
+      researchTimeSec: 20,
+      cost: {
+        food: 0,
+        wood: 120,
+        stone: 60,
+        iron: 40,
+        gold: 80,
+        coal: 0,
+      },
+      effectKind: 'attack_percent',
+      value: 10,
+      requirements: [],
+    };
+    updateDraft((d) => {
+      if (!d.technologies) d.technologies = {};
+      d.technologies[newId] = newTech;
+    });
+    setParamSection('technologies');
+    setTechBuildingFilter('all');
+    setSelectedTechId(newId);
+  };
 
-  return (
-    <aside className="w-full lg:w-[390px] shrink-0 h-full bg-[#24201B] border-l border-[#C89B3C]/30 flex flex-col overflow-hidden">
-      {/* Admin top tab switcher */}
-      <div className="p-3 border-b border-[#DAC8A8]/15 bg-[#1D1915] space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-display text-sm font-bold text-[#C89B3C]">
-            ადმინ-რედაქტორი
-          </span>
-          <div className="flex items-center gap-1.5">
-            {onOpenStorageManager && (
-              <button
-                type="button"
-                onClick={onOpenStorageManager}
-                title="ლოკალური OPFS დისკის საცავის მართვა"
-                className="inline-flex items-center gap-1 py-1 px-2 rounded bg-[#2E2923] hover:bg-[#3A342C] text-[11px] text-[#D6C9B4] hover:text-[#F2E9D8] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <HardDrive className="w-3 h-3 text-[#C89B3C] shrink-0" />
-                <span>დისკი</span>
-              </button>
-            )}
-            {onCheckAssetUpdates ? (
-              <button
-                type="button"
-                disabled={syncingAssets}
-                onClick={() => void onCheckAssetUpdates()}
-                title="ლოკალური რესურსებისა და ქეშის განახლება"
-                className="inline-flex items-center gap-1 py-1 px-2 rounded bg-[#2E2923] hover:bg-[#3A342C] text-[11px] text-[#C89B3C] hover:text-[#F2E9D8] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 shrink-0 ${syncingAssets ? 'animate-spin' : ''}`}
-                />
-                <span>{syncingAssets ? 'განახლება...' : 'განახლება'}</span>
-              </button>
-            ) : (
-              <span className="text-[11px] text-[#B8AA92]">მუდმივი შენახვა</span>
-            )}
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                title="რუკაზე დაბრუნება"
-                className="lg:hidden p-1.5 rounded text-[#B8AA92] hover:text-[#F2E9D8] hover:bg-[#2E2923] transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
+  const handleDeleteTech = (techId: string) => {
+    updateDraft((d) => {
+      if (d.technologies) {
+        delete d.technologies[techId];
+        for (const other of Object.values(d.technologies)) {
+          if (other.requirements) {
+            other.requirements = other.requirements.filter(
+              (r) => !(r.kind === 'tech' && r.techId === techId),
+            );
+          }
+        }
+      }
+      for (const b of Object.values(d.buildings)) {
+        if (b.requirements) {
+          b.requirements = b.requirements.filter(
+            (r) => !(r.kind === 'tech' && r.techId === techId),
+          );
+        }
+        if (b.upgradeLevels) {
+          for (const ul of b.upgradeLevels) {
+            ul.requirements = (ul.requirements ?? []).filter(
+              (r) => !(r.kind === 'tech' && r.techId === techId),
+            );
+          }
+        }
+      }
+    });
+  };
+
+  const syncBuildingRequiresStrings = (
+    b: GameParameters['buildings'][string],
+  ) => {
+    const reqBuildings = (b.requirements ?? [])
+      .filter(
+        (r): r is Extract<PrerequisiteRule, { kind: 'building' }> =>
+          r.kind === 'building',
+      )
+      .map((r) => r.buildingId);
+    b.requiresBuildings = Array.from(new Set(reqBuildings));
+  };
+
+  const allRegistryBuildings = EntityRegistry.listBuildings();
+  const allRegistryUnits = EntityRegistry.listUnits();
+
+  // ============================================================================
+  // COMPACT SIDEBAR MODE: MAP EDITOR ACTIVE (mapEditorEnabled === true)
+  // ============================================================================
+  if (mapEditorEnabled) {
+    return (
+      <aside className="w-full lg:w-[370px] shrink-0 h-full bg-[#24201B] border-l border-[#C89B3C]/35 flex flex-col overflow-hidden">
+        <div className="p-3 border-b border-[#DAC8A8]/15 bg-[#1D1915] space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <MapPin className="w-4 h-4 text-[#C89B3C] shrink-0" />
+              <span className="font-display text-sm font-bold text-[#C89B3C] truncate">
+                რუკის რედაქტორი
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenStorageManager && (
+                <button
+                  type="button"
+                  onClick={onOpenStorageManager}
+                  title="ლოკალური დისკის საცავის მართვა"
+                  className="inline-flex items-center gap-1 py-1 px-2 rounded bg-[#2E2923] hover:bg-[#3A342C] text-[11px] text-[#D6C9B4] hover:text-[#F2E9D8] transition-colors cursor-pointer"
+                >
+                  <HardDrive className="w-3 h-3 text-[#C89B3C]" />
+                  <span>დისკი</span>
+                </button>
+              )}
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  title="დახურვა"
+                  className="lg:hidden p-1 rounded text-[#B8AA92] hover:text-[#F2E9D8] hover:bg-[#2E2923] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
-        </div>
 
-        <div className="grid grid-cols-2 gap-1 bg-[#161310] p-1 rounded">
           <button
             type="button"
-            onClick={() => setTab('map')}
-            className={`py-1.5 px-2 text-xs font-semibold rounded flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-              tab === 'map'
-                ? 'bg-[#C89B3C] text-[#1A1612]'
-                : 'text-[#B8AA92] hover:text-[#F2E9D8]'
-            }`}
+            onClick={() => onToggleMapEditor(false)}
+            className="w-full py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/50 text-xs font-semibold text-[#F7E7B8] flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
-            <MapPin className="w-3.5 h-3.5" />
-            <span>რუკის რედაქტორი</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('params')}
-            className={`py-1.5 px-2 text-xs font-semibold rounded flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-              tab === 'params'
-                ? 'bg-[#C89B3C] text-[#1A1612]'
-                : 'text-[#B8AA92] hover:text-[#F2E9D8]'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>პარამეტრები</span>
+            <ArrowLeft className="w-3.5 h-3.5 text-[#C89B3C]" />
+            <span>პარამეტრების მენიუზე დაბრუნება</span>
           </button>
         </div>
-      </div>
 
-      {/* TAB 1: MAP EDITOR */}
-      {tab === 'map' && (
         <div className="flex-1 overflow-y-auto p-4 space-y-5">
           {/* Tool selection */}
           <div className="grid grid-cols-3 gap-1.5">
@@ -240,7 +374,6 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
 
           {editorState.tool === 'place_entity' && (
             <div className="space-y-4">
-              {/* Faction picker */}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-[#C89B3C]">
                   ფრაქცია
@@ -272,13 +405,12 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                 </div>
               </div>
 
-              {/* Buildings palette */}
               <div className="space-y-1.5">
                 <div className="text-xs font-semibold text-[#B8AA92]">
                   შენობების მოდულები
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {allBuildings.map((b) => {
+                  {allRegistryBuildings.map((b) => {
                     const bParam = b.getParams(parameters);
                     if (!bParam) return null;
                     const active =
@@ -311,13 +443,12 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                 </div>
               </div>
 
-              {/* Units palette */}
               <div className="space-y-1.5">
                 <div className="text-xs font-semibold text-[#B8AA92]">
                   იუნიტების მოდულები
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {allUnits.map((u) => {
+                  {allRegistryUnits.map((u) => {
                     const uParam = u.getParams(parameters);
                     if (!uParam) return null;
                     const active =
@@ -350,7 +481,6 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                 </div>
               </div>
 
-              {/* Gender selector when placing worker */}
               {editorState.entityType === 'unit' &&
                 editorState.moduleId === 'worker' && (
                   <div className="space-y-1.5">
@@ -410,15 +540,6 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       <div className="text-[11px] text-[#8E8270] font-numeric mt-0.5">
                         სიჩქარე {t.speedModifierPercent}% · დაცვა +
                         {t.defenseModifierPercent}%
-                        {t.gatherResource
-                          ? ` · ${parameters.resources[t.gatherResource].name} +${t.gatherAmount}`
-                          : tId === 'gold_deposit'
-                            ? ' · მხოლოდ ოქროს მაღარო'
-                            : tId === 'coal_deposit'
-                              ? ' · მხოლოდ ნახშირის მაღარო'
-                              : tId === 'iron_deposit'
-                                ? ' · მხოლოდ რკინის მაღარო'
-                                : ''}
                       </div>
                     </button>
                   );
@@ -434,7 +555,6 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
             </div>
           )}
 
-          {/* Persisted Permanent Elements List */}
           <div className="pt-3 border-t border-[#DAC8A8]/15 space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-[#F2E9D8]">
@@ -483,7 +603,6 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
             )}
           </div>
 
-          {/* Admin test reset helper */}
           <div className="pt-3 border-t border-[#DAC8A8]/15">
             <button
               type="button"
@@ -491,47 +610,143 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
               className="w-full py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5 text-[#C89B3C]" />
-              <span>ჩემი სესიის განულება (0 შენობა, {parameters.general.startingWorkersCount} გლეხი)</span>
+              <span>
+                ჩემი სესიის განულება (0 შენობა,{' '}
+                {parameters.general.startingWorkersCount} გლეხი)
+              </span>
             </button>
           </div>
         </div>
-      )}
+      </aside>
+    );
+  }
 
-      {/* TAB 2: LIVE GAME PARAMETERS EDITOR */}
-      {tab === 'params' && (
-        <div className="flex-1 flex flex-col overflow-hidden">
-          {/* Sub-section bar */}
-          <div className="px-3 py-2 border-b border-[#DAC8A8]/12 flex items-center gap-1 overflow-x-auto bg-[#1E1B17]">
-            {(
-              [
-                { id: 'general', label: 'ლიმიტები' },
-                { id: 'mapgen', label: 'რუკა / გენერაცია' },
-                { id: 'resources', label: 'რესურსები' },
-                { id: 'buildings', label: 'შენობები' },
-                { id: 'units', label: 'იუნიტები' },
-                { id: 'technologies', label: 'გამოგონებები' },
-                { id: 'modifiers', label: 'პროცენტები' },
-              ] as const
-            ).map((sec) => (
-              <button
-                key={sec.id}
-                type="button"
-                onClick={() => setParamSection(sec.id)}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded whitespace-nowrap cursor-pointer transition-colors ${
-                  paramSection === sec.id
-                    ? 'bg-[#2E2923] text-[#C89B3C]'
-                    : 'text-[#B8AA92] hover:text-[#F2E9D8]'
-                }`}
-              >
-                {sec.label}
-              </button>
-            ))}
-          </div>
+  // ============================================================================
+  // CENTERED NEAR-FULLSCREEN MODAL MODE: PARAMETERS WORKBENCH (DEFAULT)
+  // ============================================================================
+  const selectedBuilding = draft.buildings[selectedBuildingId];
+  const buildingLevels = selectedBuilding
+    ? getEffectiveBuildingUpgradeLevels(selectedBuilding, draft.modifiers)
+    : [];
+  const activeLevelDef: BuildingUpgradeLevelParam | null =
+    buildingLevels.find((u) => u.level === selectedUpgradeLevel) ??
+    buildingLevels[0] ??
+    null;
 
-          {/* Parameter inputs */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {paramSection === 'general' && (
-              <div className="space-y-3">
+  const selectedUnit = draft.units[selectedUnitId];
+  const selectedTech = draft.technologies?.[selectedTechId];
+
+  const filteredTechIds = allTechIds.filter((tId) => {
+    if (techBuildingFilter === 'all') return true;
+    return draft.technologies?.[tId]?.buildingModuleId === techBuildingFilter;
+  });
+
+  const hostedTechsInSelectedBuilding = allTechIds.filter(
+    (tId) => draft.technologies?.[tId]?.buildingModuleId === selectedBuildingId,
+  );
+
+  return (
+    <section className="w-full max-w-[1380px] h-[90dvh] bg-[#1E1A16] border border-[#C89B3C]/40 rounded-lg flex flex-col overflow-hidden shadow-2xl">
+      {/* Top Modal Bar */}
+      <header className="px-4 py-3 border-b border-[#DAC8A8]/15 bg-[#171411] flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Sliders className="w-4 h-4 text-[#C89B3C] shrink-0" />
+          <span className="font-display text-sm sm:text-base font-bold text-[#C89B3C] truncate">
+            ადმინისტრირება და თამაშის პარამეტრები
+          </span>
+          {dirty && (
+            <span className="text-[11px] font-semibold text-[#FACC15] border border-[#FACC15]/40 px-2 py-0.5 rounded whitespace-nowrap">
+              შეუნახავი ცვლილებები
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onToggleMapEditor(true)}
+            className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/50 text-xs font-semibold text-[#F7E7B8] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <MapPin className="w-3.5 h-3.5 text-[#C89B3C]" />
+            <span>რუკის რედაქტორის ჩართვა</span>
+          </button>
+
+          {onOpenStorageManager && (
+            <button
+              type="button"
+              onClick={onOpenStorageManager}
+              className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded bg-[#24201B] hover:bg-[#302A23] border border-[#DAC8A8]/18 text-xs text-[#D6C9B4] hover:text-[#F2E9D8] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <HardDrive className="w-3.5 h-3.5 text-[#C89B3C]" />
+              <span>დისკი</span>
+            </button>
+          )}
+
+          {onCheckAssetUpdates && (
+            <button
+              type="button"
+              disabled={syncingAssets}
+              onClick={() => void onCheckAssetUpdates()}
+              className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded bg-[#24201B] hover:bg-[#302A23] border border-[#DAC8A8]/18 text-xs text-[#C89B3C] hover:text-[#F2E9D8] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${syncingAssets ? 'animate-spin' : ''}`}
+              />
+              <span>{syncingAssets ? 'განახლება...' : 'ქეში'}</span>
+            </button>
+          )}
+
+          {onExitEditorMode && (
+            <button
+              type="button"
+              onClick={onExitEditorMode}
+              title="თამაშის რეჟიმში დაბრუნება"
+              className="inline-flex items-center gap-1 py-1.5 px-3 rounded bg-[#24201B] hover:bg-[#3A2222] border border-[#DAC8A8]/20 text-xs font-semibold text-[#F2E9D8] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>დახურვა</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Primary Section Tabs */}
+      <nav className="px-4 py-2 border-b border-[#DAC8A8]/15 bg-[#191612] flex items-center gap-1.5 overflow-x-auto shrink-0">
+        {PARAM_TABS.map((sec) => {
+          const active = paramSection === sec.id;
+          return (
+            <button
+              key={sec.id}
+              type="button"
+              onClick={() => setParamSection(sec.id)}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded border whitespace-nowrap cursor-pointer transition-colors ${
+                active
+                  ? 'bg-[#C89B3C] border-[#E5B942] text-[#1A1612]'
+                  : 'bg-[#231F1A] border-[#DAC8A8]/12 text-[#B8AA92] hover:text-[#F2E9D8] hover:border-[#DAC8A8]/30'
+              }`}
+            >
+              {sec.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* TAB: GENERAL & LIMITS */}
+        {paramSection === 'general' && (
+          <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+            <div className="max-w-5xl mx-auto space-y-6">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#C89B3C]">
+                  ზოგადი პარამეტრები და ლიმიტები
+                </h2>
+                <p className="text-xs text-[#A89B86] mt-0.5">
+                  საწყისი პირობები, კამერის მასშტაბირება, დიპლომატიური ფერები და რაოდენობრივი შეზღუდვები.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-[#DAC8A8]/12 pt-5">
                 <TextField
                   label="თამაშის დასახელება"
                   value={draft.general.gameTitle}
@@ -553,120 +768,13 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   }
                 />
                 <NumberField
-                  label="იუნიტების ზომის კოეფიციენტი"
-                  value={draft.general.unitVisualScale ?? 1}
-                  min={0.5}
-                  max={2}
-                  step={0.05}
+                  label="საწყისი მოსახლეობის ლიმიტი (სახლების გარეშე)"
+                  value={draft.general.basePopulationCap}
+                  min={3}
+                  max={100}
                   onChange={(v) =>
                     updateDraft((d) => {
-                      d.general.unitVisualScale = v;
-                    })
-                  }
-                />
-                <NumberField
-                  label="იუნიტების მინ. დისტანცია (უჯრა)"
-                  value={draft.general.unitMinSpacing ?? 0.42}
-                  min={0.2}
-                  max={1.2}
-                  step={0.05}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.general.unitMinSpacing = v;
-                    })
-                  }
-                />
-                <NumberField
-                  label="დარბაზში ჩაბარების დაყოვნება (წმ)"
-                  value={draft.general.darbaziDropoffDurationSec ?? 1}
-                  min={0.2}
-                  max={5}
-                  step={0.1}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.general.darbaziDropoffDurationSec = v;
-                    })
-                  }
-                />
-                <div className="pt-2 border-t border-[#DAC8A8]/12 space-y-2">
-                  <div className="text-xs font-semibold text-[#C89B3C]">
-                    კამერის ზუმი და შენობების ფიზიკა
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <NumberField
-                      label="Zoom Out (მინ.)"
-                      value={draft.general.minZoom ?? 0.45}
-                      min={0.2}
-                      max={1.5}
-                      step={0.05}
-                      onChange={(v) =>
-                        updateDraft((d) => {
-                          d.general.minZoom = v;
-                          if ((d.general.maxZoom ?? 2.5) < v + 0.2) {
-                            d.general.maxZoom = Number((v + 0.2).toFixed(2));
-                          }
-                        })
-                      }
-                    />
-                    <NumberField
-                      label="Zoom In (მაქს.)"
-                      value={draft.general.maxZoom ?? 2.5}
-                      min={0.8}
-                      max={5}
-                      step={0.1}
-                      onChange={(v) =>
-                        updateDraft((d) => {
-                          d.general.maxZoom = v;
-                        })
-                      }
-                    />
-                    <NumberField
-                      label="საწყისი ზუმი"
-                      value={draft.general.defaultZoom ?? 1}
-                      min={0.2}
-                      max={5}
-                      step={0.05}
-                      onChange={(v) =>
-                        updateDraft((d) => {
-                          d.general.defaultZoom = v;
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <NumberField
-                      label="შენობის კოლიზიის მასშტაბი"
-                      value={draft.general.buildingCollisionScale ?? 0.72}
-                      min={0.4}
-                      max={1}
-                      step={0.02}
-                      onChange={(v) =>
-                        updateDraft((d) => {
-                          d.general.buildingCollisionScale = v;
-                        })
-                      }
-                    />
-                    <NumberField
-                      label="შენობების დაშორება (უჯრა)"
-                      value={draft.general.buildingMinSpacingTiles ?? 1}
-                      min={0}
-                      max={4}
-                      onChange={(v) =>
-                        updateDraft((d) => {
-                          d.general.buildingMinSpacingTiles = v;
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-                <NumberField
-                  label="შეკეთების სიჩქარე (HP/წმ)"
-                  value={draft.general.repairHpPerSecond}
-                  min={1}
-                  max={200}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.general.repairHpPerSecond = v;
+                      d.general.basePopulationCap = v;
                     })
                   }
                 />
@@ -682,17 +790,6 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   }
                 />
                 <NumberField
-                  label="საწყისი მოსახლეობის ლიმიტი (სახლების გარეშე)"
-                  value={draft.general.basePopulationCap}
-                  min={3}
-                  max={100}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.general.basePopulationCap = v;
-                    })
-                  }
-                />
-                <NumberField
                   label="მაქს. იუნიტები (აბსოლუტური ზღვარი)"
                   value={draft.limits.maxTotalUnitsPerPlayer}
                   min={5}
@@ -703,87 +800,226 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                     })
                   }
                 />
+                <NumberField
+                  label="შეკეთების სიჩქარე (HP/წმ)"
+                  value={draft.general.repairHpPerSecond}
+                  min={1}
+                  max={200}
+                  onChange={(v) =>
+                    updateDraft((d) => {
+                      d.general.repairHpPerSecond = v;
+                    })
+                  }
+                />
+              </div>
 
-                <div className="pt-2 border-t border-[#DAC8A8]/12 space-y-2">
+              <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                <div className="text-xs font-semibold text-[#C89B3C]">
+                  კამერა, მასშტაბი და ფიზიკა
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <NumberField
+                    label="იუნიტების ზომა"
+                    value={draft.general.unitVisualScale ?? 1}
+                    min={0.5}
+                    max={2}
+                    step={0.05}
+                    onChange={(v) =>
+                      updateDraft((d) => {
+                        d.general.unitVisualScale = v;
+                      })
+                    }
+                  />
+                  <NumberField
+                    label="იუნიტების მინ. დისტანცია"
+                    value={draft.general.unitMinSpacing ?? 0.42}
+                    min={0.2}
+                    max={1.2}
+                    step={0.05}
+                    onChange={(v) =>
+                      updateDraft((d) => {
+                        d.general.unitMinSpacing = v;
+                      })
+                    }
+                  />
+                  <NumberField
+                    label="დარბაზში ჩაბარება (წმ)"
+                    value={draft.general.darbaziDropoffDurationSec ?? 1}
+                    min={0.2}
+                    max={5}
+                    step={0.1}
+                    onChange={(v) =>
+                      updateDraft((d) => {
+                        d.general.darbaziDropoffDurationSec = v;
+                      })
+                    }
+                  />
+                  <NumberField
+                    label="შენობების დაშორება (უჯრა)"
+                    value={draft.general.buildingMinSpacingTiles ?? 1}
+                    min={0}
+                    max={4}
+                    onChange={(v) =>
+                      updateDraft((d) => {
+                        d.general.buildingMinSpacingTiles = v;
+                      })
+                    }
+                  />
+                  <NumberField
+                    label="Zoom Out (მინ.)"
+                    value={draft.general.minZoom ?? 0.45}
+                    min={0.2}
+                    max={1.5}
+                    step={0.05}
+                    onChange={(v) =>
+                      updateDraft((d) => {
+                        d.general.minZoom = v;
+                        if ((d.general.maxZoom ?? 2.5) < v + 0.2) {
+                          d.general.maxZoom = Number((v + 0.2).toFixed(2));
+                        }
+                      })
+                    }
+                  />
+                  <NumberField
+                    label="Zoom In (მაქს.)"
+                    value={draft.general.maxZoom ?? 2.5}
+                    min={0.8}
+                    max={5}
+                    step={0.1}
+                    onChange={(v) =>
+                      updateDraft((d) => {
+                        d.general.maxZoom = v;
+                      })
+                    }
+                  />
+                  <NumberField
+                    label="საწყისი ზუმი"
+                    value={draft.general.defaultZoom ?? 1}
+                    min={0.2}
+                    max={5}
+                    step={0.05}
+                    onChange={(v) =>
+                      updateDraft((d) => {
+                        d.general.defaultZoom = v;
+                      })
+                    }
+                  />
+                  <NumberField
+                    label="კოლიზიის მასშტაბი"
+                    value={draft.general.buildingCollisionScale ?? 0.72}
+                    min={0.4}
+                    max={1}
+                    step={0.02}
+                    onChange={(v) =>
+                      updateDraft((d) => {
+                        d.general.buildingCollisionScale = v;
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                <div className="text-xs font-semibold text-[#C89B3C]">
+                  დიპლომატიური ფერები
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {(
+                    [
+                      { key: 'ownColor', label: 'საკუთარი' },
+                      { key: 'allyColor', label: 'მოკავშირე' },
+                      { key: 'enemyColor', label: 'მტერი' },
+                      { key: 'neutralColor', label: 'ნეიტრალური' },
+                    ] as const
+                  ).map((item) => (
+                    <label
+                      key={item.key}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded bg-[#14120F] border border-[#DAC8A8]/15 text-xs text-[#D6C9B4]"
+                    >
+                      <span>{item.label}</span>
+                      <input
+                        type="color"
+                        value={draft.factions[item.key]}
+                        onChange={(e) =>
+                          updateDraft((d) => {
+                            d.factions[item.key] = e.target.value;
+                          })
+                        }
+                        className="w-6 h-5 bg-transparent cursor-pointer border-0"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="space-y-3">
                   <div className="text-xs font-semibold text-[#C89B3C]">
-                    დიპლომატიური ფერები (დროშები და ჩარჩოები)
+                    მაქსიმალური რაოდენობა შენობების მიხედვით
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(
-                      [
-                        { key: 'ownColor', label: 'საკუთარი' },
-                        { key: 'allyColor', label: 'მოკავშირე' },
-                        { key: 'enemyColor', label: 'მტერი' },
-                        { key: 'neutralColor', label: 'ნეიტრალური' },
-                      ] as const
-                    ).map((item) => (
-                      <label key={item.key} className="flex items-center justify-between gap-2 p-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/15 text-[11px] text-[#D6C9B4]">
-                        <span>{item.label}</span>
-                        <input
-                          type="color"
-                          value={draft.factions[item.key]}
-                          onChange={(e) =>
-                            updateDraft((d) => {
-                              d.factions[item.key] = e.target.value;
-                            })
-                          }
-                          className="w-6 h-5 bg-transparent cursor-pointer border-0"
-                        />
-                      </label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {buildingIds.map((bId) => (
+                      <NumberField
+                        key={bId}
+                        label={draft.buildings[bId].shortName}
+                        value={draft.limits.maxBuildingCounts[bId] ?? 10}
+                        min={0}
+                        max={100}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.limits.maxBuildingCounts[bId] = v;
+                          })
+                        }
+                      />
                     ))}
                   </div>
                 </div>
 
-                <div className="pt-2 border-t border-[#DAC8A8]/12 space-y-2">
-                  <div className="text-xs font-semibold text-[#C89B3C]">
-                    მაქსიმალური რაოდენობა შენობების მიხედვით
-                  </div>
-                  {Object.keys(draft.buildings).map((bId) => (
-                    <NumberField
-                      key={bId}
-                      label={draft.buildings[bId].shortName}
-                      value={draft.limits.maxBuildingCounts[bId] ?? 10}
-                      min={0}
-                      max={100}
-                      onChange={(v) =>
-                        updateDraft((d) => {
-                          d.limits.maxBuildingCounts[bId] = v;
-                        })
-                      }
-                    />
-                  ))}
-                </div>
-
-                <div className="pt-2 border-t border-[#DAC8A8]/12 space-y-2">
+                <div className="space-y-3">
                   <div className="text-xs font-semibold text-[#C89B3C]">
                     მაქსიმალური რაოდენობა იუნიტების მიხედვით
                   </div>
-                  {Object.keys(draft.units).map((uId) => (
-                    <NumberField
-                      key={uId}
-                      label={draft.units[uId].name}
-                      value={draft.limits.maxUnitCounts[uId] ?? 20}
-                      min={0}
-                      max={200}
-                      onChange={(v) =>
-                        updateDraft((d) => {
-                          d.limits.maxUnitCounts[uId] = v;
-                        })
-                      }
-                    />
-                  ))}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {unitIds.map((uId) => (
+                      <NumberField
+                        key={uId}
+                        label={draft.units[uId].name}
+                        value={draft.limits.maxUnitCounts[uId] ?? 20}
+                        min={0}
+                        max={200}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.limits.maxUnitCounts[uId] = v;
+                          })
+                        }
+                      />
+                    ))}
+                  </div>
                 </div>
               </div>
-            )}
+            </div>
+          </div>
+        )}
 
-            {paramSection === 'mapgen' && draft.mapGeneration && (
-              <div className="space-y-3.5">
-                {/* Map Dimensions & Presets */}
-                <div className="p-2.5 rounded bg-[#1B1814] border border-[#DAC8A8]/15 space-y-2">
+        {/* TAB: MAP GENERATION */}
+        {paramSection === 'mapgen' && draft.mapGeneration && (
+          <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+            <div className="max-w-5xl mx-auto space-y-6">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#C89B3C]">
+                  რუკის ზომა და პროცედურული გენერაცია
+                </h2>
+                <p className="text-xs text-[#A89B86] mt-0.5">
+                  რუკის განზომილება, Seed, ტყეები, ქვის კარიერები, საბადოები და ფერმის მარაგი.
+                </p>
+              </div>
+
+              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="space-y-3">
                   <div className="text-xs font-semibold text-[#C89B3C]">
                     ლოკალური რუკის ზომა (უჯრები)
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-3">
                     <NumberField
                       label="სიგანე (24–256)"
                       value={draft.general.mapWidth}
@@ -791,7 +1027,10 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       max={256}
                       onChange={(v) =>
                         updateDraft((d) => {
-                          d.general.mapWidth = Math.max(24, Math.min(256, Math.round(v)));
+                          d.general.mapWidth = Math.max(
+                            24,
+                            Math.min(256, Math.round(v)),
+                          );
                         })
                       }
                     />
@@ -802,7 +1041,10 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       max={256}
                       onChange={(v) =>
                         updateDraft((d) => {
-                          d.general.mapHeight = Math.max(24, Math.min(256, Math.round(v)));
+                          d.general.mapHeight = Math.max(
+                            24,
+                            Math.min(256, Math.round(v)),
+                          );
                         })
                       }
                     />
@@ -818,8 +1060,9 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                             d.general.mapHeight = sz;
                           })
                         }
-                        className={`flex-1 py-1 rounded text-[11px] font-numeric font-semibold cursor-pointer border transition-colors ${
-                          draft.general.mapWidth === sz && draft.general.mapHeight === sz
+                        className={`flex-1 py-1.5 rounded text-xs font-numeric font-semibold cursor-pointer border transition-colors ${
+                          draft.general.mapWidth === sz &&
+                          draft.general.mapHeight === sz
                             ? 'bg-[#C89B3C] text-[#1A1612] border-[#E5B942]'
                             : 'bg-[#24201B] text-[#B8AA92] border-[#DAC8A8]/15 hover:text-[#F2E9D8]'
                         }`}
@@ -830,12 +1073,11 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Seed & Starter Clearing */}
-                <div className="p-2.5 rounded bg-[#1B1814] border border-[#DAC8A8]/15 space-y-2">
+                <div className="space-y-3">
                   <div className="text-xs font-semibold text-[#C89B3C]">
                     საწყისი Seed და ცენტრალური მოედანი
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-3">
                     <NumberField
                       label="რუკის Seed"
                       value={draft.mapGeneration.seed}
@@ -854,17 +1096,53 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       max={28}
                       onChange={(v) =>
                         updateDraft((d) => {
-                          d.mapGeneration.starterClearingRadius = Math.max(5, Math.min(28, Math.round(v)));
+                          d.mapGeneration.starterClearingRadius = Math.max(
+                            5,
+                            Math.min(28, Math.round(v)),
+                          );
                         })
                       }
                     />
                   </div>
+                  {onRegenerateMap && (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={savingBusy}
+                        onClick={() => {
+                          setDirty(false);
+                          void onRegenerateMap(draft, draft.mapGeneration.seed);
+                        }}
+                        className="py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/45 text-xs font-semibold text-[#F7E7B8] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-[#C89B3C]" />
+                        <span>ამ Seed-ით გენერაცია</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingBusy}
+                        onClick={() => {
+                          const rnd = Math.floor(1000 + Math.random() * 899999);
+                          updateDraft((d) => {
+                            d.mapGeneration.seed = rnd;
+                          });
+                          setDirty(false);
+                          void onRegenerateMap(draft, rnd);
+                        }}
+                        className="py-2 px-3 rounded bg-[#9E2A2B] hover:bg-[#B83234] text-xs font-bold text-[#F2E9D8] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>ახალი რანდომ რუკა</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
+              </div>
 
-                {/* Forest Clusters Min-Max */}
-                <div className="p-2.5 rounded bg-[#1B1814] border border-[#DAC8A8]/15 space-y-2">
+              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-[#86EFAC]">
-                    ტყის კორომები (რანდომ დიაპაზონი Min–Max)
+                    ტყის კორომები (Min–Max)
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <NumberField
@@ -890,7 +1168,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       }
                     />
                     <NumberField
-                      label="ზომა Min (უჯრა)"
+                      label="ზომა Min"
                       value={draft.mapGeneration.forestClusters.minSize}
                       min={1}
                       max={140}
@@ -901,7 +1179,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       }
                     />
                     <NumberField
-                      label="ზომა Max (უჯრა)"
+                      label="ზომა Max"
                       value={draft.mapGeneration.forestClusters.maxSize}
                       min={1}
                       max={140}
@@ -914,8 +1192,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Quarry Clusters Min-Max */}
-                <div className="p-2.5 rounded bg-[#1B1814] border border-[#DAC8A8]/15 space-y-2">
+                <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-[#D6D3D1]">
                     ქვის კარიერები (Min–Max)
                   </div>
@@ -943,7 +1220,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       }
                     />
                     <NumberField
-                      label="ზომა Min (უჯრა)"
+                      label="ზომა Min"
                       value={draft.mapGeneration.quarryClusters.minSize}
                       min={1}
                       max={80}
@@ -954,7 +1231,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       }
                     />
                     <NumberField
-                      label="ზომა Max (უჯრა)"
+                      label="ზომა Max"
                       value={draft.mapGeneration.quarryClusters.maxSize}
                       min={1}
                       max={80}
@@ -967,8 +1244,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Hill Clusters Min-Max */}
-                <div className="p-2.5 rounded bg-[#1B1814] border border-[#DAC8A8]/15 space-y-2">
+                <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-[#BEF264]">
                     ბორცვები და მაღლობები (Min–Max)
                   </div>
@@ -1019,11 +1295,12 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                     />
                   </div>
                 </div>
+              </div>
 
-                {/* Ore Deposit Ranges (Gold / Iron / Coal) */}
-                <div className="p-2.5 rounded bg-[#1B1814] border border-[#DAC8A8]/15 space-y-2">
+              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-[#FACC15]">
-                    მადნის საბადოების რაოდენობა (Min–Max)
+                    მადნის საბადოები (Min–Max)
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <NumberField
@@ -1095,8 +1372,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Depletable Tile Reserves & Farm Exhaustion */}
-                <div className="p-2.5 rounded bg-[#1B1814] border border-[#DAC8A8]/15 space-y-2">
+                <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-[#FDBA74]">
                     მილევადი რესურსები და ფერმის მარაგი
                   </div>
@@ -1145,8 +1421,6 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         })
                       }
                     />
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#DAC8A8]/10">
                     <NumberField
                       label="ფერმის მარაგი"
                       value={draft.mapGeneration.farmEconomy.initialFoodReserve}
@@ -1170,7 +1444,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       }
                     />
                     <NumberField
-                      label="დრო (წმ)"
+                      label="დათესვის დრო (წმ)"
                       value={draft.mapGeneration.farmEconomy.reseedTimeSec}
                       min={1}
                       max={60}
@@ -1182,552 +1456,1584 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                     />
                     <NumberField
                       label="ძებნის ინტერვალი (წმ)"
-                      value={draft.mapGeneration.farmEconomy.farmRetryIntervalSec ?? 5}
+                      value={
+                        draft.mapGeneration.farmEconomy.farmRetryIntervalSec ?? 5
+                      }
                       min={1}
                       max={60}
                       onChange={(v) =>
                         updateDraft((d) => {
-                          if (!d.mapGeneration.farmEconomy) {
-                            d.mapGeneration.farmEconomy = {} as any;
-                          }
                           d.mapGeneration.farmEconomy.farmRetryIntervalSec = v;
                         })
                       }
                     />
                   </div>
                 </div>
-
-                {/* Regenerate Map Buttons */}
-                {onRegenerateMap && (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={savingBusy}
-                      onClick={() => {
-                        setDirty(false);
-                        void onRegenerateMap(draft, draft.mapGeneration.seed);
-                      }}
-                      className="py-2 px-2.5 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/45 text-xs font-semibold text-[#F7E7B8] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 text-[#C89B3C]" />
-                      <span>ამ Seed-ით გენერაცია</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingBusy}
-                      onClick={() => {
-                        const rnd = Math.floor(1000 + Math.random() * 899999);
-                        updateDraft((d) => {
-                          d.mapGeneration.seed = rnd;
-                        });
-                        setDirty(false);
-                        void onRegenerateMap(draft, rnd);
-                      }}
-                      className="py-2 px-2.5 rounded bg-[#9E2A2B] hover:bg-[#B83234] text-xs font-bold text-[#F2E9D8] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>ახალი რანდომ რუკა</span>
-                    </button>
-                  </div>
-                )}
               </div>
-            )}
+            </div>
+          </div>
+        )}
 
-            {paramSection === 'resources' && (
-              <div className="space-y-3">
-                <div className="text-[11px] text-[#B8AA92] leading-relaxed">
-                  მოპოვების სიჩქარე (ერთ./წმ) ერთიანი წყაროა როგორც გლეხებისთვის (ხე, ქვა, ფერმა), ისე მაღაროსთვის (რკინა, ოქრო, ნახშირი).
-                </div>
+        {/* TAB: RESOURCES (List Buttons -> Detail Card) */}
+        {paramSection === 'resources' && (
+          <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+            <div className="w-full md:w-[250px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] overflow-y-auto p-3 space-y-1.5">
+              <div className="px-1 pb-1 text-[11px] font-semibold text-[#A89B86]">
+                რესურსების ჩამონათვალი
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-1 gap-1.5">
                 {RESOURCE_IDS.map((resId) => {
-                  const sourceHint =
-                    resId === 'food'
-                      ? 'გლეხები · ფერმა'
-                      : resId === 'wood'
-                        ? 'გლეხები · ტყე'
-                        : resId === 'stone'
-                          ? 'გლეხები · ქვის კარიერი'
-                          : 'მაღარო (შახტა)';
+                  const res = draft.resources[resId];
+                  const active = selectedResourceId === resId;
                   return (
-                    <div
+                    <button
                       key={resId}
-                      className="p-3 rounded bg-[#1E1B17] space-y-2 border border-[#DAC8A8]/10"
+                      type="button"
+                      onClick={() => setSelectedResourceId(resId)}
+                      className={`w-full px-3 py-2 rounded border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                        active
+                          ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8]'
+                          : 'bg-[#1D1915] border-[#DAC8A8]/12 text-[#B8AA92] hover:text-[#F2E9D8] hover:border-[#DAC8A8]/30'
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className="font-semibold"
-                          style={{ color: draft.resources[resId].color }}
-                        >
-                          {draft.resources[resId].name}
+                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          style={{ backgroundColor: res.color }}
+                        />
+                        <span className="text-xs font-semibold truncate">
+                          {res.name}
                         </span>
-                        <span className="text-[#8E8270]">{sourceHint}</span>
                       </div>
-                      <TextField
-                        label={`დასახელება (${resId})`}
-                        value={draft.resources[resId].name}
-                        onChange={(v) =>
-                          updateDraft((d) => {
-                            d.resources[resId].name = v;
-                          })
-                        }
-                      />
-                      <div className="grid grid-cols-2 gap-2">
-                        <NumberField
-                          label="საწყისი რაოდენობა"
-                          value={draft.resources[resId].startingAmount}
-                          min={0}
-                          max={50000}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.resources[resId].startingAmount = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="მოპოვების სიჩქარე (ერთ./წმ)"
-                          value={draft.resources[resId].gatherSpeedPerSec}
-                          min={0.1}
-                          max={200}
-                          step={0.1}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.resources[resId].gatherSpeedPerSec = v;
-                            })
-                          }
-                        />
-                      </div>
-                    </div>
+                      <span className="text-[11px] font-numeric text-[#8E8270] shrink-0">
+                        {res.startingAmount}
+                      </span>
+                    </button>
                   );
                 })}
               </div>
-            )}
+            </div>
 
-            {paramSection === 'buildings' && (
-              <div className="space-y-4">
-                {Object.keys(draft.buildings).map((bId) => {
-                  const b = draft.buildings[bId];
-                  return (
-                    <div
-                      key={bId}
-                      className="p-3 rounded bg-[#1E1B17] space-y-2.5 border border-[#DAC8A8]/10"
-                    >
-                      <div className="text-xs font-semibold text-[#C89B3C]">
-                        {b.shortName} ({bId})
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-[#1B1814]">
+              {(() => {
+                const res = draft.resources[selectedResourceId];
+                const sourceHint =
+                  selectedResourceId === 'food'
+                    ? 'მოიპოვება გლეხებით ფერმიდან'
+                    : selectedResourceId === 'wood'
+                      ? 'მოიპოვება გლეხებით ტყიდან'
+                      : selectedResourceId === 'stone'
+                        ? 'მოიპოვება გლეხებით ქვის კარიერიდან'
+                        : 'მოიპოვება შესაბამისი მაღაროთი (შახტით) საბადოზე';
+
+                return (
+                  <div className="max-w-3xl space-y-6">
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className="w-3.5 h-3.5 rounded-xs shrink-0"
+                            style={{ backgroundColor: res.color }}
+                          />
+                          <h2 className="font-display text-lg font-bold text-[#F2E9D8]">
+                            {res.name}
+                          </h2>
+                        </div>
+                        <p className="text-xs text-[#A89B86] mt-1">
+                          {sourceHint} · იდენტიფიკატორი:{' '}
+                          <span className="font-numeric text-[#D6C9B4]">
+                            {selectedResourceId}
+                          </span>
+                        </p>
                       </div>
+                    </div>
+
+                    <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <TextField
-                        label="სრული სახელი"
-                        value={b.name}
+                        label="დასახელება"
+                        value={res.name}
                         onChange={(v) =>
                           updateDraft((d) => {
-                            d.buildings[bId].name = v;
+                            d.resources[selectedResourceId].name = v;
                           })
                         }
                       />
-                      <div className="grid grid-cols-3 gap-2">
-                        <NumberField
-                          label="HP"
-                          value={b.maxHp}
-                          min={50}
-                          max={5000}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].maxHp = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="დაცვა"
-                          value={b.baseDefense}
-                          min={0}
-                          max={100}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].baseDefense = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="დრო (წმ)"
-                          value={b.buildTimeSec}
-                          min={1}
-                          max={300}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].buildTimeSec = v;
-                            })
-                          }
-                        />
-                      </div>
+                      <label className="block space-y-1">
+                        <span className="block text-[11px] text-[#B8AA92]">
+                          ფერი ინტერფეისში
+                        </span>
+                        <div className="flex items-center gap-2 px-2.5 py-1 rounded bg-[#14120F] border border-[#DAC8A8]/18">
+                          <input
+                            type="color"
+                            value={res.color}
+                            onChange={(e) =>
+                              updateDraft((d) => {
+                                d.resources[selectedResourceId].color =
+                                  e.target.value;
+                              })
+                            }
+                            className="w-7 h-6 bg-transparent cursor-pointer border-0"
+                          />
+                          <span className="text-xs font-numeric text-[#D6C9B4]">
+                            {res.color}
+                          </span>
+                        </div>
+                      </label>
 
-                      <div className="grid grid-cols-4 gap-1.5">
-                        <NumberField
-                          label="სიგანე (W)"
-                          value={b.footprintW}
-                          min={1}
-                          max={5}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].footprintW = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="სიგრძე (H)"
-                          value={b.footprintH}
-                          min={1}
-                          max={5}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].footprintH = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="მასშტ. (×H)"
-                          value={b.visualScale}
-                          min={1.5}
-                          max={10}
-                          step={0.1}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].visualScale = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="+მოსახლ."
-                          value={b.populationBonus}
-                          min={0}
-                          max={50}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].populationBonus = v;
-                            })
-                          }
-                        />
-                      </div>
+                      <NumberField
+                        label="საწყისი რაოდენობა (თამაშის დაწყებისას)"
+                        value={res.startingAmount}
+                        min={0}
+                        max={50000}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.resources[selectedResourceId].startingAmount = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="მოპოვების სიჩქარე (ერთეული / წმ)"
+                        value={res.gatherSpeedPerSec}
+                        min={0.1}
+                        max={200}
+                        step={0.1}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.resources[selectedResourceId].gatherSpeedPerSec = v;
+                          })
+                        }
+                      />
+                    </div>
 
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <NumberField
-                          label="მაქს. დონე"
-                          value={b.maxLevel}
-                          min={1}
-                          max={5}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].maxLevel = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="განვით. (წმ)"
-                          value={b.upgradeTimeSec}
-                          min={2}
-                          max={180}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].upgradeTimeSec = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="+HP/დონე %"
-                          value={b.hpBonusPerLevelPercent}
-                          min={0}
-                          max={200}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.buildings[bId].hpBonusPerLevelPercent = v;
-                            })
-                          }
-                        />
-                      </div>
+                    <div className="border-t border-[#DAC8A8]/12 pt-4 text-xs text-[#A89B86] leading-relaxed">
+                      მოპოვების სიჩქარე ერთიანი წყაროა როგორც გლეხებისთვის (ხე, ქვა, ფერმა),
+                      ისე მაღაროსთვის (რკინა, ოქრო, ნახშირი).
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        )}
 
-                      <div className="text-[11px] text-[#B8AA92] pt-1">
-                        ღირებულება (6 რესურსი):
+        {/* TAB: BUILDINGS (List Buttons -> Full Card + Dynamic Level Cards + Inventions) */}
+        {paramSection === 'buildings' && (
+          <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+            <div className="w-full md:w-[250px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] overflow-y-auto p-3 space-y-1.5">
+              <div className="px-1 pb-1 text-[11px] font-semibold text-[#A89B86]">
+                შენობების ჩამონათვალი ({buildingIds.length})
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-1 gap-1.5">
+                {buildingIds.map((bId) => {
+                  const b = draft.buildings[bId];
+                  const active = selectedBuildingId === bId;
+                  const bLevels = getEffectiveBuildingUpgradeLevels(
+                    b,
+                    draft.modifiers,
+                  );
+                  const maxLvl =
+                    bLevels.length > 0
+                      ? Math.max(1, ...bLevels.map((l) => l.level))
+                      : Math.max(1, b.maxLevel || 1);
+                  return (
+                    <button
+                      key={bId}
+                      type="button"
+                      onClick={() => {
+                        setSelectedBuildingId(bId);
+                        const nextLevels = getEffectiveBuildingUpgradeLevels(
+                          draft.buildings[bId],
+                          draft.modifiers,
+                        );
+                        setSelectedUpgradeLevel(nextLevels[0]?.level ?? 2);
+                      }}
+                      className={`w-full px-3 py-2 rounded border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                        active
+                          ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8]'
+                          : 'bg-[#1D1915] border-[#DAC8A8]/12 text-[#B8AA92] hover:text-[#F2E9D8] hover:border-[#DAC8A8]/30'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">
+                          {b.shortName}
+                        </div>
+                        <div className="text-[10px] text-[#8E8270] font-numeric">
+                          HP {b.maxHp} · დონე 1–{maxLvl}
+                        </div>
                       </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {RESOURCE_IDS.map((rid) => (
+                      <ChevronRight className="w-3.5 h-3.5 text-[#8E8270] shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-[#1B1814]">
+              {selectedBuilding ? (
+                <div className="max-w-4xl space-y-6">
+                  {/* Card Header */}
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-lg font-bold text-[#F2E9D8]">
+                        {selectedBuilding.name}
+                      </h2>
+                      <div className="text-xs text-[#A89B86] mt-0.5 font-numeric">
+                        მოდული: {selectedBuildingId} · მაქს. დონე:{' '}
+                        {buildingLevels.length > 0
+                          ? Math.max(...buildingLevels.map((l) => l.level))
+                          : 1}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 1: Core Properties */}
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-4">
+                    <div className="text-xs font-semibold text-[#C89B3C]">
+                      ძირითადი მახასიათებლები
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <TextField
+                        label="სრული სახელი"
+                        value={selectedBuilding.name}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].name = v;
+                          })
+                        }
+                      />
+                      <TextField
+                        label="მოკლე სახელი"
+                        value={selectedBuilding.shortName}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].shortName = v;
+                          })
+                        }
+                      />
+                    </div>
+                    <TextAreaField
+                      label="აღწერა"
+                      value={selectedBuilding.description}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.buildings[selectedBuildingId].description = v;
+                        })
+                      }
+                    />
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <NumberField
+                        label="სიცოცხლე (HP)"
+                        value={selectedBuilding.maxHp}
+                        min={50}
+                        max={10000}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].maxHp = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="დაცვა"
+                        value={selectedBuilding.baseDefense}
+                        min={0}
+                        max={200}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].baseDefense = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="მშენებლობის დრო (წმ)"
+                        value={selectedBuilding.buildTimeSec}
+                        min={1}
+                        max={300}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].buildTimeSec = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="მაქს. რაოდენობა რუკაზე"
+                        value={
+                          draft.limits.maxBuildingCounts[selectedBuildingId] ?? 10
+                        }
+                        min={0}
+                        max={100}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.limits.maxBuildingCounts[selectedBuildingId] = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="სიგანე (უჯრა)"
+                        value={selectedBuilding.footprintW}
+                        min={1}
+                        max={5}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].footprintW = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="სიგრძე (უჯრა)"
+                        value={selectedBuilding.footprintH}
+                        min={1}
+                        max={5}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].footprintH = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="ვიზუალური მასშტაბი (×H)"
+                        value={selectedBuilding.visualScale}
+                        min={1.5}
+                        max={10}
+                        step={0.1}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].visualScale = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="+მოსახლეობა (დონე 1)"
+                        value={selectedBuilding.populationBonus}
+                        min={0}
+                        max={100}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].populationBonus = v;
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-6 pt-1">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#D6C9B4] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedBuilding.isDropoff)}
+                          onChange={(e) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].isDropoff =
+                                e.target.checked;
+                            })
+                          }
+                          className="accent-[#C89B3C] cursor-pointer"
+                        />
+                        <span>რესურსების ჩაბარების პუნქტი (Dropoff)</span>
+                      </label>
+
+                      {(selectedBuilding.extractsResources?.length ?? 0) > 0 && (
+                        <div className="flex items-center gap-3">
                           <NumberField
-                            key={rid}
-                            label={draft.resources[rid].name}
-                            value={b.cost[rid]}
-                            min={0}
-                            max={10000}
+                            label="წარმოების ციკლი (წმ)"
+                            value={selectedBuilding.productionCycleSec}
+                            min={1}
+                            max={60}
                             onChange={(v) =>
                               updateDraft((d) => {
-                                d.buildings[bId].cost[rid] = v;
+                                d.buildings[
+                                  selectedBuildingId
+                                ].productionCycleSec = v;
                               })
                             }
                           />
-                        ))}
-                      </div>
-
-                      {(b.extractsResources?.length ?? 0) > 0 && (
-                        <div className="pt-1.5 border-t border-[#DAC8A8]/10 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#B8AA92]">
-                            <span>მოსაპოვებელი რესურსები („რესურსები“ სიჩქარით)</span>
-                          </div>
-                          <div className="grid grid-cols-2 gap-2 items-end">
-                            <NumberField
-                              label="ციკლი (წმ)"
-                              value={b.productionCycleSec}
-                              min={1}
-                              max={60}
-                              onChange={(v) =>
-                                updateDraft((d) => {
-                                  d.buildings[bId].productionCycleSec = v;
-                                })
-                              }
-                            />
-                            <div className="text-[11px] text-[#D6C9B4] font-numeric pb-1.5">
-                              {b.extractsResources!.map((rid) => {
-                                const r = draft.resources[rid];
-                                const perCycle = Math.max(
-                                  1,
-                                  Math.round(r.gatherSpeedPerSec * b.productionCycleSec),
-                                );
-                                return `${r.name}: ${r.gatherSpeedPerSec.toFixed(1)}/წმ (+${perCycle})`;
-                              }).join(' · ')}
-                            </div>
-                          </div>
                         </div>
                       )}
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                  </div>
 
-            {paramSection === 'units' && (
-              <div className="space-y-4">
-                {Object.keys(draft.units).map((uId) => {
-                  const u = draft.units[uId];
-                  return (
-                    <div
-                      key={uId}
-                      className="p-3 rounded bg-[#1E1B17] space-y-2.5 border border-[#DAC8A8]/10"
-                    >
-                      <TextField
-                        label={`დასახელება (${uId})`}
-                        value={u.name}
-                        onChange={(v) =>
-                          updateDraft((d) => {
-                            d.units[uId].name = v;
-                          })
-                        }
-                      />
-                      <div className="grid grid-cols-2 gap-2">
+                  {/* Section 2: Construction Cost */}
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div className="text-xs font-semibold text-[#C89B3C]">
+                      მშენებლობის ღირებულება (6 რესურსი)
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
+                      {RESOURCE_IDS.map((rid) => (
                         <NumberField
-                          label="სიცოცხლე (HP)"
-                          value={u.maxHp}
-                          min={10}
-                          max={2000}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.units[uId].maxHp = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="შეტევა"
-                          value={u.baseAttack}
-                          min={1}
-                          max={500}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.units[uId].baseAttack = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="დაცვა"
-                          value={u.baseDefense}
+                          key={rid}
+                          label={draft.resources[rid].name}
+                          value={selectedBuilding.cost[rid]}
                           min={0}
-                          max={100}
+                          max={20000}
                           onChange={(v) =>
                             updateDraft((d) => {
-                              d.units[uId].baseDefense = v;
+                              d.buildings[selectedBuildingId].cost[rid] = v;
                             })
                           }
                         />
-                        <NumberField
-                          label="სიჩქარე"
-                          value={u.baseSpeed}
-                          step={0.1}
-                          min={0.3}
-                          max={10}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.units[uId].baseSpeed = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="მანძილი"
-                          value={u.attackRange}
-                          step={0.1}
-                          min={0.8}
-                          max={10}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.units[uId].attackRange = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="წვრთნა (წმ)"
-                          value={u.trainTimeSec}
-                          min={1}
-                          max={120}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.units[uId].trainTimeSec = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="ტვირთამწეობა"
-                          value={u.carryCapacity}
-                          min={0}
-                          max={500}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.units[uId].carryCapacity = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="საჭირო დონე"
-                          value={u.requiredBuildingLevel}
-                          min={1}
-                          max={5}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.units[uId].requiredBuildingLevel = v;
-                            })
-                          }
-                        />
-                      </div>
+                      ))}
+                    </div>
+                  </div>
 
-                      <div className="text-[11px] text-[#B8AA92] pt-1">
-                        ღირებულება:
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {RESOURCE_IDS.map((rid) => (
-                          <NumberField
-                            key={rid}
-                            label={draft.resources[rid].name}
-                            value={u.cost[rid]}
-                            min={0}
-                            max={5000}
-                            onChange={(v) =>
-                              updateDraft((d) => {
-                                d.units[uId].cost[rid] = v;
-                              })
-                            }
-                          />
-                        ))}
+                  {/* Section 3: Construction Requirements (Dynamic) */}
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-[#C89B3C]">
+                          მშენებლობის მოთხოვნები (პირობები)
+                        </div>
+                        <div className="text-[11px] text-[#8E8270]">
+                          შენობის ასაშენებლად აუცილებელი სხვა შენობა (მინ. დონით) ან გამოკვლეული გამოგონება.
+                        </div>
                       </div>
                     </div>
+                    <PrerequisiteEditor
+                      rules={
+                        selectedBuilding.requirements ??
+                        selectedBuilding.requiresBuildings.map((id) => ({
+                          kind: 'building' as const,
+                          buildingId: id,
+                          minLevel: 1,
+                        }))
+                      }
+                      buildings={draft.buildings}
+                      technologies={draft.technologies ?? {}}
+                      excludeBuildingId={selectedBuildingId}
+                      onChange={(nextRules) =>
+                        updateDraft((d) => {
+                          const target = d.buildings[selectedBuildingId];
+                          target.requirements = nextRules;
+                          syncBuildingRequiresStrings(target);
+                        })
+                      }
+                    />
+                  </div>
+
+                  {/* Section 4: Trainable Units */}
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div className="text-xs font-semibold text-[#C89B3C]">
+                      ამ შენობიდან გამოსაშვები იუნიტები
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {unitIds.map((uId) => {
+                        const checked =
+                          selectedBuilding.trainsUnits.includes(uId);
+                        return (
+                          <button
+                            key={uId}
+                            type="button"
+                            onClick={() =>
+                              updateDraft((d) => {
+                                const list =
+                                  d.buildings[selectedBuildingId].trainsUnits;
+                                if (list.includes(uId)) {
+                                  d.buildings[selectedBuildingId].trainsUnits =
+                                    list.filter((x) => x !== uId);
+                                } else {
+                                  d.buildings[selectedBuildingId].trainsUnits = [
+                                    ...list,
+                                    uId,
+                                  ];
+                                }
+                              })
+                            }
+                            className={`px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8] font-semibold'
+                                : 'bg-[#14120F] border-[#DAC8A8]/12 text-[#8E8270] hover:text-[#D6C9B4]'
+                            }`}
+                          >
+                            {checked ? '✓ ' : ''}
+                            {draft.units[uId].name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Section 5: Dynamic Per-Level Upgrades (Each level has its own card!) */}
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-[#C89B3C]">
+                          დონეები და დინამიური აპგრეიდები
+                        </div>
+                        <div className="text-[11px] text-[#8E8270]">
+                          თითოეული დონე ცალკე ბარათია თავისი ღირებულებით, დროით, მოქმედებებითა და მოთხოვნებით.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={buildingLevels.length >= 9}
+                        onClick={() => {
+                          const nextLvlNum =
+                            buildingLevels.length > 0
+                              ? Math.max(...buildingLevels.map((l) => l.level)) +
+                                1
+                              : 2;
+                          if (nextLvlNum > 10) return;
+                          const newLevelObj: BuildingUpgradeLevelParam = {
+                            level: nextLvlNum,
+                            name: `დონე ${nextLvlNum}`,
+                            description: '',
+                            upgradeTimeSec: Math.max(
+                              5,
+                              selectedBuilding.upgradeTimeSec || 12,
+                            ),
+                            cost: createEmptyResources(),
+                            effects: [{ kind: 'hp_percent', value: 25 }],
+                            requirements: [],
+                          };
+                          updateDraft((d) => {
+                            const target = d.buildings[selectedBuildingId];
+                            const existing = getEffectiveBuildingUpgradeLevels(
+                              target,
+                              d.modifiers,
+                            );
+                            const nextArr = [...existing, newLevelObj];
+                            target.upgradeLevels = nextArr;
+                            target.maxLevel = Math.max(
+                              1,
+                              ...nextArr.map((l) => l.level),
+                            );
+                          });
+                          setSelectedUpgradeLevel(nextLvlNum);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/50 text-xs font-semibold text-[#F7E7B8] cursor-pointer disabled:opacity-40"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-[#C89B3C]" />
+                        <span>დონის დამატება</span>
+                      </button>
+                    </div>
+
+                    {/* Level Selector Buttons */}
+                    {buildingLevels.length === 0 ? (
+                      <div className="text-xs text-[#8E8270] py-2">
+                        ამ შენობას ჯერ არ აქვს დამატებული აპგრეიდის დონეები (ჩერდება დონე 1-ზე).
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {buildingLevels.map((lvl) => {
+                            const active = activeLevelDef?.level === lvl.level;
+                            const sum = formatUpgradeEffectsSummary(lvl.effects);
+                            return (
+                              <button
+                                key={lvl.level}
+                                type="button"
+                                onClick={() => setSelectedUpgradeLevel(lvl.level)}
+                                className={`px-3 py-1.5 rounded border text-left transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8]'
+                                    : 'bg-[#14120F] border-[#DAC8A8]/14 text-[#B8AA92] hover:text-[#F2E9D8]'
+                                }`}
+                              >
+                                <div className="text-xs font-semibold font-numeric">
+                                  დონე {lvl.level}
+                                </div>
+                                <div className="text-[10px] text-[#8E8270] font-numeric">
+                                  {sum.length > 0
+                                    ? sum.map((s) => s.value).join(' · ')
+                                    : 'უეფექტო'}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Active Upgrade Level Full Sub-Card */}
+                        {activeLevelDef && (
+                          <div className="pt-4 border-t border-[#DAC8A8]/12 space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-xs font-bold text-[#F7E7B8] font-numeric">
+                                დონე {activeLevelDef.level} — ბარათის რედაქტირება
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const removingLvl = activeLevelDef.level;
+                                  updateDraft((d) => {
+                                    const target =
+                                      d.buildings[selectedBuildingId];
+                                    const existing =
+                                      getEffectiveBuildingUpgradeLevels(
+                                        target,
+                                        d.modifiers,
+                                      );
+                                    const remaining = existing
+                                      .filter((u) => u.level !== removingLvl)
+                                      .map((u, idx) => ({
+                                        ...u,
+                                        level: idx + 2,
+                                      }));
+                                    target.upgradeLevels = remaining;
+                                    target.maxLevel =
+                                      remaining.length > 0
+                                        ? Math.max(
+                                            ...remaining.map((u) => u.level),
+                                          )
+                                        : 1;
+                                  });
+                                  setSelectedUpgradeLevel(
+                                    Math.max(2, removingLvl - 1),
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#3A1C1C] hover:bg-[#522424] border border-[#EF4444]/40 text-[11px] font-semibold text-[#FCA5A5] cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>დონის წაშლა</span>
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <TextField
+                                label="დონის სახელი"
+                                value={
+                                  activeLevelDef.name ??
+                                  `დონე ${activeLevelDef.level}`
+                                }
+                                onChange={(v) =>
+                                  updateDraft((d) => {
+                                    const target =
+                                      d.buildings[selectedBuildingId];
+                                    const list =
+                                      getEffectiveBuildingUpgradeLevels(
+                                        target,
+                                        d.modifiers,
+                                      );
+                                    const item = list.find(
+                                      (u) => u.level === activeLevelDef.level,
+                                    );
+                                    if (item) item.name = v;
+                                    target.upgradeLevels = list;
+                                  })
+                                }
+                              />
+                              <TextField
+                                label="მოკლე აღწერა"
+                                value={activeLevelDef.description ?? ''}
+                                onChange={(v) =>
+                                  updateDraft((d) => {
+                                    const target =
+                                      d.buildings[selectedBuildingId];
+                                    const list =
+                                      getEffectiveBuildingUpgradeLevels(
+                                        target,
+                                        d.modifiers,
+                                      );
+                                    const item = list.find(
+                                      (u) => u.level === activeLevelDef.level,
+                                    );
+                                    if (item) item.description = v;
+                                    target.upgradeLevels = list;
+                                  })
+                                }
+                              />
+                              <NumberField
+                                label="განვითარების დრო (წმ)"
+                                value={activeLevelDef.upgradeTimeSec}
+                                min={2}
+                                max={300}
+                                onChange={(v) =>
+                                  updateDraft((d) => {
+                                    const target =
+                                      d.buildings[selectedBuildingId];
+                                    const list =
+                                      getEffectiveBuildingUpgradeLevels(
+                                        target,
+                                        d.modifiers,
+                                      );
+                                    const item = list.find(
+                                      (u) => u.level === activeLevelDef.level,
+                                    );
+                                    if (item) item.upgradeTimeSec = v;
+                                    target.upgradeLevels = list;
+                                  })
+                                }
+                              />
+                            </div>
+
+                            <div>
+                              <div className="text-[11px] text-[#B8AA92] mb-2">
+                                დონე {activeLevelDef.level}-ის ღირებულება (6 რესურსი)
+                              </div>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+                                {RESOURCE_IDS.map((rid) => (
+                                  <NumberField
+                                    key={rid}
+                                    label={draft.resources[rid].name}
+                                    value={activeLevelDef.cost[rid] ?? 0}
+                                    min={0}
+                                    max={20000}
+                                    onChange={(v) =>
+                                      updateDraft((d) => {
+                                        const target =
+                                          d.buildings[selectedBuildingId];
+                                        const list =
+                                          getEffectiveBuildingUpgradeLevels(
+                                            target,
+                                            d.modifiers,
+                                          );
+                                        const item = list.find(
+                                          (u) =>
+                                            u.level === activeLevelDef.level,
+                                        );
+                                        if (item) item.cost[rid] = v;
+                                        target.upgradeLevels = list;
+                                      })
+                                    }
+                                  />
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Dynamic Upgrade Effects */}
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-[#B8AA92]">
+                                  დონის მოქმედებები / ეფექტები
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDraft((d) => {
+                                      const target =
+                                        d.buildings[selectedBuildingId];
+                                      const list =
+                                        getEffectiveBuildingUpgradeLevels(
+                                          target,
+                                          d.modifiers,
+                                        );
+                                      const item = list.find(
+                                        (u) => u.level === activeLevelDef.level,
+                                      );
+                                      if (item) {
+                                        item.effects = [
+                                          ...(item.effects ?? []),
+                                          { kind: 'hp_percent', value: 25 },
+                                        ];
+                                      }
+                                      target.upgradeLevels = list;
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2E2923] hover:bg-[#3A342C] text-[11px] font-semibold text-[#C89B3C] cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <span>მოქმედების დამატება</span>
+                                </button>
+                              </div>
+
+                              {(activeLevelDef.effects ?? []).length === 0 ? (
+                                <div className="text-[11px] text-[#8E8270]">
+                                  მოქმედება დამატებული არ არის.
+                                </div>
+                              ) : (
+                                <div className="space-y-2">
+                                  {activeLevelDef.effects.map((eff, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="grid grid-cols-1 sm:grid-cols-[1fr_120px_auto] gap-2 items-center"
+                                    >
+                                      <select
+                                        value={eff.kind}
+                                        onChange={(e) => {
+                                          const nextKind = e.target
+                                            .value as UpgradeEffectKind;
+                                          updateDraft((d) => {
+                                            const target =
+                                              d.buildings[selectedBuildingId];
+                                            const list =
+                                              getEffectiveBuildingUpgradeLevels(
+                                                target,
+                                                d.modifiers,
+                                              );
+                                            const item = list.find(
+                                              (u) =>
+                                                u.level ===
+                                                activeLevelDef.level,
+                                            );
+                                            if (item && item.effects[idx]) {
+                                              item.effects[idx].kind = nextKind;
+                                            }
+                                            target.upgradeLevels = list;
+                                          });
+                                        }}
+                                        className="px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                                      >
+                                        {(
+                                          Object.keys(
+                                            UPGRADE_EFFECT_LABELS,
+                                          ) as UpgradeEffectKind[]
+                                        ).map((k) => (
+                                          <option key={k} value={k}>
+                                            {UPGRADE_EFFECT_LABELS[k].label}
+                                          </option>
+                                        ))}
+                                      </select>
+
+                                      <input
+                                        type="number"
+                                        value={eff.value}
+                                        onChange={(e) => {
+                                          const val = Number(e.target.value);
+                                          if (!Number.isFinite(val)) return;
+                                          updateDraft((d) => {
+                                            const target =
+                                              d.buildings[selectedBuildingId];
+                                            const list =
+                                              getEffectiveBuildingUpgradeLevels(
+                                                target,
+                                                d.modifiers,
+                                              );
+                                            const item = list.find(
+                                              (u) =>
+                                                u.level ===
+                                                activeLevelDef.level,
+                                            );
+                                            if (item && item.effects[idx]) {
+                                              item.effects[idx].value = val;
+                                            }
+                                            target.upgradeLevels = list;
+                                          });
+                                        }}
+                                        className="px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs font-numeric text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                                      />
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateDraft((d) => {
+                                            const target =
+                                              d.buildings[selectedBuildingId];
+                                            const list =
+                                              getEffectiveBuildingUpgradeLevels(
+                                                target,
+                                                d.modifiers,
+                                              );
+                                            const item = list.find(
+                                              (u) =>
+                                                u.level ===
+                                                activeLevelDef.level,
+                                            );
+                                            if (item) {
+                                              item.effects =
+                                                item.effects.filter(
+                                                  (_, i) => i !== idx,
+                                                );
+                                            }
+                                            target.upgradeLevels = list;
+                                          })
+                                        }
+                                        title="მოქმედების წაშლა"
+                                        className="p-1.5 rounded bg-[#14120F] hover:bg-[#3A1C1C] text-[#B8AA92] hover:text-[#EF4444] cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Dynamic Upgrade Prerequisites */}
+                            <div className="space-y-2 pt-1">
+                              <span className="block text-[11px] font-semibold text-[#B8AA92]">
+                                დონე {activeLevelDef.level}-ზე გადასვლის მოთხოვნები
+                              </span>
+                              <PrerequisiteEditor
+                                rules={activeLevelDef.requirements ?? []}
+                                buildings={draft.buildings}
+                                technologies={draft.technologies ?? {}}
+                                onChange={(nextRules) =>
+                                  updateDraft((d) => {
+                                    const target =
+                                      d.buildings[selectedBuildingId];
+                                    const list =
+                                      getEffectiveBuildingUpgradeLevels(
+                                        target,
+                                        d.modifiers,
+                                      );
+                                    const item = list.find(
+                                      (u) => u.level === activeLevelDef.level,
+                                    );
+                                    if (item) {
+                                      item.requirements = nextRules;
+                                    }
+                                    target.upgradeLevels = list;
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {/* Section 6: Hosted Inventions in This Building */}
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-[#C89B3C]">
+                          ამ შენობაში არსებული გამოგონებები (
+                          {hostedTechsInSelectedBuilding.length})
+                        </div>
+                        <div className="text-[11px] text-[#8E8270]">
+                          შეგიძლიათ პირდაპირ დაამატოთ ახალი გამოგონება ან გახსნათ მისი სრული ბარათი.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCreateTech(selectedBuildingId)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/50 text-xs font-semibold text-[#F7E7B8] cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-[#C89B3C]" />
+                        <span>გამოგონების დამატება შენობაში</span>
+                      </button>
+                    </div>
+
+                    {hostedTechsInSelectedBuilding.length === 0 ? (
+                      <div className="text-xs text-[#8E8270]">
+                        ამ შენობაში გამოგონებები ჯერ არ არის მიბმული.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[#DAC8A8]/10 border border-[#DAC8A8]/12 rounded bg-[#14120F]">
+                        {hostedTechsInSelectedBuilding.map((tId) => {
+                          const t = draft.technologies[tId];
+                          const effMeta = TECH_EFFECT_LABELS[t.effectKind];
+                          return (
+                            <div
+                              key={tId}
+                              className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-[#F2E9D8] truncate">
+                                  {t.name}
+                                </div>
+                                <div className="text-[11px] text-[#8E8270] font-numeric">
+                                  დონე {t.requiredBuildingLevel}+ ·{' '}
+                                  {effMeta?.label ?? t.effectKind} +{t.value}
+                                  {effMeta?.suffix ?? ''} · {t.researchTimeSec}წმ
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setParamSection('technologies');
+                                    setTechBuildingFilter('all');
+                                    setSelectedTechId(tId);
+                                  }}
+                                  className="px-2.5 py-1 rounded bg-[#24201B] hover:bg-[#362E24] border border-[#DAC8A8]/20 text-[11px] text-[#C89B3C] font-semibold cursor-pointer"
+                                >
+                                  ბარათზე გადასვლა
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTech(tId)}
+                                  title="გამოგონების წაშლა"
+                                  className="p-1.5 rounded hover:bg-[#3A1C1C] text-[#8E8270] hover:text-[#EF4444] cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: UNITS (List Buttons -> Full Detail Card) */}
+        {paramSection === 'units' && (
+          <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+            <div className="w-full md:w-[250px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] overflow-y-auto p-3 space-y-1.5">
+              <div className="px-1 pb-1 text-[11px] font-semibold text-[#A89B86]">
+                იუნიტების ჩამონათვალი ({unitIds.length})
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-1 gap-1.5">
+                {unitIds.map((uId) => {
+                  const u = draft.units[uId];
+                  const active = selectedUnitId === uId;
+                  return (
+                    <button
+                      key={uId}
+                      type="button"
+                      onClick={() => setSelectedUnitId(uId)}
+                      className={`w-full px-3 py-2 rounded border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                        active
+                          ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8]'
+                          : 'bg-[#1D1915] border-[#DAC8A8]/12 text-[#B8AA92] hover:text-[#F2E9D8] hover:border-[#DAC8A8]/30'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">
+                          {u.name}
+                        </div>
+                        <div className="text-[10px] text-[#8E8270] font-numeric">
+                          შეტ. {u.baseAttack} · HP {u.maxHp}
+                        </div>
+                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#8E8270] shrink-0" />
+                    </button>
                   );
                 })}
               </div>
-            )}
+            </div>
 
-            {paramSection === 'technologies' && (
-              <div className="space-y-4">
-                <div className="text-[11px] text-[#B8AA92] leading-relaxed">
-                  შენობები თავისთავად საბრძოლო ბონუსებს არ იძლევა — ყველა გაძლიერება კონტროლდება აქ არსებული გამოგონებებით.
-                </div>
-                {Object.keys(draft.technologies ?? {}).map((tId) => {
-                  const tech = draft.technologies[tId];
-                  const hostName =
-                    draft.buildings[tech.buildingModuleId]?.shortName ??
-                    tech.buildingModuleId;
-                  return (
-                    <div
-                      key={tId}
-                      className="p-3 rounded bg-[#1E1B17] space-y-2.5 border border-[#DAC8A8]/10"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-[#C89B3C] truncate">
-                          {tech.name}
-                        </span>
-                        <span className="text-[10px] text-[#8E8270] shrink-0">
-                          {hostName}
-                        </span>
-                      </div>
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-[#1B1814]">
+              {selectedUnit ? (
+                <div className="max-w-4xl space-y-6">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[#F2E9D8]">
+                      {selectedUnit.name}
+                    </h2>
+                    <p className="text-xs text-[#A89B86] mt-0.5 font-numeric">
+                      იდენტიფიკატორი: {selectedUnitId} ·{' '}
+                      {UNIT_BRANCH_LABELS[selectedUnit.branch]}
+                    </p>
+                  </div>
+
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <TextField
                         label="დასახელება"
-                        value={tech.name}
+                        value={selectedUnit.name}
                         onChange={(v) =>
                           updateDraft((d) => {
-                            d.technologies[tId].name = v;
+                            d.units[selectedUnitId].name = v;
                           })
                         }
                       />
-                      <div className="grid grid-cols-3 gap-1.5">
+                      <label className="block space-y-1">
+                        <span className="block text-[11px] text-[#B8AA92]">
+                          სამხედრო შტო (კლასი)
+                        </span>
+                        <select
+                          value={selectedUnit.branch}
+                          onChange={(e) => {
+                            const nextBranch = e.target
+                              .value as typeof selectedUnit.branch;
+                            updateDraft((d) => {
+                              d.units[selectedUnitId].branch = nextBranch;
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                        >
+                          {Object.entries(UNIT_BRANCH_LABELS).map(
+                            ([k, lbl]) => (
+                              <option key={k} value={k}>
+                                {lbl}
+                              </option>
+                            ),
+                          )}
+                        </select>
+                      </label>
+                    </div>
+                    <TextAreaField
+                      label="აღწერა"
+                      value={selectedUnit.description}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.units[selectedUnitId].description = v;
+                        })
+                      }
+                    />
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <NumberField
+                        label="სიცოცხლე (HP)"
+                        value={selectedUnit.maxHp}
+                        min={10}
+                        max={5000}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].maxHp = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="შეტევა"
+                        value={selectedUnit.baseAttack}
+                        min={0}
+                        max={500}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].baseAttack = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="დაცვა"
+                        value={selectedUnit.baseDefense}
+                        min={0}
+                        max={100}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].baseDefense = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="სიჩქარე (უჯრა/წმ)"
+                        value={selectedUnit.baseSpeed}
+                        step={0.1}
+                        min={0.3}
+                        max={12}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].baseSpeed = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="შეტევის მანძილი"
+                        value={selectedUnit.attackRange}
+                        step={0.1}
+                        min={0.8}
+                        max={15}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].attackRange = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="დარტყმის ინტერვალი (წმ)"
+                        value={selectedUnit.attackCooldownSec}
+                        step={0.1}
+                        min={0.2}
+                        max={10}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].attackCooldownSec = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="წვრთნის დრო (წმ)"
+                        value={selectedUnit.trainTimeSec}
+                        min={1}
+                        max={180}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].trainTimeSec = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="საჭირო შენობის დონე"
+                        value={selectedUnit.requiredBuildingLevel}
+                        min={1}
+                        max={10}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].requiredBuildingLevel = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="ტვირთამწეობა"
+                        value={selectedUnit.carryCapacity}
+                        min={0}
+                        max={500}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].carryCapacity = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="მოპოვების ციკლი (წმ)"
+                        value={selectedUnit.gatherCycleSec}
+                        step={0.1}
+                        min={0.5}
+                        max={30}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].gatherCycleSec = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="მაქს. რაოდენობა (ლიმიტი)"
+                        value={draft.limits.maxUnitCounts[selectedUnitId] ?? 40}
+                        min={0}
+                        max={300}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.limits.maxUnitCounts[selectedUnitId] = v;
+                          })
+                        }
+                      />
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-xs text-[#D6C9B4] cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedUnit.canBuild)}
+                        onChange={(e) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].canBuild = e.target.checked;
+                          })
+                        }
+                        className="accent-[#C89B3C] cursor-pointer"
+                      />
+                      <span>შეუძლია მშენებლობა და რესურსების მოპოვება (მუშა/გლეხი)</span>
+                    </label>
+                  </div>
+
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div className="text-xs font-semibold text-[#C89B3C]">
+                      წვრთნის ღირებულება (6 რესურსი)
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
+                      {RESOURCE_IDS.map((rid) => (
                         <NumberField
-                          label="ეფექტი (+% / +)"
-                          value={tech.value}
+                          key={rid}
+                          label={draft.resources[rid].name}
+                          value={selectedUnit.cost[rid]}
                           min={0}
-                          max={500}
+                          max={10000}
                           onChange={(v) =>
                             updateDraft((d) => {
-                              d.technologies[tId].value = v;
+                              d.units[selectedUnitId].cost[rid] = v;
                             })
                           }
                         />
-                        <NumberField
-                          label="დრო (წმ)"
-                          value={tech.researchTimeSec}
-                          min={2}
-                          max={240}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.technologies[tId].researchTimeSec = v;
-                            })
-                          }
-                        />
-                        <NumberField
-                          label="დონე"
-                          value={tech.requiredBuildingLevel}
-                          min={1}
-                          max={5}
-                          onChange={(v) =>
-                            updateDraft((d) => {
-                              d.technologies[tId].requiredBuildingLevel = v;
-                            })
-                          }
-                        />
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {RESOURCE_IDS.map((rid) => (
-                          <NumberField
-                            key={rid}
-                            label={draft.resources[rid].name}
-                            value={tech.cost[rid]}
-                            min={0}
-                            max={10000}
-                            onChange={(v) =>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div className="text-xs font-semibold text-[#C89B3C]">
+                      რომელ შენობებში იწვრთნება
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {buildingIds.map((bId) => {
+                        const b = draft.buildings[bId];
+                        const trains = b.trainsUnits.includes(selectedUnitId);
+                        return (
+                          <button
+                            key={bId}
+                            type="button"
+                            onClick={() =>
                               updateDraft((d) => {
-                                d.technologies[tId].cost[rid] = v;
+                                const list = d.buildings[bId].trainsUnits;
+                                if (list.includes(selectedUnitId)) {
+                                  d.buildings[bId].trainsUnits = list.filter(
+                                    (x) => x !== selectedUnitId,
+                                  );
+                                } else {
+                                  d.buildings[bId].trainsUnits = [
+                                    ...list,
+                                    selectedUnitId,
+                                  ];
+                                }
                               })
                             }
-                          />
-                        ))}
+                            className={`px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                              trains
+                                ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8] font-semibold'
+                                : 'bg-[#14120F] border-[#DAC8A8]/12 text-[#8E8270] hover:text-[#D6C9B4]'
+                            }`}
+                          >
+                            {trains ? '✓ ' : ''}
+                            {b.shortName}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: INVENTIONS / TECHNOLOGIES (Dynamic Create/Delete + Button List -> Full Card) */}
+        {paramSection === 'technologies' && (
+          <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+            <div className="w-full md:w-[270px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] flex flex-col overflow-hidden">
+              <div className="p-3 border-b border-[#DAC8A8]/12 space-y-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCreateTech(
+                      techBuildingFilter !== 'all'
+                        ? techBuildingFilter
+                        : undefined,
+                    )
+                  }
+                  className="w-full py-2 px-3 rounded bg-[#C89B3C] hover:bg-[#D9AC4A] text-[#1A1612] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>ახალი გამოგონება</span>
+                </button>
+                <select
+                  value={techBuildingFilter}
+                  onChange={(e) => setTechBuildingFilter(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#D6C9B4] focus:outline-none focus:border-[#C89B3C]"
+                >
+                  <option value="all">ყველა შენობა ({allTechIds.length})</option>
+                  {buildingIds.map((bId) => (
+                    <option key={bId} value={bId}>
+                      {draft.buildings[bId].shortName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+                {filteredTechIds.length === 0 ? (
+                  <div className="text-xs text-[#8E8270] py-2">
+                    გამოგონებები არ მოიძებნა.
+                  </div>
+                ) : (
+                  filteredTechIds.map((tId) => {
+                    const tech = draft.technologies[tId];
+                    const hostName =
+                      draft.buildings[tech.buildingModuleId]?.shortName ??
+                      tech.buildingModuleId;
+                    const active = selectedTechId === tId;
+                    return (
+                      <button
+                        key={tId}
+                        type="button"
+                        onClick={() => setSelectedTechId(tId)}
+                        className={`w-full px-3 py-2 rounded border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                          active
+                            ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8]'
+                            : 'bg-[#1D1915] border-[#DAC8A8]/12 text-[#B8AA92] hover:text-[#F2E9D8] hover:border-[#DAC8A8]/30'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold truncate">
+                            {tech.name}
+                          </div>
+                          <div className="text-[10px] text-[#8E8270] truncate">
+                            {hostName} · დონე {tech.requiredBuildingLevel}+
+                          </div>
+                        </div>
+                        <ChevronRight className="w-3.5 h-3.5 text-[#8E8270] shrink-0" />
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-[#1B1814]">
+              {selectedTech ? (
+                <div className="max-w-4xl space-y-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-lg font-bold text-[#F2E9D8]">
+                        {selectedTech.name}
+                      </h2>
+                      <p className="text-xs text-[#A89B86] mt-0.5 font-numeric">
+                        იდენტიფიკატორი: {selectedTechId}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTech(selectedTechId)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#3A1C1C] hover:bg-[#522424] border border-[#EF4444]/40 text-xs font-semibold text-[#FCA5A5] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>გამოგონების წაშლა</span>
+                    </button>
+                  </div>
+
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <TextField
+                        label="გამოგონების დასახელება"
+                        value={selectedTech.name}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.technologies[selectedTechId].name = v;
+                          })
+                        }
+                      />
+                      <label className="block space-y-1">
+                        <span className="block text-[11px] text-[#B8AA92]">
+                          მასპინძელი შენობა (სად იკვლევა)
+                        </span>
+                        <select
+                          value={selectedTech.buildingModuleId}
+                          onChange={(e) => {
+                            const nextBId = e.target.value;
+                            updateDraft((d) => {
+                              d.technologies[selectedTechId].buildingModuleId =
+                                nextBId;
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                        >
+                          {buildingIds.map((bId) => (
+                            <option key={bId} value={bId}>
+                              {draft.buildings[bId].shortName} ({bId})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <TextAreaField
+                      label="აღწერა"
+                      value={selectedTech.description}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.technologies[selectedTechId].description = v;
+                        })
+                      }
+                    />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                      <label className="block space-y-1 md:col-span-2">
+                        <span className="block text-[11px] text-[#B8AA92]">
+                          მოქმედების ტიპი (ეფექტი)
+                        </span>
+                        <select
+                          value={selectedTech.effectKind}
+                          onChange={(e) => {
+                            const nextKind = e.target
+                              .value as TechnologyEffectKind;
+                            updateDraft((d) => {
+                              d.technologies[selectedTechId].effectKind =
+                                nextKind;
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                        >
+                          {(
+                            Object.keys(
+                              TECH_EFFECT_LABELS,
+                            ) as TechnologyEffectKind[]
+                          ).map((k) => (
+                            <option key={k} value={k}>
+                              {TECH_EFFECT_LABELS[k].label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <NumberField
+                        label={`მნიშვნელობა (${
+                          TECH_EFFECT_LABELS[selectedTech.effectKind]?.suffix ||
+                          'ერთ.'
+                        })`}
+                        value={selectedTech.value}
+                        min={0}
+                        max={500}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.technologies[selectedTechId].value = v;
+                          })
+                        }
+                      />
+
+                      <NumberField
+                        label="კვლევის დრო (წმ)"
+                        value={selectedTech.researchTimeSec}
+                        min={2}
+                        max={300}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.technologies[selectedTechId].researchTimeSec = v;
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="max-w-xs">
+                      <NumberField
+                        label="შენობის მინიმალური დონე კვლევისთვის"
+                        value={selectedTech.requiredBuildingLevel}
+                        min={1}
+                        max={10}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.technologies[
+                              selectedTechId
+                            ].requiredBuildingLevel = v;
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div className="text-xs font-semibold text-[#C89B3C]">
+                      კვლევის ღირებულება (6 რესურსი)
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
+                      {RESOURCE_IDS.map((rid) => (
+                        <NumberField
+                          key={rid}
+                          label={draft.resources[rid].name}
+                          value={selectedTech.cost[rid]}
+                          min={0}
+                          max={20000}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.technologies[selectedTechId].cost[rid] = v;
+                            })
+                          }
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div>
+                      <div className="text-xs font-semibold text-[#C89B3C]">
+                        კვლევის დამატებითი მოთხოვნები (პირობები)
+                      </div>
+                      <div className="text-[11px] text-[#8E8270]">
+                        აუცილებელი სხვა შენობა (დონით) ან წინამორბედი გამოგონება.
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {paramSection === 'modifiers' && (
-              <div className="space-y-3">
-                <div className="text-[11px] text-[#B8AA92] leading-relaxed">
-                  საბრძოლო გაძლიერებები ირთვება მხოლოდ გამოკვლეული გამოგონებებით („გამოგონებები“ განყოფილებიდან).
+                    <PrerequisiteEditor
+                      rules={selectedTech.requirements ?? []}
+                      buildings={draft.buildings}
+                      technologies={draft.technologies ?? {}}
+                      excludeTechId={selectedTechId}
+                      onChange={(nextRules) =>
+                        updateDraft((d) => {
+                          d.technologies[selectedTechId].requirements =
+                            nextRules;
+                        })
+                      }
+                    />
+                  </div>
                 </div>
+              ) : (
+                <div className="text-xs text-[#8E8270]">
+                  აირჩიეთ გამოგონება მარცხენა სიიდან ან დაამატეთ ახალი.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: MODIFIERS */}
+        {paramSection === 'modifiers' && (
+          <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+            <div className="max-w-4xl mx-auto space-y-5">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#C89B3C]">
+                  ეკონომიკური და საბრძოლო პროცენტები
+                </h2>
+                <p className="text-xs text-[#A89B86] mt-0.5">
+                  საბრძოლო გაძლიერებები ირთვება მხოლოდ გამოკვლეული გამოგონებებით („გამოგონებები“ განყოფილებიდან).
+                </p>
+              </div>
+              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <NumberField
                   label="დამატებითი გლეხის მშენებლობის აჩქარება (%)"
                   value={draft.modifiers.extraWorkerBuildSpeedPercent}
@@ -1817,48 +3123,210 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   }
                 />
               </div>
-            )}
-          </div>
-
-          {/* Sticky parameter actions footer */}
-          <div className="p-3 border-t border-[#DAC8A8]/18 bg-[#1D1915] space-y-2">
-            <button
-              type="button"
-              disabled={savingBusy}
-              onClick={() => void handleSaveParams()}
-              className="w-full py-2.5 px-4 rounded bg-[#9E2A2B] hover:bg-[#B43435] disabled:opacity-60 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Save className="w-4 h-4" />
-              <span>
-                {savingBusy
-                  ? 'ინახება...'
-                  : dirty
-                    ? 'პარამეტრების შენახვა და გამოყენება*'
-                    : 'პარამეტრების შენახვა'}
-              </span>
-            </button>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={handleResetDefaults}
-                className="py-1.5 px-2.5 rounded bg-[#2E2923] hover:bg-[#3A342C] text-[11px] text-[#B8AA92] hover:text-[#F2E9D8] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>საწყისზე დაბრუნება</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadJson}
-                className="py-1.5 px-2.5 rounded bg-[#2E2923] hover:bg-[#3A342C] text-[11px] text-[#B8AA92] hover:text-[#F2E9D8] flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>JSON გადმოწერა</span>
-              </button>
             </div>
           </div>
+        )}
+      </div>
+
+      {/* Bottom Save & Utility Action Bar */}
+      <footer className="px-4 py-3 border-t border-[#DAC8A8]/18 bg-[#171411] flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleResetDefaults}
+            className="py-1.5 px-3 rounded bg-[#24201B] hover:bg-[#322C25] border border-[#DAC8A8]/15 text-xs text-[#B8AA92] hover:text-[#F2E9D8] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>საწყისზე დაბრუნება</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadJson}
+            className="py-1.5 px-3 rounded bg-[#24201B] hover:bg-[#322C25] border border-[#DAC8A8]/15 text-xs text-[#B8AA92] hover:text-[#F2E9D8] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>JSON გადმოწერა</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          disabled={savingBusy}
+          onClick={() => void handleSaveParams()}
+          className="py-2 px-5 rounded bg-[#9E2A2B] hover:bg-[#B43435] disabled:opacity-60 text-[#F2E9D8] text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Save className="w-4 h-4" />
+          <span>
+            {savingBusy
+              ? 'ინახება...'
+              : dirty
+                ? 'შენახვა და გამოყენება*'
+                : 'შენახვა და გამოყენება'}
+          </span>
+        </button>
+      </footer>
+    </section>
+  );
+};
+
+// ============================================================================
+// DYNAMIC PREREQUISITE RULE BUILDER (Buildings w/ minLevel OR Technologies)
+// ============================================================================
+const PrerequisiteEditor: React.FC<{
+  rules: PrerequisiteRule[];
+  buildings: GameParameters['buildings'];
+  technologies: GameParameters['technologies'];
+  excludeBuildingId?: string;
+  excludeTechId?: string;
+  onChange: (next: PrerequisiteRule[]) => void;
+}> = ({
+  rules,
+  buildings,
+  technologies,
+  excludeBuildingId,
+  excludeTechId,
+  onChange,
+}) => {
+  const availableBuildings = Object.keys(buildings).filter(
+    (id) => id !== excludeBuildingId,
+  );
+  const availableTechs = Object.keys(technologies ?? {}).filter(
+    (id) => id !== excludeTechId,
+  );
+
+  const addBuildingRule = () => {
+    const firstB = availableBuildings[0];
+    if (!firstB) return;
+    onChange([...rules, { kind: 'building', buildingId: firstB, minLevel: 1 }]);
+  };
+
+  const addTechRule = () => {
+    const firstT = availableTechs[0];
+    if (!firstT) return;
+    onChange([...rules, { kind: 'tech', techId: firstT }]);
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={availableBuildings.length === 0}
+          onClick={addBuildingRule}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#24201B] hover:bg-[#322C25] border border-[#DAC8A8]/18 text-[11px] font-semibold text-[#D6C9B4] cursor-pointer disabled:opacity-40"
+        >
+          <Plus className="w-3 h-3 text-[#C89B3C]" />
+          <span>შენობის მოთხოვნა</span>
+        </button>
+        <button
+          type="button"
+          disabled={availableTechs.length === 0}
+          onClick={addTechRule}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#24201B] hover:bg-[#322C25] border border-[#DAC8A8]/18 text-[11px] font-semibold text-[#D6C9B4] cursor-pointer disabled:opacity-40"
+        >
+          <Plus className="w-3 h-3 text-[#C89B3C]" />
+          <span>გამოგონების მოთხოვნა</span>
+        </button>
+      </div>
+
+      {rules.length === 0 ? (
+        <div className="text-[11px] text-[#8E8270]">
+          დამატებითი მოთხოვნები მითითებული არ არის.
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          {rules.map((rule, idx) => (
+            <div
+              key={idx}
+              className="flex flex-wrap items-center gap-2 py-1.5 px-2.5 rounded bg-[#14120F] border border-[#DAC8A8]/14"
+            >
+              <Lock className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
+              {rule.kind === 'building' ? (
+                <>
+                  <span className="text-[11px] text-[#A89B86] shrink-0">
+                    შენობა:
+                  </span>
+                  <select
+                    value={rule.buildingId}
+                    onChange={(e) => {
+                      const next = [...rules];
+                      next[idx] = {
+                        kind: 'building',
+                        buildingId: e.target.value,
+                        minLevel: rule.minLevel,
+                      };
+                      onChange(next);
+                    }}
+                    className="flex-1 min-w-[140px] px-2 py-1 rounded bg-[#1B1814] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                  >
+                    {availableBuildings.map((bId) => (
+                      <option key={bId} value={bId}>
+                        {buildings[bId].shortName}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[11px] text-[#A89B86] shrink-0">
+                    მინ. დონე:
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={rule.minLevel}
+                    onChange={(e) => {
+                      const lvl = Math.max(
+                        1,
+                        Math.min(10, Math.round(Number(e.target.value) || 1)),
+                      );
+                      const next = [...rules];
+                      next[idx] = {
+                        kind: 'building',
+                        buildingId: rule.buildingId,
+                        minLevel: lvl,
+                      };
+                      onChange(next);
+                    }}
+                    className="w-16 px-2 py-1 rounded bg-[#1B1814] border border-[#DAC8A8]/18 text-xs font-numeric text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                  />
+                </>
+              ) : (
+                <>
+                  <span className="text-[11px] text-[#A89B86] shrink-0">
+                    გამოგონება:
+                  </span>
+                  <select
+                    value={rule.techId}
+                    onChange={(e) => {
+                      const next = [...rules];
+                      next[idx] = {
+                        kind: 'tech',
+                        techId: e.target.value,
+                      };
+                      onChange(next);
+                    }}
+                    className="flex-1 min-w-[180px] px-2 py-1 rounded bg-[#1B1814] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                  >
+                    {availableTechs.map((tId) => (
+                      <option key={tId} value={tId}>
+                        {technologies[tId].name}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => onChange(rules.filter((_, i) => i !== idx))}
+                title="მოთხოვნის წაშლა"
+                className="p-1 text-[#8E8270] hover:text-[#EF4444] cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
-    </aside>
+    </div>
   );
 };
 
@@ -1901,6 +3369,22 @@ const TextField: React.FC<{
       value={value}
       onChange={(e) => onChange(e.target.value)}
       className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+    />
+  </label>
+);
+
+const TextAreaField: React.FC<{
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}> = ({ label, value, onChange }) => (
+  <label className="block space-y-1">
+    <span className="block text-[11px] text-[#B8AA92] truncate">{label}</span>
+    <textarea
+      rows={2}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C] resize-y"
     />
   </label>
 );

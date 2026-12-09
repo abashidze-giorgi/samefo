@@ -18,11 +18,16 @@ import {
   addResources,
   calculateMarketTradeQuote,
   canAfford,
+  checkPrerequisites,
   createDefaultMarketRates,
   createStartingResources,
   getBuildingFootprint,
+  getBuildingLevelEffectTotal,
+  getBuildingMaxLevel,
   getBuildingRadius,
   getBuildingUpgradeCost,
+  getBuildingUpgradeDuration,
+  getBuildingUpgradeLevelDef,
   getDefaultParameters,
   getDefaultUnitStance,
   getFootprintCells,
@@ -450,7 +455,13 @@ export class WorldSimulationEngine {
     const bParams = this.parameters.buildings[buildingModuleId];
     if (!bParams) return 200;
     const lvl = Math.max(1, level || 1);
-    const levelMult = 1 + ((lvl - 1) * (bParams.hpBonusPerLevelPercent || 0)) / 100;
+    const levelHpPct = getBuildingLevelEffectTotal(
+      bParams,
+      lvl,
+      'hp_percent',
+      this.parameters.modifiers,
+    );
+    const levelMult = 1 + levelHpPct / 100;
     const techs = this.players[ownerUid]?.researchedTechs ?? [];
     const techPct = getTechBonusTotal(techs, 'building_hp_percent', this.parameters);
     return Math.max(20, Math.round(bParams.maxHp * levelMult * (1 + techPct / 100)));
@@ -1330,6 +1341,7 @@ export class WorldSimulationEngine {
           entityType: 'building',
           allEntities: this.entities,
           params: this.parameters,
+          researchedTechs: player.researchedTechs,
         });
         if (!limitCheck.allowed) {
           return { ok: false, error: limitCheck.reason ?? 'მშენებლობა შეზღუდულია.' };
@@ -1582,6 +1594,17 @@ export class WorldSimulationEngine {
         let lastFailReason: string | null = null;
         let singleGenderLabel = '';
 
+        const trainSpeedPct = getBuildingLevelEffectTotal(
+          bParams,
+          building.level || 1,
+          'train_speed_percent',
+          this.parameters.modifiers,
+        );
+        const effectiveTrainSec = Math.max(
+          0.5,
+          Number((uParams.trainTimeSec / (1 + Math.max(0, trainSpeedPct) / 100)).toFixed(2)),
+        );
+
         for (let i = 0; i < requestedCount; i++) {
           const limitCheck = checkLimitsAndUnlocks({
             ownerUid: senderUid,
@@ -1589,6 +1612,7 @@ export class WorldSimulationEngine {
             entityType: 'unit',
             allEntities: this.entities,
             params: this.parameters,
+            researchedTechs: player.researchedTechs,
           });
           if (!limitCheck.allowed) {
             lastFailReason = limitCheck.reason ?? 'ლიმიტი ამოწურულია.';
@@ -1617,8 +1641,8 @@ export class WorldSimulationEngine {
           building.trainingQueue.push({
             unitModuleId: cmd.unitModuleId,
             gender: chosenGender,
-            remainingSec: uParams.trainTimeSec,
-            totalSec: uParams.trainTimeSec,
+            remainingSec: effectiveTrainSec,
+            totalSec: effectiveTrainSec,
           });
           queuedNow += 1;
         }
@@ -1654,6 +1678,7 @@ export class WorldSimulationEngine {
           return { ok: false, error: 'უცნობი შენობა.' };
         }
         const curLevel = Math.max(1, building.level || 1);
+        const maxLevel = getBuildingMaxLevel(bParams);
         const cost = getBuildingUpgradeCost(bParams, curLevel);
 
         // Already upgrading -> do not cancel on left-click
@@ -1661,8 +1686,29 @@ export class WorldSimulationEngine {
           return { ok: false, error: 'შენობის განვითარება უკვე მიმდინარეობს.' };
         }
 
-        if (curLevel >= bParams.maxLevel) {
+        if (curLevel >= maxLevel) {
           return { ok: false, error: 'შენობა უკვე მაქსიმალურ დონეზეა.' };
+        }
+
+        const nextUpgradeDef = getBuildingUpgradeLevelDef(
+          bParams,
+          curLevel + 1,
+          this.parameters.modifiers,
+        );
+        if (nextUpgradeDef?.requirements && nextUpgradeDef.requirements.length > 0) {
+          const prereq = checkPrerequisites({
+            rules: nextUpgradeDef.requirements,
+            ownerUid: senderUid,
+            allEntities: this.entities,
+            researchedTechs: player.researchedTechs,
+            params: this.parameters,
+          });
+          if (!prereq.ok) {
+            return {
+              ok: false,
+              error: `განვითარებისთვის საჭიროა: ${prereq.missingLabels.join(', ')}.`,
+            };
+          }
         }
 
         // Mutual exclusion: block if another operation is running on this building
@@ -1689,10 +1735,11 @@ export class WorldSimulationEngine {
           return { ok: false, error: 'არასაკმარისი რესურსები განვითარებისთვის.' };
         }
         player.resources = subtractResources(player.resources, cost);
+        const durationSec = getBuildingUpgradeDuration(bParams, curLevel);
         building.upgrading = {
           targetLevel: curLevel + 1,
-          remainingSec: Math.max(2, bParams.upgradeTimeSec),
-          totalSec: Math.max(2, bParams.upgradeTimeSec),
+          remainingSec: durationSec,
+          totalSec: durationSec,
         };
         return {
           ok: true,
@@ -1731,6 +1778,22 @@ export class WorldSimulationEngine {
         }
         if (player.researchedTechs.includes(tech.id)) {
           return { ok: false, error: 'ეს გამოგონება უკვე გამოკვლეულია.' };
+        }
+
+        if (tech.requirements && tech.requirements.length > 0) {
+          const prereq = checkPrerequisites({
+            rules: tech.requirements,
+            ownerUid: senderUid,
+            allEntities: this.entities,
+            researchedTechs: player.researchedTechs,
+            params: this.parameters,
+          });
+          if (!prereq.ok) {
+            return {
+              ok: false,
+              error: `კვლევისთვის საჭიროა: ${prereq.missingLabels.join(', ')}.`,
+            };
+          }
         }
 
         // Mutual exclusion: block if another operation is running on this building
@@ -2000,6 +2063,87 @@ export class WorldSimulationEngine {
         return {
           ok: true,
           notice: `${bParams.shortName}: შეკრების ადგილი დაყენებულია.`,
+        };
+      }
+
+      case 'command:destroy_entities': {
+        const ids = Array.isArray(cmd.entityIds) ? cmd.entityIds : [];
+        if (ids.length === 0) {
+          return { ok: false, error: 'წასაშლელი ობიექტი არ არის არჩეული.' };
+        }
+
+        const removedIds = new Set<string>();
+        let removedBuildings = 0;
+        let removedUnits = 0;
+
+        for (const id of ids) {
+          const ent = this.entities[id];
+          if (!ent || ent.ownerUid !== senderUid || ent.isPermanentEditorElement) {
+            continue;
+          }
+          removedIds.add(id);
+          if (ent.entityType === 'building') removedBuildings += 1;
+          else removedUnits += 1;
+
+          if (removedBuildings + removedUnits <= 6) {
+            this.pushEffect({
+              fromX: ent.x,
+              fromY: ent.y,
+              toX: ent.x,
+              toY: ent.y,
+              damage: 0,
+              kind: ent.entityType === 'building' ? 'build' : 'melee',
+              label: ent.entityType === 'building' ? 'დანგრეულია' : 'დათხოვნილია',
+            });
+          }
+          delete this.entities[id];
+        }
+
+        if (removedIds.size === 0) {
+          return { ok: false, error: 'საკუთარი შენობა ან იუნიტი ვერ მოიძებნა.' };
+        }
+
+        // Clean any dangling references on remaining entities (no resource refund)
+        for (const rem of Object.values(this.entities)) {
+          if (rem.targetEntityId && removedIds.has(rem.targetEntityId)) {
+            rem.targetEntityId = null;
+          }
+          if (rem.buildTargetId && removedIds.has(rem.buildTargetId)) {
+            rem.buildTargetId = null;
+          }
+          if (rem.repairTargetId && removedIds.has(rem.repairTargetId)) {
+            rem.repairTargetId = null;
+          }
+          if (rem.gatherFarmId && removedIds.has(rem.gatherFarmId)) {
+            rem.gatherFarmId = null;
+          }
+          if (rem.dropoffTargetId && removedIds.has(rem.dropoffTargetId)) {
+            rem.dropoffTargetId = null;
+          }
+          if (
+            rem.dropoffInsideBuildingId &&
+            removedIds.has(rem.dropoffInsideBuildingId)
+          ) {
+            rem.dropoffInsideBuildingId = null;
+          }
+          if (
+            rem.rallyPoint?.farmEntityId &&
+            removedIds.has(rem.rallyPoint.farmEntityId)
+          ) {
+            rem.rallyPoint = {
+              x: rem.rallyPoint.x,
+              y: rem.rallyPoint.y,
+              farmEntityId: null,
+            };
+          }
+        }
+
+        const parts: string[] = [];
+        if (removedBuildings > 0) parts.push(`დანგრეულია ${removedBuildings} შენობა`);
+        if (removedUnits > 0) parts.push(`დათხოვნილია ${removedUnits} იუნიტი`);
+        return {
+          ok: true,
+          notice: parts.join(' · '),
         };
       }
 

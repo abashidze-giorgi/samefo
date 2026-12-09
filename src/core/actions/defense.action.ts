@@ -4,7 +4,7 @@ import type {
   GameParameters,
   TerrainType,
 } from '../types.ts';
-import { getTechBonusTotal } from '../parameters.ts';
+import { getBuildingLevelEffectTotal, getTechBonusTotal } from '../parameters.ts';
 import { EntityRegistry } from '../registry/entityRegistry.ts';
 import { ActionPipeline, type CalculatorModule } from './actionPipeline.ts';
 
@@ -28,8 +28,23 @@ export const baseDefenseCalculator: CalculatorModule<DefenseContext, number> = {
   compute: (ctx) => {
     if (ctx.entity.entityType === 'building') {
       const bMod = EntityRegistry.getBuilding(ctx.entity.moduleId);
-      const base = bMod?.getParams(ctx.params)?.baseDefense ?? 0;
-      return { value: base, delta: base, reason: 'შენობის კედლები' };
+      const bParams = bMod?.getParams(ctx.params);
+      const base = bParams?.baseDefense ?? 0;
+      const lvlBonus = getBuildingLevelEffectTotal(
+        bParams,
+        ctx.entity.level || 1,
+        'defense_flat',
+        ctx.params.modifiers,
+      );
+      const total = base + lvlBonus;
+      return {
+        value: total,
+        delta: total,
+        reason:
+          lvlBonus > 0
+            ? `შენობის კედლები (+${lvlBonus} დონის ბონუსი)`
+            : 'შენობის კედლები',
+      };
     }
     const uMod = EntityRegistry.getUnit(ctx.entity.moduleId);
     const base = uMod?.getParams(ctx.params)?.baseDefense ?? 0;

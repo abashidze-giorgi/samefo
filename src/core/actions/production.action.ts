@@ -6,7 +6,11 @@ import {
   type ResourceBundle,
   type TerrainType,
 } from '../types.ts';
-import { createEmptyResources, getTechBonusTotal } from '../parameters.ts';
+import {
+  createEmptyResources,
+  getBuildingLevelEffectTotal,
+  getTechBonusTotal,
+} from '../parameters.ts';
 import { isOreDepositTerrain } from '../map/defaultTerrain.ts';
 import { EntityRegistry } from '../registry/entityRegistry.ts';
 import { ActionPipeline, type CalculatorModule } from './actionPipeline.ts';
@@ -77,17 +81,20 @@ export const mineLevelUpgradeBonusCalculator: CalculatorModule<
   ResourceBundle
 > = {
   id: 'production_mine_level_bonus',
-  label: 'შახტის ინდივიდუალური დონის ბონუსი',
+  label: 'შენობის დონის წარმოების ბონუსი',
   order: 15,
   compute: (ctx, current) => {
     const bParams = EntityRegistry.getBuilding(ctx.building.moduleId)?.getParams(
       ctx.params,
     );
-    const isMine = Boolean(bParams?.extractsResources && bParams.extractsResources.length > 0);
     const lvl = Math.max(1, ctx.building.level || 1);
-    const pctPerLevel = Math.max(0, Number(ctx.params.modifiers.mineOutputBonusPerLevelPercent ?? 50));
-    const totalPct = (lvl - 1) * pctPerLevel;
-    if (!isMine || totalPct <= 0) {
+    const totalPct = getBuildingLevelEffectTotal(
+      bParams,
+      lvl,
+      'production_percent',
+      ctx.params.modifiers,
+    );
+    if (totalPct <= 0) {
       return { value: current, delta: 0, skipIfZero: true };
     }
     const next = { ...current };
@@ -102,7 +109,7 @@ export const mineLevelUpgradeBonusCalculator: CalculatorModule<
     return {
       value: next,
       delta: added,
-      reason: `შახტის დონე ${lvl} (+${totalPct}%)`,
+      reason: `შენობის დონე ${lvl} (+${totalPct}%)`,
       skipIfZero: true,
     };
   },

@@ -20,6 +20,7 @@ import {
   loadEstateFromBrowser,
   loadEstateFromFirestore,
   loadLiveGameConfigFromFirestore,
+  loadLocalLiveGameConfig,
   loadMyClaimedSectorId,
   loadPermanentWorldFromFirestore,
   saveEstateToBrowser,
@@ -223,6 +224,7 @@ export default function App() {
   const [savingBusy, setSavingBusy] = useState(false);
   const [muted, setMuted] = useState(false);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [mapEditorEnabled, setMapEditorEnabled] = useState(false);
   const [toast, setToast] = useState<{
     text: string;
     tone: 'info' | 'error';
@@ -279,6 +281,7 @@ export default function App() {
         setPendingBuildModuleId(null);
         setPendingRallyBuildingId(null);
         setPendingPatrolMode(false);
+        setMapEditorEnabled(false);
         setMode('editor');
         if (!snapshotRef.current.paused) {
           sendCommand({
@@ -292,6 +295,7 @@ export default function App() {
         setPendingBuildModuleId(null);
         setPendingRallyBuildingId(null);
         setPendingPatrolMode(false);
+        setMapEditorEnabled(false);
         const returningFromEditor = mode === 'editor';
         setMode('play');
         if (returningFromEditor && admin && !wasPausedBeforeEditorRef.current) {
@@ -481,7 +485,7 @@ export default function App() {
                 meta: null,
                 elements: [] as PermanentMapElement[],
               })),
-              loadLiveGameConfigFromFirestore().catch(() => null),
+              loadLiveGameConfigFromFirestore().catch(() => loadLocalLiveGameConfig()),
             ]);
             if (cancelled || ws.readyState !== WebSocket.OPEN) return;
 
@@ -892,8 +896,8 @@ export default function App() {
   ) => {
     if (!user) return;
 
-    // 1. ADMIN MAP EDITOR ACTIONS (Strictly guarded!)
-    if (mode === 'editor' && admin) {
+    // 1. ADMIN MAP EDITOR ACTIONS (Strictly guarded & only when Map Editor is explicitly enabled!)
+    if (mode === 'editor' && admin && mapEditorEnabled) {
       if (editorState.tool === 'paint_terrain') {
         const nextOverrides = {
           ...snapshot.terrainOverrides,
@@ -1285,17 +1289,41 @@ export default function App() {
     }
   };
 
+  const formatCloudSaveFailure = (err: unknown): { isTimeout: boolean; detail: string } => {
+    const raw = err instanceof Error ? err.message : String(err);
+    let msg = raw;
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed && typeof parsed.error === 'string') {
+        msg = parsed.error;
+      }
+    } catch {
+      // keep raw message
+    }
+    const lower = msg.toLowerCase();
+    const isTimeout =
+      lower.includes('timed out') ||
+      lower.includes('offline') ||
+      lower.includes('unavailable') ||
+      lower.includes('deadline');
+    return { isTimeout, detail: msg };
+  };
+
   const handleSaveParameters = async (nextParams: GameParameters) => {
     if (!user || !admin) return;
+    const cleanParams = sanitizeParameters(nextParams);
     setSavingBusy(true);
+    sendCommand({ type: 'admin:update_config', parameters: cleanParams });
     try {
-      await saveLiveGameConfigToFirestore(user.uid, nextParams);
-      sendCommand({ type: 'admin:update_config', parameters: nextParams });
+      await saveLiveGameConfigToFirestore(user.uid, cleanParams);
       tacticalAudio.play('save');
       showToast('პარამეტრები შენახულია და გამოყენებულია სამყაროში.');
     } catch (err) {
+      const { isTimeout, detail } = formatCloudSaveFailure(err);
       showToast(
-        err instanceof Error ? err.message : 'პარამეტრების შენახვა ვერ მოხერხდა.',
+        isTimeout
+          ? 'პარამეტრები ჩაირთო თამაშში და შეინახა ლოკალურად, თუმცა ღრუბლოვან ბაზასთან კავშირი დაგვიანდა.'
+          : `პარამეტრები ჩაირთო ლოკალურად, ღრუბლოვანი შენახვა ვერ მოხერხდა: ${detail}`,
         'error',
       );
     } finally {
@@ -1314,15 +1342,18 @@ export default function App() {
       },
     });
     setSavingBusy(true);
+    sendCommand({ type: 'admin:update_config', parameters: updatedParams });
+    sendCommand({ type: 'admin:regenerate_map', seed: seedToUse });
     try {
       await saveLiveGameConfigToFirestore(user.uid, updatedParams);
-      sendCommand({ type: 'admin:update_config', parameters: updatedParams });
-      sendCommand({ type: 'admin:regenerate_map', seed: seedToUse });
       tacticalAudio.play('save');
       showToast(`რუკა ხელახლა დაგენერირდა (Seed: ${seedToUse}).`);
     } catch (err) {
+      const { isTimeout, detail } = formatCloudSaveFailure(err);
       showToast(
-        err instanceof Error ? err.message : 'რუკის გენერაცია ვერ შესრულდა.',
+        isTimeout
+          ? `რუკა დაგენერირდა (Seed: ${seedToUse}) და შეინახა ლოკალურად — ღრუბლოვანი ბაზა დაგვიანდა.`
+          : `რუკა დაგენერირდა, მაგრამ ღრუბლოვანი შენახვა ვერ მოხერხდა: ${detail}`,
         'error',
       );
     } finally {
@@ -1500,7 +1531,7 @@ export default function App() {
 
           <div
             className={`flex-1 flex min-h-0 relative overflow-hidden ${
-              mode === 'editor' && admin ? 'flex-row' : 'flex-col'
+              mode === 'editor' && admin && mapEditorEnabled ? 'flex-row' : 'flex-col'
             }`}
           >
             <main className="flex-1 relative min-w-0 min-h-0">
@@ -1520,14 +1551,16 @@ export default function App() {
                     return new Set(ids);
                   });
                 }}
-                editorMode={mode === 'editor' && admin}
+                editorMode={mode === 'editor' && admin && mapEditorEnabled}
                 pendingBuildModuleId={mode === 'play' ? pendingBuildModuleId : null}
                 pendingRallyBuildingId={
                   mode === 'play' ? pendingRallyBuildingId : null
                 }
                 pendingPatrolMode={mode === 'play' ? pendingPatrolMode : false}
                 editorPlacementLabel={
-                  mode === 'editor' && admin ? editorState.moduleId : null
+                  mode === 'editor' && admin && mapEditorEnabled
+                    ? editorState.moduleId
+                    : null
                 }
                 onTileLeftClick={(gx, gy, ent, shift) =>
                   void handleTileLeftClick(gx, gy, ent, shift)
@@ -1554,7 +1587,7 @@ export default function App() {
               {/* Toast notification */}
               {toast && (
                 <div
-                  className={`absolute top-3 right-3 px-3.5 py-2 rounded text-xs font-semibold border transition-opacity max-w-[280px] z-20 ${
+                  className={`absolute top-3 right-3 px-3.5 py-2 rounded text-xs font-semibold border transition-opacity max-w-[280px] z-40 ${
                     toast.tone === 'error'
                       ? 'bg-[#4A1C24]/95 border-[#EF4444]/60 text-[#F2E9D8]'
                       : 'bg-[#24201B]/95 border-[#C89B3C]/50 text-[#F2E9D8]'
@@ -1564,15 +1597,15 @@ export default function App() {
                 </div>
               )}
 
-              {/* Mobile / Tablet floating button to open Admin Editor drawer */}
-              {mode === 'editor' && admin && !mobilePanelOpen && (
+              {/* Mobile / Tablet floating button to open Map Editor drawer when Map Editor is active */}
+              {mode === 'editor' && admin && mapEditorEnabled && !mobilePanelOpen && (
                 <button
                   type="button"
                   onClick={() => setMobilePanelOpen(true)}
                   className="lg:hidden absolute bottom-3 right-3 z-20 py-2.5 px-4 rounded font-semibold text-xs flex items-center gap-2 border shadow-lg cursor-pointer transition-colors whitespace-nowrap bg-[#C89B3C] text-[#1A1612] border-[#E5B942]"
                 >
                   <Wrench className="w-4 h-4 shrink-0" />
-                  <span>ადმინ-რედაქტორი</span>
+                  <span>რუკის რედაქტორი</span>
                 </button>
               )}
 
@@ -1694,6 +1727,10 @@ export default function App() {
                     sendCommand({ type: 'command:return_cargo', workerIds });
                     tacticalAudio.play('click');
                   }}
+                  onDestroyEntities={(entityIds) => {
+                    sendCommand({ type: 'command:destroy_entities', entityIds });
+                    tacticalAudio.play('click');
+                  }}
                   onEvaluateCouncil={handleEvaluateCouncil}
                   councilLoading={councilLoading}
                   councilError={councilError}
@@ -1702,7 +1739,36 @@ export default function App() {
               )}
             </main>
 
-            {mode === 'editor' && admin && (
+            {/* Centered Near-Fullscreen Admin Modal (Default when Editor mode is open) */}
+            {mode === 'editor' && admin && !mapEditorEnabled && (
+              <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-2 sm:p-5">
+                <AdminEditorPanel
+                  parameters={snapshot.parameters}
+                  permanentElements={permanentElements}
+                  editorState={editorState}
+                  savingBusy={savingBusy}
+                  mapEditorEnabled={false}
+                  onToggleMapEditor={(enabled) => {
+                    setMapEditorEnabled(enabled);
+                    if (enabled) setMobilePanelOpen(true);
+                  }}
+                  onChangeEditorState={setEditorState}
+                  onDeletePermanentElement={handleDeletePermanentElement}
+                  onSaveParameters={handleSaveParameters}
+                  onRegenerateMap={handleRegenerateMap}
+                  onResetMySession={() =>
+                    sendCommand({ type: 'admin:reset_player_session' })
+                  }
+                  onCheckAssetUpdates={() => runAssetSync(true)}
+                  onOpenStorageManager={handleOpenStorageManager}
+                  syncingAssets={syncingAssets}
+                  onExitEditorMode={() => handleSwitchGameMode('play')}
+                />
+              </div>
+            )}
+
+            {/* Compact Right-Hand Map Editor Sidebar (Only when user activates Map Editor) */}
+            {mode === 'editor' && admin && mapEditorEnabled && (
               <>
                 {mobilePanelOpen && (
                   <div
@@ -1713,7 +1779,7 @@ export default function App() {
                 <div
                   className={`${
                     mobilePanelOpen
-                      ? 'absolute lg:static inset-y-0 right-0 z-30 w-[min(92vw,390px)] lg:w-auto flex'
+                      ? 'absolute lg:static inset-y-0 right-0 z-30 w-[min(92vw,370px)] lg:w-auto flex'
                       : 'hidden lg:flex'
                   } h-full shrink-0`}
                 >
@@ -1722,6 +1788,11 @@ export default function App() {
                     permanentElements={permanentElements}
                     editorState={editorState}
                     savingBusy={savingBusy}
+                    mapEditorEnabled={true}
+                    onToggleMapEditor={(enabled) => {
+                      setMapEditorEnabled(enabled);
+                      setMobilePanelOpen(false);
+                    }}
                     onChangeEditorState={setEditorState}
                     onDeletePermanentElement={handleDeletePermanentElement}
                     onSaveParameters={handleSaveParameters}
@@ -1733,6 +1804,7 @@ export default function App() {
                     onOpenStorageManager={handleOpenStorageManager}
                     syncingAssets={syncingAssets}
                     onClose={() => setMobilePanelOpen(false)}
+                    onExitEditorMode={() => handleSwitchGameMode('play')}
                   />
                 </div>
               </>

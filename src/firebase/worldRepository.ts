@@ -39,10 +39,12 @@ const MAIN_MAP_ID = 'main';
 const LIVE_CONFIG_ID = 'live';
 const LOCAL_ESTATE_PREFIX = 'samefo_estate_v8_';
 const LOCAL_SECTOR_PREFIX = 'samefo_my_sector_v8_';
+const LOCAL_LIVE_CONFIG_KEY = 'samefo_live_config_v12';
 
 const syncedUsersCache = new Map<string, string>();
 const lastSectorWriteSignature = new Map<string, string>();
 const lastEstateWriteSignature = new Map<string, string>();
+let liveConfigExistsInCloud: boolean | null = null;
 
 export async function syncUserProfile(
   user: User,
@@ -165,7 +167,8 @@ export function saveEstateToBrowser(estate: SavedEstateSnapshot): void {
   }
 }
 
-const CLOUD_OP_TIMEOUT_MS = 3200;
+const CLOUD_OP_TIMEOUT_MS = 6000;
+const CLOUD_WRITE_TIMEOUT_MS = 15000;
 
 function withCloudTimeout<T>(
   promise: Promise<T>,
@@ -319,6 +322,7 @@ export async function claimOrUpdateGlobalSectorInFirestore(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
+        CLOUD_WRITE_TIMEOUT_MS,
       );
     } else {
       await withCloudTimeout(
@@ -326,6 +330,7 @@ export async function claimOrUpdateGlobalSectorInFirestore(
           ...payload,
           updatedAt: serverTimestamp(),
         }),
+        CLOUD_WRITE_TIMEOUT_MS,
       );
     }
     lastSectorWriteSignature.set(safeId, writeSig);
@@ -423,6 +428,7 @@ export async function saveEstateToFirestore(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
+        CLOUD_WRITE_TIMEOUT_MS,
       );
     } else {
       await withCloudTimeout(
@@ -430,6 +436,7 @@ export async function saveEstateToFirestore(
           ...baseFields,
           updatedAt: serverTimestamp(),
         }),
+        CLOUD_WRITE_TIMEOUT_MS,
       );
     }
     lastEstateWriteSignature.set(safeId, compactPayload);
@@ -583,6 +590,7 @@ export async function ensureWorldMapExists(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
+        CLOUD_WRITE_TIMEOUT_MS,
       );
     } else {
       await withCloudTimeout(
@@ -593,6 +601,7 @@ export async function ensureWorldMapExists(
           updatedBy: adminUid,
           updatedAt: serverTimestamp(),
         }),
+        CLOUD_WRITE_TIMEOUT_MS,
       );
     }
   } catch (error) {
@@ -631,6 +640,7 @@ export async function savePermanentElementToFirestore(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
+        CLOUD_WRITE_TIMEOUT_MS,
       );
     } else {
       await withCloudTimeout(
@@ -643,6 +653,7 @@ export async function savePermanentElementToFirestore(
           gridY: Math.round(element.gridY),
           updatedAt: serverTimestamp(),
         }),
+        CLOUD_WRITE_TIMEOUT_MS,
       );
     }
   } catch (error) {
@@ -657,9 +668,31 @@ export async function deletePermanentElementFromFirestore(
   const safeId = elementId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const path = `worldMaps/${MAIN_MAP_ID}/elements/${safeId}`;
   try {
-    await withCloudTimeout(deleteDoc(doc(db, 'worldMaps', MAIN_MAP_ID, 'elements', safeId)));
+    await withCloudTimeout(
+      deleteDoc(doc(db, 'worldMaps', MAIN_MAP_ID, 'elements', safeId)),
+      CLOUD_WRITE_TIMEOUT_MS,
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function saveLocalLiveGameConfig(params: GameParameters): void {
+  try {
+    window.localStorage.setItem(LOCAL_LIVE_CONFIG_KEY, JSON.stringify(params));
+  } catch {
+    // Ignore localStorage quota / private mode failures
+  }
+}
+
+export function loadLocalLiveGameConfig(): GameParameters | null {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_LIVE_CONFIG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GameParameters>;
+    return sanitizeParameters(parsed);
+  } catch {
+    return null;
   }
 }
 
@@ -667,8 +700,11 @@ export async function loadLiveGameConfigFromFirestore(): Promise<GameParameters 
   const path = `gameConfig/${LIVE_CONFIG_ID}`;
   try {
     const snap = await withCloudTimeout(getDoc(doc(db, 'gameConfig', LIVE_CONFIG_ID)));
+    liveConfigExistsInCloud = snap.exists();
     if (!snap.exists()) return null;
-    return sanitizeParameters(snap.data() as Partial<GameParameters>);
+    const clean = sanitizeParameters(snap.data() as Partial<GameParameters>);
+    saveLocalLiveGameConfig(clean);
+    return clean;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -678,15 +714,20 @@ export async function saveLiveGameConfigToFirestore(
   adminUid: string,
   params: GameParameters,
 ): Promise<void> {
+  const clean = sanitizeParameters(params);
+  saveLocalLiveGameConfig(clean);
   if (isFirestoreWriteQuotaExhausted()) return;
   const path = `gameConfig/${LIVE_CONFIG_ID}`;
   const ref = doc(db, 'gameConfig', LIVE_CONFIG_ID);
-  const clean = sanitizeParameters(params);
 
   try {
-    const existing = await withCloudTimeout(getDoc(ref));
-    if (isFirestoreWriteQuotaExhausted()) return;
-    if (!existing.exists()) {
+    if (liveConfigExistsInCloud === null) {
+      const existing = await withCloudTimeout(getDoc(ref), CLOUD_OP_TIMEOUT_MS);
+      liveConfigExistsInCloud = existing.exists();
+      if (isFirestoreWriteQuotaExhausted()) return;
+    }
+
+    if (!liveConfigExistsInCloud) {
       await withCloudTimeout(
         setDoc(ref, {
           ...clean,
@@ -694,15 +735,37 @@ export async function saveLiveGameConfigToFirestore(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
+        CLOUD_WRITE_TIMEOUT_MS,
       );
+      liveConfigExistsInCloud = true;
     } else {
-      await withCloudTimeout(
-        updateDoc(ref, {
-          ...clean,
-          updatedBy: adminUid,
-          updatedAt: serverTimestamp(),
-        }),
-      );
+      try {
+        await withCloudTimeout(
+          updateDoc(ref, {
+            ...clean,
+            updatedBy: adminUid,
+            updatedAt: serverTimestamp(),
+          }),
+          CLOUD_WRITE_TIMEOUT_MS,
+        );
+      } catch (updateErr) {
+        const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : '';
+        if (msg.includes('not-found') || msg.includes('no document to update')) {
+          liveConfigExistsInCloud = false;
+          await withCloudTimeout(
+            setDoc(ref, {
+              ...clean,
+              updatedBy: adminUid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            CLOUD_WRITE_TIMEOUT_MS,
+          );
+          liveConfigExistsInCloud = true;
+        } else {
+          throw updateErr;
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

@@ -1,6 +1,7 @@
 import rawParameters from '../../config/game-parameters.json' with { type: 'json' };
 import {
   type BuildingParam,
+  type BuildingUpgradeLevelParam,
   type DiplomaticRelation,
   type EntityInstance,
   type GameParameters,
@@ -8,13 +9,17 @@ import {
   type MapClusterRange,
   type MapDepositRange,
   type PlayerState,
+  type PrerequisiteRule,
   RESOURCE_IDS,
   type ResourceBundle,
   type ResourceId,
   type TechnologyEffectKind,
+  type TechnologyParam,
   type TerrainType,
   type UnitBranch,
   type UnitCombatStance,
+  type UpgradeEffectKind,
+  type UpgradeLevelEffect,
 } from './types.ts';
 import {
   DEFAULT_MAP_GENERATION,
@@ -232,10 +237,116 @@ export function calculateMarketTradeQuote(args: {
   };
 }
 
+export const UPGRADE_EFFECT_LABELS: Record<
+  UpgradeEffectKind,
+  { label: string; suffix: string }
+> = {
+  hp_percent: { label: 'შენობის სიცოცხლე (HP)', suffix: '%' },
+  defense_flat: { label: 'შენობის დაცვა', suffix: '' },
+  population_flat: { label: 'მოსახლეობის ლიმიტი', suffix: '' },
+  production_percent: { label: 'წარმოება / მოპოვება', suffix: '%' },
+  train_speed_percent: { label: 'წვრთნის აჩქარება', suffix: '%' },
+};
+
+export const TECH_EFFECT_LABELS: Record<
+  TechnologyEffectKind,
+  { label: string; suffix: string }
+> = {
+  attack_percent: { label: 'საერთო შეტევა', suffix: '%' },
+  defense_percent: { label: 'საერთო დაცვა', suffix: '%' },
+  infantry_attack_percent: { label: 'ქვეითების შეტევა', suffix: '%' },
+  ranged_attack_percent: { label: 'მსროლელების შეტევა', suffix: '%' },
+  cavalry_speed_percent: { label: 'კავალერიის სიჩქარე', suffix: '%' },
+  gather_speed_percent: { label: 'გლეხების მოპოვება', suffix: '%' },
+  farm_gather_percent: { label: 'ფერმის მოსავალი', suffix: '%' },
+  mine_output_percent: { label: 'მაღაროების მოპოვება', suffix: '%' },
+  carry_capacity_flat: { label: 'ტვირთამწეობა', suffix: '' },
+  build_speed_percent: { label: 'მშენებლობის სიჩქარე', suffix: '%' },
+  building_hp_percent: { label: 'შენობების გამძლეობა', suffix: '%' },
+};
+
+export function synthesizeLegacyUpgradeLevels(
+  bParams: BuildingParam,
+  modifiers?: GameParameters['modifiers'],
+): BuildingUpgradeLevelParam[] {
+  const maxLvl = Math.max(1, Math.min(10, Math.round(bParams.maxLevel || 1)));
+  if (maxLvl <= 1) return [];
+  const levels: BuildingUpgradeLevelParam[] = [];
+  const isMine = Boolean(bParams.extractsResources && bParams.extractsResources.length > 0);
+  const mineBonusPct = modifiers?.mineOutputBonusPerLevelPercent ?? 50;
+
+  for (let targetLvl = 2; targetLvl <= maxLvl; targetLvl++) {
+    const stepIndex = targetLvl - 2;
+    const mult = Math.pow(Math.max(1, bParams.upgradeCostMultiplier || 1.5), stepIndex);
+    const cost = createEmptyResources();
+    for (const id of RESOURCE_IDS) {
+      cost[id] = Math.round((bParams.upgradeBaseCost?.[id] ?? 0) * mult);
+    }
+    const effects: UpgradeLevelEffect[] = [];
+    if ((bParams.hpBonusPerLevelPercent ?? 0) > 0) {
+      effects.push({ kind: 'hp_percent', value: bParams.hpBonusPerLevelPercent });
+    }
+    if ((bParams.populationBonus ?? 0) > 0) {
+      effects.push({ kind: 'population_flat', value: bParams.populationBonus });
+    }
+    if (isMine && mineBonusPct > 0) {
+      effects.push({ kind: 'production_percent', value: mineBonusPct });
+    }
+    levels.push({
+      level: targetLvl,
+      name: `დონე ${targetLvl}`,
+      description: '',
+      upgradeTimeSec: Math.max(2, Math.round(bParams.upgradeTimeSec || 10)),
+      cost,
+      effects,
+      requirements: [],
+    });
+  }
+  return levels;
+}
+
+export function getEffectiveBuildingUpgradeLevels(
+  bParams: BuildingParam | undefined,
+  modifiers?: GameParameters['modifiers'],
+): BuildingUpgradeLevelParam[] {
+  if (!bParams) return [];
+  if (Array.isArray(bParams.upgradeLevels)) {
+    return [...bParams.upgradeLevels].sort((a, b) => a.level - b.level);
+  }
+  return synthesizeLegacyUpgradeLevels(bParams, modifiers);
+}
+
+export function getBuildingMaxLevel(bParams: BuildingParam | undefined): number {
+  if (!bParams) return 1;
+  if (Array.isArray(bParams.upgradeLevels)) {
+    if (bParams.upgradeLevels.length === 0) return 1;
+    return Math.max(1, ...bParams.upgradeLevels.map((u) => u.level));
+  }
+  return Math.max(1, Math.round(bParams.maxLevel || 1));
+}
+
+export function getBuildingUpgradeLevelDef(
+  bParams: BuildingParam | undefined,
+  targetLevel: number,
+  modifiers?: GameParameters['modifiers'],
+): BuildingUpgradeLevelParam | null {
+  if (!bParams) return null;
+  const levels = getEffectiveBuildingUpgradeLevels(bParams, modifiers);
+  return levels.find((u) => u.level === targetLevel) ?? null;
+}
+
 export function getBuildingUpgradeCost(
   bParams: BuildingParam,
   currentLevel: number,
 ): ResourceBundle {
+  const def = getBuildingUpgradeLevelDef(bParams, currentLevel + 1);
+  if (def) {
+    const out = createEmptyResources();
+    for (const id of RESOURCE_IDS) {
+      out[id] = Math.max(0, Math.round(def.cost?.[id] ?? 0));
+    }
+    return out;
+  }
   const stepIndex = Math.max(0, currentLevel - 1);
   const mult = Math.pow(Math.max(1, bParams.upgradeCostMultiplier || 1.5), stepIndex);
   const out = createEmptyResources();
@@ -243,6 +354,134 @@ export function getBuildingUpgradeCost(
     out[id] = Math.round((bParams.upgradeBaseCost?.[id] ?? 0) * mult);
   }
   return out;
+}
+
+export function getBuildingUpgradeDuration(
+  bParams: BuildingParam,
+  currentLevel: number,
+): number {
+  const def = getBuildingUpgradeLevelDef(bParams, currentLevel + 1);
+  if (def) {
+    return Math.max(2, Math.round(def.upgradeTimeSec || bParams.upgradeTimeSec || 10));
+  }
+  return Math.max(2, Math.round(bParams.upgradeTimeSec || 10));
+}
+
+export function getBuildingLevelEffectTotal(
+  bParams: BuildingParam | undefined,
+  currentLevel: number,
+  kind: UpgradeEffectKind,
+  modifiers?: GameParameters['modifiers'],
+): number {
+  if (!bParams) return 0;
+  const lvl = Math.max(1, currentLevel || 1);
+  if (lvl <= 1) return 0;
+  if (Array.isArray(bParams.upgradeLevels)) {
+    let total = 0;
+    for (const step of bParams.upgradeLevels) {
+      if (step.level <= lvl) {
+        for (const eff of step.effects ?? []) {
+          if (eff.kind === kind) {
+            total += Number(eff.value ?? 0);
+          }
+        }
+      }
+    }
+    return total;
+  }
+  const steps = lvl - 1;
+  switch (kind) {
+    case 'hp_percent':
+      return steps * (bParams.hpBonusPerLevelPercent ?? 0);
+    case 'population_flat':
+      return steps * (bParams.populationBonus ?? 0);
+    case 'production_percent': {
+      const isMine = Boolean(bParams.extractsResources && bParams.extractsResources.length > 0);
+      if (!isMine) return 0;
+      return steps * (modifiers?.mineOutputBonusPerLevelPercent ?? 50);
+    }
+    default:
+      return 0;
+  }
+}
+
+export function formatUpgradeEffectsSummary(
+  effects: UpgradeLevelEffect[] | undefined,
+): Array<{ label: string; value: string }> {
+  if (!effects || effects.length === 0) return [];
+  return effects
+    .filter((eff) => Number(eff.value) !== 0)
+    .map((eff) => {
+      const meta = UPGRADE_EFFECT_LABELS[eff.kind] ?? { label: eff.kind, suffix: '' };
+      return {
+        label: meta.label,
+        value: `${eff.value > 0 ? '+' : ''}${eff.value}${meta.suffix}`,
+      };
+    });
+}
+
+export function checkPrerequisites(args: {
+  rules?: PrerequisiteRule[];
+  legacyRequiresBuildings?: string[];
+  ownerUid: string;
+  allEntities: Record<string, EntityInstance>;
+  researchedTechs: string[];
+  params: GameParameters;
+}): { ok: boolean; missingLabels: string[]; missingBuildingIds: string[] } {
+  const {
+    rules = [],
+    legacyRequiresBuildings = [],
+    ownerUid,
+    allEntities,
+    researchedTechs,
+    params,
+  } = args;
+
+  const ownedBuildings = Object.values(allEntities).filter(
+    (e) => e.ownerUid === ownerUid && e.entityType === 'building' && e.completed,
+  );
+  const highestLevelByBuilding = new Map<string, number>();
+  for (const b of ownedBuildings) {
+    const prev = highestLevelByBuilding.get(b.moduleId) ?? 0;
+    highestLevelByBuilding.set(b.moduleId, Math.max(prev, b.level || 1));
+  }
+
+  const combinedRules: PrerequisiteRule[] = [...rules];
+  for (const bId of legacyRequiresBuildings) {
+    if (!combinedRules.some((r) => r.kind === 'building' && r.buildingId === bId)) {
+      combinedRules.push({ kind: 'building', buildingId: bId, minLevel: 1 });
+    }
+  }
+
+  const missingLabels: string[] = [];
+  const missingBuildingIds: string[] = [];
+
+  for (const rule of combinedRules) {
+    if (rule.kind === 'building') {
+      if (!params.buildings[rule.buildingId]) continue;
+      const ownedLvl = highestLevelByBuilding.get(rule.buildingId) ?? 0;
+      const reqLvl = Math.max(1, rule.minLevel || 1);
+      if (ownedLvl < reqLvl) {
+        const bName = params.buildings[rule.buildingId]?.shortName ?? rule.buildingId;
+        missingLabels.push(reqLvl > 1 ? `${bName} (დონე ${reqLvl})` : bName);
+        if (!missingBuildingIds.includes(rule.buildingId)) {
+          missingBuildingIds.push(rule.buildingId);
+        }
+      }
+    } else if (rule.kind === 'tech') {
+      const tech = params.technologies?.[rule.techId];
+      if (!tech) continue;
+      if (!researchedTechs.includes(rule.techId)) {
+        missingLabels.push(`გამოგონება: ${tech.name}`);
+      }
+    }
+  }
+
+  return {
+    ok: missingLabels.length === 0,
+    missingLabels,
+    missingBuildingIds,
+  };
 }
 
 export function getBuildingFootprint(
@@ -806,19 +1045,126 @@ export function sanitizeParameters(
     }
   }
 
+  const isLegacyPreV12 = incomingVersion < 12;
+
+  const validUpgradeEffectKinds: readonly UpgradeEffectKind[] = [
+    'hp_percent',
+    'defense_flat',
+    'population_flat',
+    'production_percent',
+    'train_speed_percent',
+  ];
+  const validTechEffectKinds: readonly TechnologyEffectKind[] = [
+    'attack_percent',
+    'defense_percent',
+    'infantry_attack_percent',
+    'ranged_attack_percent',
+    'cavalry_speed_percent',
+    'gather_speed_percent',
+    'farm_gather_percent',
+    'mine_output_percent',
+    'carry_capacity_flat',
+    'build_speed_percent',
+    'building_hp_percent',
+  ];
+
+  const sanitizePrerequisiteRules = (rawRules: unknown): PrerequisiteRule[] => {
+    if (!Array.isArray(rawRules)) return [];
+    const out: PrerequisiteRule[] = [];
+    for (const r of rawRules) {
+      if (!r || typeof r !== 'object') continue;
+      const obj = r as Record<string, unknown>;
+      if (obj.kind === 'building' && typeof obj.buildingId === 'string' && obj.buildingId.trim()) {
+        out.push({
+          kind: 'building',
+          buildingId: obj.buildingId.trim(),
+          minLevel: clampInt(obj.minLevel, 1, 10, 1),
+        });
+      } else if (obj.kind === 'tech' && typeof obj.techId === 'string' && obj.techId.trim()) {
+        out.push({
+          kind: 'tech',
+          techId: obj.techId.trim(),
+        });
+      }
+    }
+    return out;
+  };
+
   for (const bKey of Object.keys(base.buildings)) {
     const incomingB = candidate.buildings?.[bKey];
     if (incomingB) {
-      merged.buildings[bKey] = {
+      const sanitizedUpgradeLevels: BuildingUpgradeLevelParam[] | undefined = Array.isArray(
+        incomingB.upgradeLevels,
+      )
+        ? incomingB.upgradeLevels
+            .filter((u): u is BuildingUpgradeLevelParam => Boolean(u && typeof u === 'object'))
+            .map((u, idx) => {
+              const cost = createEmptyResources();
+              for (const rid of RESOURCE_IDS) {
+                cost[rid] = clampInt(u.cost?.[rid], 0, 100000, 0);
+              }
+              const effects: UpgradeLevelEffect[] = Array.isArray(u.effects)
+                ? u.effects
+                    .filter(
+                      (ef): ef is UpgradeLevelEffect =>
+                        Boolean(
+                          ef &&
+                            typeof ef === 'object' &&
+                            validUpgradeEffectKinds.includes(ef.kind),
+                        ),
+                    )
+                    .map((ef) => ({
+                      kind: ef.kind,
+                      value: clampNumber(ef.value, -500, 1000, 0),
+                    }))
+                : [];
+              return {
+                level: clampInt(u.level, 2, 10, idx + 2),
+                name: typeof u.name === 'string' ? u.name.slice(0, 80) : `დონე ${idx + 2}`,
+                description: typeof u.description === 'string' ? u.description.slice(0, 240) : '',
+                upgradeTimeSec: clampInt(u.upgradeTimeSec, 2, 300, 12),
+                cost,
+                effects,
+                requirements: sanitizePrerequisiteRules(u.requirements),
+              };
+            })
+            .sort((a, b) => a.level - b.level)
+        : undefined;
+
+      const resolvedMaxLevel = sanitizedUpgradeLevels
+        ? sanitizedUpgradeLevels.length > 0
+          ? Math.max(1, ...sanitizedUpgradeLevels.map((u) => u.level))
+          : 1
+        : clampInt(incomingB.maxLevel, 1, 10, base.buildings[bKey].maxLevel);
+
+      const resolvedMineOreVisual =
+        incomingB.mineOreVisual !== undefined
+          ? incomingB.mineOreVisual
+          : base.buildings[bKey].mineOreVisual;
+
+      const sanitizedBuilding: BuildingParam = {
         ...base.buildings[bKey],
         ...incomingB,
         id: bKey,
-        isDropoff: incomingB.isDropoff ?? base.buildings[bKey].isDropoff,
+        isDropoff: incomingB.isDropoff ?? base.buildings[bKey].isDropoff ?? false,
+        requiresBuildings: Array.isArray(incomingB.requiresBuildings)
+          ? incomingB.requiresBuildings.filter(
+              (id): id is string => typeof id === 'string' && id in base.buildings,
+            )
+          : [...base.buildings[bKey].requiresBuildings],
+        requirements: Array.isArray(incomingB.requirements)
+          ? sanitizePrerequisiteRules(incomingB.requirements)
+          : sanitizePrerequisiteRules(base.buildings[bKey].requirements),
+        trainsUnits: Array.isArray(incomingB.trainsUnits)
+          ? incomingB.trainsUnits.filter(
+              (id): id is string => typeof id === 'string' && id in base.units,
+            )
+          : [...base.buildings[bKey].trainsUnits],
         footprintW: clampInt(incomingB.footprintW, 1, 5, base.buildings[bKey].footprintW),
         footprintH: clampInt(incomingB.footprintH, 1, 5, base.buildings[bKey].footprintH),
         visualScale: clampNumber(incomingB.visualScale, 1.5, 10, base.buildings[bKey].visualScale),
-        maxLevel: clampInt(incomingB.maxLevel, 1, 5, base.buildings[bKey].maxLevel),
-        upgradeTimeSec: clampInt(incomingB.upgradeTimeSec, 2, 180, base.buildings[bKey].upgradeTimeSec),
+        maxLevel: resolvedMaxLevel,
+        upgradeTimeSec: clampInt(incomingB.upgradeTimeSec, 2, 300, base.buildings[bKey].upgradeTimeSec),
         upgradeCostMultiplier: clampNumber(
           incomingB.upgradeCostMultiplier,
           1,
@@ -834,13 +1180,9 @@ export function sanitizeParameters(
         populationBonus: clampInt(
           incomingB.populationBonus,
           0,
-          50,
+          100,
           base.buildings[bKey].populationBonus,
         ),
-        mineOreVisual:
-          incomingB.mineOreVisual !== undefined
-            ? incomingB.mineOreVisual
-            : base.buildings[bKey].mineOreVisual,
         requiredTerrain:
           isLegacyPreV7
             ? base.buildings[bKey].requiredTerrain ?? null
@@ -863,6 +1205,17 @@ export function sanitizeParameters(
           ...(incomingB.productionPerCycle ?? {}),
         },
       };
+      if (sanitizedUpgradeLevels) {
+        sanitizedBuilding.upgradeLevels = sanitizedUpgradeLevels;
+      } else {
+        delete sanitizedBuilding.upgradeLevels;
+      }
+      if (resolvedMineOreVisual !== undefined) {
+        sanitizedBuilding.mineOreVisual = resolvedMineOreVisual;
+      } else {
+        delete sanitizedBuilding.mineOreVisual;
+      }
+      merged.buildings[bKey] = sanitizedBuilding;
       if (isLegacyPreV4 && bKey === 'smithy') {
         merged.buildings[bKey].trainsUnits = [];
         merged.buildings[bKey].requiresBuildings = [...base.buildings[bKey].requiresBuildings];
@@ -888,6 +1241,7 @@ export function sanitizeParameters(
       if (bKey === 'market') {
         // Market is strictly a resource-exchange building: no levels, no passive gold, no worker drop-off
         merged.buildings[bKey].maxLevel = 1;
+        merged.buildings[bKey].upgradeLevels = [];
         merged.buildings[bKey].isDropoff = false;
         merged.buildings[bKey].extractsResources = [];
         merged.buildings[bKey].productionPerCycle = createEmptyResources();
@@ -907,7 +1261,7 @@ export function sanitizeParameters(
         requiredBuildingLevel: clampInt(
           incomingU.requiredBuildingLevel,
           1,
-          5,
+          10,
           base.units[uKey].requiredBuildingLevel,
         ),
         carryCapacity: clampInt(
@@ -928,41 +1282,69 @@ export function sanitizeParameters(
     }
   }
 
-  for (const tKey of Object.keys(base.technologies)) {
-    const incomingT = candidate.technologies?.[tKey];
-    if (incomingT) {
-      merged.technologies[tKey] = {
-        ...base.technologies[tKey],
-        ...incomingT,
-        id: tKey,
-        requiredBuildingLevel: clampInt(
-          incomingT.requiredBuildingLevel,
-          1,
-          5,
-          base.technologies[tKey].requiredBuildingLevel,
-        ),
-        researchTimeSec: clampInt(
-          incomingT.researchTimeSec,
-          2,
-          240,
-          base.technologies[tKey].researchTimeSec,
-        ),
-        value: clampNumber(
-          incomingT.value,
-          0,
-          500,
-          base.technologies[tKey].value,
-        ),
-        cost: {
-          ...base.technologies[tKey].cost,
-          ...(incomingT.cost ?? {}),
-        },
-      };
-      if (isLegacyPreV6 && tKey === 'tech_wheelbarrows') {
-        merged.technologies[tKey].description = base.technologies[tKey].description;
+  // Dynamic Technologies: in v12+ respect admin-added & admin-deleted techs; for legacy configs (<v12) merge defaults cleanly
+  const normalizeTech = (tKey: string, incomingT: Partial<TechnologyParam>, fallback?: TechnologyParam): TechnologyParam => {
+    const fb = fallback ?? {
+      id: tKey,
+      name: incomingT.name || tKey,
+      description: incomingT.description || '',
+      buildingModuleId: 'smithy',
+      requiredBuildingLevel: 1,
+      researchTimeSec: 15,
+      cost: createEmptyResources(),
+      effectKind: 'attack_percent' as TechnologyEffectKind,
+      value: 10,
+      requirements: [],
+    };
+    const safeCost = createEmptyResources();
+    for (const rid of RESOURCE_IDS) {
+      safeCost[rid] = clampInt(incomingT.cost?.[rid], 0, 100000, fb.cost?.[rid] ?? 0);
+    }
+    const effectKind = validTechEffectKinds.includes(incomingT.effectKind as TechnologyEffectKind)
+      ? (incomingT.effectKind as TechnologyEffectKind)
+      : fb.effectKind;
+    const buildingModuleId =
+      typeof incomingT.buildingModuleId === 'string' && incomingT.buildingModuleId in merged.buildings
+        ? incomingT.buildingModuleId
+        : fb.buildingModuleId;
+    return {
+      id: tKey,
+      name: typeof incomingT.name === 'string' && incomingT.name.trim() ? incomingT.name.slice(0, 100) : fb.name,
+      description: typeof incomingT.description === 'string' ? incomingT.description.slice(0, 320) : fb.description,
+      buildingModuleId,
+      requiredBuildingLevel: clampInt(incomingT.requiredBuildingLevel, 1, 10, fb.requiredBuildingLevel),
+      researchTimeSec: clampInt(incomingT.researchTimeSec, 2, 300, fb.researchTimeSec),
+      value: clampNumber(incomingT.value, 0, 500, fb.value),
+      effectKind,
+      cost: safeCost,
+      requirements: sanitizePrerequisiteRules(incomingT.requirements),
+    };
+  };
+
+  if (!isLegacyPreV12 && candidate.technologies && typeof candidate.technologies === 'object') {
+    merged.technologies = {};
+    for (const [tKey, incomingT] of Object.entries(candidate.technologies)) {
+      if (!incomingT || typeof incomingT !== 'object') continue;
+      merged.technologies[tKey] = normalizeTech(tKey, incomingT, base.technologies[tKey]);
+    }
+  } else {
+    for (const tKey of Object.keys(base.technologies)) {
+      const incomingT = candidate.technologies?.[tKey];
+      if (incomingT) {
+        merged.technologies[tKey] = normalizeTech(tKey, incomingT, base.technologies[tKey]);
+        if (isLegacyPreV6 && tKey === 'tech_wheelbarrows') {
+          merged.technologies[tKey].description = base.technologies[tKey].description;
+        }
+        if (isLegacyPreV7 && tKey === 'tech_deep_shafts') {
+          merged.technologies[tKey].buildingModuleId = 'smithy';
+        }
       }
-      if (isLegacyPreV7 && tKey === 'tech_deep_shafts') {
-        merged.technologies[tKey].buildingModuleId = 'smithy';
+    }
+    if (candidate.technologies && typeof candidate.technologies === 'object') {
+      for (const [tKey, incomingT] of Object.entries(candidate.technologies)) {
+        if (!merged.technologies[tKey] && incomingT && typeof incomingT === 'object') {
+          merged.technologies[tKey] = normalizeTech(tKey, incomingT);
+        }
       }
     }
   }
@@ -974,7 +1356,25 @@ export function sanitizeParameters(
     }
   }
 
-  return merged;
+  return stripUndefinedDeep(merged);
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
 }
 
 function clampInt(

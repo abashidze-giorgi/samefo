@@ -20,8 +20,10 @@ import {
   ScrollText,
   Shield,
   ShieldAlert,
+  Skull,
   Square,
   Swords,
+  Trash2,
   UserCheck,
   Users,
   Wheat,
@@ -46,9 +48,15 @@ import { EntityRegistry } from '../core/registry/entityRegistry.ts';
 import {
   calculateMarketTradeQuote,
   canAfford,
+  checkPrerequisites,
   formatResourceCost,
+  formatUpgradeEffectsSummary,
   getBuildingFootprint,
+  getBuildingLevelEffectTotal,
+  getBuildingMaxLevel,
   getBuildingUpgradeCost,
+  getBuildingUpgradeDuration,
+  getBuildingUpgradeLevelDef,
   getDefaultUnitStance,
   getDiplomaticColor,
   getDiplomaticLabel,
@@ -115,6 +123,7 @@ interface BottomRtsHudProps {
   onStopUnits: (unitIds: string[]) => void;
   onSetUnitsStance: (unitIds: string[], stance: UnitCombatStance) => void;
   onReturnCargo: (workerIds: string[]) => void;
+  onDestroyEntities: (entityIds: string[]) => void;
   onEvaluateCouncil: () => Promise<void>;
   councilLoading: boolean;
   councilError: string | null;
@@ -333,9 +342,8 @@ const CossacksIconTile: React.FC<CossacksIconTileProps> = ({
       longPressFiredRef.current = false;
       return;
     }
+    // Clicking NEVER opens the floating info banner above the HUD (only mouse hover or touch long-press does).
     if (disabled || locked) {
-      // On tap of a disabled/locked icon, show why it is unavailable in the banner!
-      onHoverTooltip(tooltip, true);
       return;
     }
     onExecute(e);
@@ -345,12 +353,20 @@ const CossacksIconTile: React.FC<CossacksIconTileProps> = ({
     <button
       type="button"
       aria-label={ariaLabel}
-      onMouseEnter={() => onHoverTooltip(tooltip, false)}
-      onMouseLeave={() => onHoverTooltip(null, false)}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') {
+          onHoverTooltip(tooltip, false);
+        }
+      }}
+      onPointerLeave={(e) => {
+        clearLongPress();
+        if (e.pointerType === 'mouse') {
+          onHoverTooltip(null, false);
+        }
+      }}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUpOrCancel}
       onPointerCancel={handlePointerUpOrCancel}
-      onPointerLeave={handlePointerUpOrCancel}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -360,9 +376,7 @@ const CossacksIconTile: React.FC<CossacksIconTileProps> = ({
         }
         if (onCancelRef.current) {
           onCancelRef.current(e.shiftKey);
-          return;
         }
-        onHoverTooltip(tooltip, true);
       }}
       onClick={handleClick}
       className={`group relative w-12 h-12 sm:w-[52px] sm:h-[52px] select-none touch-manipulation overflow-hidden transition-transform duration-100 active:scale-95 cursor-pointer flex items-center justify-center border ${
@@ -463,6 +477,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   onStopUnits,
   onSetUnitsStance,
   onReturnCargo,
+  onDestroyEntities,
   onEvaluateCouncil,
   councilLoading,
   councilError,
@@ -475,6 +490,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   const [marketSellRes, setMarketSellRes] = useState<ResourceId>('wood');
   const [marketBuyRes, setMarketBuyRes] = useState<ResourceId>('gold');
   const [marketSellAmount, setMarketSellAmount] = useState<number>(100);
+  const [destroyArmed, setDestroyArmed] = useState(false);
 
   const params = snapshot.parameters;
   const uid = currentPlayer?.uid ?? '';
@@ -498,12 +514,20 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
     [],
   );
 
-  // Clear pinned tooltip when selection changes
+  // Clear pinned tooltip & armed destroy confirmation when selection changes
   const selectionKey = selectedEntities.map((e) => e.id).join(',');
   useEffect(() => {
     setActiveTooltip(null);
     setTooltipPinned(false);
+    setDestroyArmed(false);
   }, [selectionKey]);
+
+  // Auto-disarm 2-step kill/demolish button after 3.5s
+  useEffect(() => {
+    if (!destroyArmed) return;
+    const t = window.setTimeout(() => setDestroyArmed(false), 3500);
+    return () => window.clearTimeout(t);
+  }, [destroyArmed]);
 
   const primary = selectedEntities[0] ?? null;
 
@@ -526,7 +550,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
         primary.entityType === 'building'
       ) {
         const bp = params.buildings[primary.moduleId];
-        if (bp && (primary.level || 1) >= bp.maxLevel) {
+        if (bp && (primary.level || 1) >= getBuildingMaxLevel(bp)) {
           setTooltipPinned(false);
           return null;
         }
@@ -1255,6 +1279,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                       entityType: 'building',
                       allEntities: snapshot.entities,
                       params,
+                      researchedTechs: myResearchedTechs,
                     });
                     const costRes = calculateCost({
                       moduleId: bMod.id,
@@ -1343,7 +1368,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                   })}
                 </div>
 
-                {/* Row 3 utility actions for peasants (Return Cargo + Stop) */}
+                {/* Row 3 utility actions for peasants (Return Cargo + Stop + 2-step Kill) */}
                 <div className="flex items-center justify-end gap-1.5">
                   {workersWithCargo.length > 0 && (
                     <CossacksIconTile
@@ -1380,11 +1405,52 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                   >
                     <Square className="w-5 h-5 text-[#E2D5BE]" />
                   </CossacksIconTile>
+                  {(() => {
+                    const killIds = mySelectedWorkers
+                      .filter((w) => !w.isPermanentEditorElement)
+                      .map((w) => w.id);
+                    return (
+                      <CossacksIconTile
+                        ariaLabel="გლეხის მოკვლა / დათხოვნა"
+                        active={destroyArmed}
+                        disabled={killIds.length === 0}
+                        topLeftBadge={destroyArmed ? '!' : null}
+                        tooltip={{
+                          id: 'worker_kill',
+                          title: destroyArmed
+                            ? 'დაადასტურეთ მოკვლა (კვლავ დააჭირეთ)'
+                            : 'გლეხის მოკვლა / დათხოვნა',
+                          description:
+                            'ორმაგი დაჭერით წაშლის მონიშნულ გლეხებს მოსახლეობის გასათავისუფლებლად (რესურსები არ ბრუნდება).',
+                          statusTag: destroyArmed ? 'კვლავ დააჭირეთ წასაშლელად!' : null,
+                          warning:
+                            killIds.length === 0
+                              ? 'მუდმივი ელემენტის წაშლა შეუძლებელია'
+                              : null,
+                        }}
+                        onHoverTooltip={handleHoverTooltip}
+                        onExecute={() => {
+                          if (!destroyArmed) {
+                            setDestroyArmed(true);
+                          } else {
+                            setDestroyArmed(false);
+                            onDestroyEntities(killIds);
+                          }
+                        }}
+                      >
+                        <Skull
+                          className={`w-5 h-5 ${
+                            destroyArmed ? 'text-[#EF4444]' : 'text-[#FCA5A5]'
+                          }`}
+                        />
+                      </CossacksIconTile>
+                    );
+                  })()}
                 </div>
               </div>
             )}
 
-            {/* CASE B: OWNED BUILDING SELECTED → COSSACKS PRODUCTION + UPGRADE + INVENTIONS GRID */}
+            {/* CASE B: OWNED BUILDING SELECTED → 3 SEPARATED ZONES (PERMANENT UPGRADE + INVENTIONS + UNITS) */}
             {mySelectedWorkers.length === 0 &&
               primary?.entityType === 'building' &&
               primary.ownerUid === uid && (() => {
@@ -1392,12 +1458,36 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                 if (!bParams) return null;
 
                 if (!primary.completed) {
+                  const canDemolish = !primary.isPermanentEditorElement;
                   return (
-                    <div className="py-3 px-2 text-xs text-[#E5C169] flex items-center gap-2">
-                      <Hammer className="w-4 h-4 shrink-0" />
-                      <span>
-                        მიმდინარეობს მშენებლობა ({Math.round(primary.buildProgress * 100)}%) — გაიხსნება დასრულების შემდეგ.
-                      </span>
+                    <div className="py-2 px-1.5 flex items-center justify-between gap-3">
+                      <div className="text-xs text-[#E5C169] flex items-center gap-2 min-w-0">
+                        <Hammer className="w-4 h-4 shrink-0" />
+                        <span className="truncate">
+                          მიმდინარეობს მშენებლობა ({Math.round(primary.buildProgress * 100)}%) — გაიხსნება დასრულების შემდეგ.
+                        </span>
+                      </div>
+                      {canDemolish && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!destroyArmed) {
+                              setDestroyArmed(true);
+                            } else {
+                              setDestroyArmed(false);
+                              onDestroyEntities([primary.id]);
+                            }
+                          }}
+                          className={`px-2.5 py-1 text-[11px] font-bold border shrink-0 cursor-pointer transition-colors flex items-center gap-1 ${
+                            destroyArmed
+                              ? 'bg-[#7F1D1D] border-[#EF4444] text-white'
+                              : 'bg-[#2A1715] hover:bg-[#421D19] border-[#9E2A2B] text-[#FCA5A5]'
+                          }`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{destroyArmed ? 'დაადასტურეთ!' : 'დანგრევა'}</span>
+                        </button>
+                      )}
                     </div>
                   );
                 }
@@ -1613,38 +1703,68 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={!canExecuteTrade}
-                          onClick={() =>
-                            onMarketTrade(
-                              primary.id,
-                              marketSellRes,
-                              marketBuyRes,
-                              marketSellAmount,
-                            )
-                          }
-                          className={`px-3 py-1 text-xs font-bold border transition-colors ${
-                            canExecuteTrade
-                              ? 'bg-[#7A5730] hover:bg-[#936A3B] border-[#F2C94C] text-[#FFF7E0] cursor-pointer shadow'
-                              : 'bg-[#241E18] border-[#544636] text-[#9CA3AF] opacity-65 cursor-not-allowed'
-                          }`}
-                        >
-                          {canExecuteTrade
-                            ? `გაცვლა (-${marketSellAmount} → +${activeQuote.receiveAmount})`
-                            : `არასაკმარისი ${sellResParam?.name ?? marketSellRes}`}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={!canExecuteTrade}
+                            onClick={() =>
+                              onMarketTrade(
+                                primary.id,
+                                marketSellRes,
+                                marketBuyRes,
+                                marketSellAmount,
+                              )
+                            }
+                            className={`px-3 py-1 text-xs font-bold border transition-colors ${
+                              canExecuteTrade
+                                ? 'bg-[#7A5730] hover:bg-[#936A3B] border-[#F2C94C] text-[#FFF7E0] cursor-pointer shadow'
+                                : 'bg-[#241E18] border-[#544636] text-[#9CA3AF] opacity-65 cursor-not-allowed'
+                            }`}
+                          >
+                            {canExecuteTrade
+                              ? `გაცვლა (-${marketSellAmount} → +${activeQuote.receiveAmount})`
+                              : `არასაკმარისი ${sellResParam?.name ?? marketSellRes}`}
+                          </button>
+                          {!primary.isPermanentEditorElement && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!destroyArmed) {
+                                  setDestroyArmed(true);
+                                } else {
+                                  setDestroyArmed(false);
+                                  onDestroyEntities([primary.id]);
+                                }
+                              }}
+                              title="შენობის დანგრევა (ორმაგი დაჭერით)"
+                              className={`px-2 py-1 text-xs font-bold border cursor-pointer transition-colors flex items-center gap-1 ${
+                                destroyArmed
+                                  ? 'bg-[#7F1D1D] border-[#EF4444] text-white'
+                                  : 'bg-[#2A1715] hover:bg-[#421D19] border-[#9E2A2B] text-[#FCA5A5]'
+                              }`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{destroyArmed ? 'დაადასტურეთ!' : 'დანგრევა'}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
                 }
 
                 const curLevel = Math.max(1, primary.level || 1);
-                const maxLevel = Math.max(1, bParams.maxLevel || 3);
+                const maxLevel = getBuildingMaxLevel(bParams);
                 const canUpgradeMore = curLevel < maxLevel;
+                const nextUpgradeDef = canUpgradeMore
+                  ? getBuildingUpgradeLevelDef(bParams, curLevel + 1, params.modifiers)
+                  : null;
                 const upgradeCost = canUpgradeMore
                   ? getBuildingUpgradeCost(bParams, curLevel)
                   : null;
+                const upgradeDuration = canUpgradeMore
+                  ? getBuildingUpgradeDuration(bParams, curLevel)
+                  : 0;
                 const upgradeCostItems = upgradeCost
                   ? formatResourceCost(upgradeCost, params)
                   : [];
@@ -1652,13 +1772,31 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                   upgradeCost && currentPlayer
                     ? canAfford(currentPlayer.resources, upgradeCost)
                     : false;
+                const upgradePrereq =
+                  nextUpgradeDef?.requirements &&
+                  nextUpgradeDef.requirements.length > 0
+                    ? checkPrerequisites({
+                        rules: nextUpgradeDef.requirements,
+                        ownerUid: uid,
+                        allEntities: snapshot.entities,
+                        researchedTechs: myResearchedTechs,
+                        params,
+                      })
+                    : { ok: true, missingLabels: [] as string[] };
                 const upgradeProgress = primary.upgrading
                   ? 1 -
                     primary.upgrading.remainingSec /
                       Math.max(1, primary.upgrading.totalSec)
                   : undefined;
 
-                // Build Row 1 Training Tiles (single random-gender Peasant button in Darbazi!)
+                const trainSpeedPct = getBuildingLevelEffectTotal(
+                  bParams,
+                  curLevel,
+                  'train_speed_percent',
+                  params.modifiers,
+                );
+
+                // Trainable units
                 const trainTiles: Array<{
                   key: string;
                   unitId: string;
@@ -1673,7 +1811,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                 const canHaveRally = bParams.trainsUnits.length > 0;
                 const isSettingRally = pendingRallyBuildingId === primary.id;
 
-                // Mutual-exclusion state across all building operation types
+                // Mutual-exclusion state across building operations
                 const isUpgrading = Boolean(primary.upgrading);
                 const activeResearchTechId = primary.researching?.techId ?? null;
                 const isResearching = Boolean(activeResearchTechId);
@@ -1695,330 +1833,113 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                         ? `შენობა დაკავებულია: მიმდინარეობს წვრთნა (${params.units[activeTrainingUnitId!]?.name ?? activeTrainingUnitId})`
                         : null;
 
-                // Filter out already researched technologies so completed ones disappear from the menu
+                // Unresearched inventions housed in this building
                 const unresearchedBuildingTechs = primaryBuildingTechs.filter(
                   (tech) => !myResearchedTechs.includes(tech.id),
                 );
 
+                const canDemolishBuilding = !primary.isPermanentEditorElement;
+
                 return (
-                  <div className="space-y-1.5">
-                    {/* ROW 1: Trainable Unit Icons + Darbazi Peasant Selection + Rally Point Controls */}
-                    {(trainTiles.length > 0 || isDarbazi) && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {trainTiles.map(({ key, unitId }) => {
-                          const uParams = params.units[unitId];
-                          if (!uParams) return null;
-
-                          const reqLvl = Math.max(1, uParams.requiredBuildingLevel ?? 1);
-                          const levelLocked = curLevel < reqLvl;
-                          const limitCheck = checkLimitsAndUnlocks({
-                            ownerUid: uid,
-                            moduleId: unitId,
-                            entityType: 'unit',
-                            allEntities: snapshot.entities,
-                            params,
-                          });
-                          const costRes = calculateCost({
-                            moduleId: unitId,
-                            entityType: 'unit',
-                            existingSameTypeCount: limitCheck.currentCount,
-                            params,
-                          });
-                          const affordable = currentPlayer
-                            ? canAfford(currentPlayer.resources, costRes.cost)
-                            : false;
-                          const costItems = formatResourceCost(costRes.cost, params);
-                          const queuedCount = primary.trainingQueue.filter(
-                            (q) => q.unitModuleId === unitId,
-                          ).length;
-                          const isThisUnitTraining = activeTrainingUnitId === unitId;
-                          const blockedByOtherAction =
-                            hasAnyBuildingAction && !isThisUnitTraining;
-                          const activeFront =
-                            isThisUnitTraining && primary.trainingQueue[0]
-                              ? primary.trainingQueue[0]
-                              : null;
-                          const trainProgress = activeFront
-                            ? 1 -
-                              activeFront.remainingSec /
-                                Math.max(1, activeFront.totalSec)
-                            : undefined;
-
-                          const portraitUrl = getUnitPortraitUrl(
-                            unitId,
-                            'male',
-                            primary.regionalStyle ?? playerStyle,
-                          );
-
-                          const warning = levelLocked
-                            ? `საჭიროა შენობის დონე ${romanNumeral(reqLvl)}`
-                            : blockedByOtherAction
-                              ? busyActionText
-                              : !limitCheck.allowed
-                                ? limitCheck.reason
-                                : !affordable
-                                  ? 'არასაკმარისი რესურსები'
-                                  : null;
-
-                          return (
-                            <CossacksIconTile
-                              key={key}
-                              ariaLabel={uParams.name}
-                              active={isThisUnitTraining}
-                              locked={levelLocked}
-                              disabled={
-                                levelLocked ||
-                                blockedByOtherAction ||
-                                !limitCheck.allowed ||
-                                !affordable
-                              }
-                              progress={trainProgress}
-                              topLeftBadge={queuedCount > 0 ? `×${queuedCount}` : null}
-                              bottomRightBadge={
-                                reqLvl > 1 ? romanNumeral(reqLvl) : null
-                              }
-                              tooltip={{
-                                id: `train_${key}`,
-                                title: uParams.name,
-                                subtitle:
-                                  reqLvl > 1
-                                    ? `· დონე ${romanNumeral(reqLvl)}`
-                                    : unitId === 'worker'
-                                      ? '· ქალი / კაცი (შემთხვევით)'
-                                      : undefined,
-                                description: `${uParams.description} (Shift + კლიკი: ×5 რიგში · მარჯვენა კლიკი / დაჭერა: გაუქმება)`,
-                                costs: costItems,
-                                stats: [
-                                  { label: 'შეტევა', value: String(uParams.baseAttack) },
-                                  { label: 'დაცვა', value: String(uParams.baseDefense) },
-                                  { label: 'HP', value: String(uParams.maxHp) },
-                                  { label: 'დრო', value: `${uParams.trainTimeSec}წმ` },
-                                  {
-                                    label: 'რაოდენობა',
-                                    value: `${limitCheck.currentCount}/${limitCheck.maxCount}`,
-                                  },
-                                ],
-                                statusTag:
-                                  isThisUnitTraining && activeFront
-                                    ? `იწვრთნება ×${queuedCount} (${Math.max(0, activeFront.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით -1 (Shift: -5)`
-                                    : null,
-                                warning,
-                              }}
-                              onHoverTooltip={handleHoverTooltip}
-                              onExecute={(e) =>
-                                onTrainUnit(
-                                  primary.id,
-                                  unitId,
-                                  undefined,
-                                  e.shiftKey ? 5 : 1,
-                                )
-                              }
-                              onCancel={
-                                queuedCount > 0
-                                  ? (shiftKey) =>
-                                      onCancelBuildingAction({
-                                        buildingEntityId: primary.id,
-                                        action: 'train',
-                                        unitModuleId: unitId,
-                                        count: shiftKey ? 5 : 1,
-                                      })
-                                  : undefined
-                              }
-                            >
-                              {portraitUrl ? (
-                                <img
-                                  src={portraitUrl}
-                                  alt={uParams.name}
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-contain"
-                                />
-                              ) : (
-                                <Swords className="w-5 h-5 text-[#E5C169]" />
-                              )}
-                            </CossacksIconTile>
-                          );
-                        })}
-
-                        {/* Darbazi quick peasant selection tiles (keep camera stationary!) */}
-                        {isDarbazi && (
-                          <>
-                            <CossacksIconTile
-                              ariaLabel="ყველა გლეხის მონიშვნა"
-                              disabled={allMyWorkersCount === 0}
-                              topLeftBadge={allMyWorkersCount}
-                              tooltip={{
-                                id: 'darbazi_select_all_peasants',
-                                title: 'ყველა გლეხი',
-                                description:
-                                  'მონიშნავს თქვენს ყველა გლეხს რუკის კამერის გადაადგილების გარეშე.',
-                                stats: [
-                                  { label: 'სულ გლეხი', value: String(allMyWorkersCount) },
-                                  { label: 'უსაქმური', value: String(idleMyWorkersCount) },
-                                ],
-                                warning:
-                                  allMyWorkersCount === 0 ? 'გლეხები არ გყავთ' : null,
-                              }}
-                              onHoverTooltip={handleHoverTooltip}
-                              onExecute={() => onSelectAllMyWorkers()}
-                            >
-                              <Users className="w-5 h-5 text-[#E5C169]" />
-                            </CossacksIconTile>
-
-                            <CossacksIconTile
-                              ariaLabel="უსაქმური გლეხების მონიშვნა"
-                              disabled={idleMyWorkersCount === 0}
-                              active={idleMyWorkersCount > 0}
-                              topLeftBadge={idleMyWorkersCount}
-                              tooltip={{
-                                id: 'darbazi_select_idle_peasants',
-                                title: 'უსაქმური გლეხები',
-                                description:
-                                  'მონიშნავს მხოლოდ თავისუფალ (დავალების გარეშე მყოფ) გლეხებს, კამერის გადაადგილების გარეშე.',
-                                stats: [
-                                  { label: 'უსაქმური გლეხი', value: String(idleMyWorkersCount) },
-                                ],
-                                warning:
-                                  idleMyWorkersCount === 0
-                                    ? 'უსაქმური გლეხი არ არის'
-                                    : null,
-                              }}
-                              onHoverTooltip={handleHoverTooltip}
-                              onExecute={() => onSelectIdleMyWorkers()}
-                            >
-                              <UserCheck className="w-5 h-5 text-[#F7DC8C]" />
-                            </CossacksIconTile>
-                          </>
-                        )}
-
-                        {/* Rally Point Flag & Reset-to-Default controls for all unit-producing buildings */}
-                        {canHaveRally && (
-                          <>
-                            <CossacksIconTile
-                              ariaLabel="შეკრების ადგილი"
-                              active={isSettingRally}
-                              tooltip={{
-                                id: `rally_set_${primary.id}`,
-                                title: 'შეკრების ადგილი',
-                                statusTag: primary.rallyPoint
-                                  ? `(${Math.round(primary.rallyPoint.x)}, ${Math.round(primary.rallyPoint.y)})`
-                                  : 'დეფოლტი (კარის წინ)',
-                                description: isDarbazi
-                                  ? 'დააყენეთ შეკრების დროშა რუკის ნებისმიერ წერტილზე (ან მარჯვენა კლიკით). ტყეზე, ქვაზე ან ფერმაზე დაყენებისას ახალი გლეხი ავტომატურად იწყებს მოპოვებას.'
-                                  : 'დააყენეთ შეკრების დროშა რუკის ნებისმიერ წერტილზე (ან მარჯვენა კლიკით), სადაც გაწვრთნილი მეომრები ავტომატურად შეიკრიბებიან.',
-                              }}
-                              onHoverTooltip={handleHoverTooltip}
-                              onExecute={() =>
-                                onStartRallyPlacement(isSettingRally ? null : primary.id)
-                              }
-                            >
-                              <Flag
-                                className={`w-5 h-5 ${
-                                  primary.rallyPoint ? 'text-[#4ADE80]' : 'text-[#F2C94C]'
-                                }`}
-                              />
-                            </CossacksIconTile>
-
-                            {primary.rallyPoint && (
-                              <CossacksIconTile
-                                ariaLabel="შეკრების ადგილის დეფოლტზე დაბრუნება"
-                                tooltip={{
-                                  id: `rally_reset_${primary.id}`,
-                                  title: 'დეფოლტზე დაბრუნება',
-                                  description:
-                                    'აუქმებს შეკრების დროშას და ახალ იუნიტებს კვლავ შენობის კარის წინ გამოუშვებს.',
-                                }}
-                                onHoverTooltip={handleHoverTooltip}
-                                onExecute={() => onResetRallyPoint(primary.id)}
-                              >
-                                <RotateCcw className="w-5 h-5 text-[#CBD5E1]" />
-                              </CossacksIconTile>
-                            )}
-                          </>
-                        )}
+                  <div className="space-y-2">
+                    {/* ZONE 1 (PERMANENT): UPGRADE SLOT + FARM RESEED + DEMOLISH */}
+                    <div className="p-1.5 bg-[#10180E]/70 border border-[#6B4A27]/70 space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-semibold text-[#C8B99B]">
+                        <span>განვითარება · მუდმივი ზონა</span>
+                        <span className="font-numeric text-[#F7DC8C]">
+                          დონე {romanNumeral(curLevel)} / {romanNumeral(maxLevel)}
+                        </span>
                       </div>
-                    )}
-
-                    {/* ROW 2 & 3: Building Level Upgrade + Farm Reseed + Unresearched Inventions */}
-                    {(canUpgradeMore ||
-                      (primary.moduleId === 'farm' && primary.completed) ||
-                      unresearchedBuildingTechs.length > 0) && (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {/* Building Level Upgrade Tile (disappears once max level is reached) */}
-                        {canUpgradeMore && (() => {
-                          const blockedByOtherAction =
-                            hasAnyBuildingAction && !isUpgrading;
-                          return (
-                            <CossacksIconTile
-                              ariaLabel={`შენობის დონე ${curLevel + 1}`}
-                              active={isUpgrading}
-                              disabled={
-                                isUpgrading ||
-                                blockedByOtherAction ||
-                                !canAffordUpgrade
-                              }
-                              progress={upgradeProgress}
-                              bottomRightBadge={romanNumeral(curLevel + 1)}
-                              tooltip={(() => {
-                                const isMineBuilding = Boolean(
-                                  bParams.extractsResources &&
-                                    bParams.extractsResources.length > 0,
-                                );
-                                const mineLvlBonus =
-                                  params.modifiers.mineOutputBonusPerLevelPercent ?? 50;
-                                const upgStats: Array<{ label: string; value: string }> = [
-                                  {
-                                    label: 'დრო',
-                                    value: `${bParams.upgradeTimeSec}წმ`,
-                                  },
-                                  {
-                                    label: 'HP ნამატი',
-                                    value: `+${bParams.hpBonusPerLevelPercent}%`,
-                                  },
-                                ];
-                                if (isMineBuilding && mineLvlBonus > 0) {
-                                  upgStats.push({
-                                    label: 'მოპოვება',
-                                    value: `+${mineLvlBonus}%`,
-                                  });
+                        {/* Permanent Upgrade Slot: either Upgrade Action OR Max-Level Fixed Indicator */}
+                        {canUpgradeMore ? (
+                          (() => {
+                            const blockedByOtherAction =
+                              hasAnyBuildingAction && !isUpgrading;
+                            const missingPrereq = !upgradePrereq.ok;
+                            const effectStats = formatUpgradeEffectsSummary(
+                              nextUpgradeDef?.effects,
+                            );
+                            const upgStats: Array<{ label: string; value: string }> = [
+                              { label: 'დრო', value: `${upgradeDuration}წმ` },
+                              ...effectStats,
+                            ];
+
+                            return (
+                              <CossacksIconTile
+                                ariaLabel={`შენობის დონე ${curLevel + 1}`}
+                                active={isUpgrading}
+                                locked={!isUpgrading && missingPrereq}
+                                disabled={
+                                  isUpgrading ||
+                                  blockedByOtherAction ||
+                                  missingPrereq ||
+                                  !canAffordUpgrade
                                 }
-                                return {
+                                progress={upgradeProgress}
+                                bottomRightBadge={romanNumeral(curLevel + 1)}
+                                tooltip={{
                                   id: `upg_${primary.id}`,
-                                  title: isMineBuilding
-                                    ? `შახტის განვითარება → დონე ${romanNumeral(curLevel + 1)}`
-                                    : `შენობის განვითარება → დონე ${romanNumeral(curLevel + 1)}`,
-                                  description: isMineBuilding
-                                    ? `ინდივიდუალურად ავითარებს მხოლოდ ამ შახტას: ზრდის მოპოვებას (+${mineLvlBonus}%) და გამძლეობას (+${bParams.hpBonusPerLevelPercent}% HP).`
-                                    : `ზრდის შენობის გამძლეობას (+${bParams.hpBonusPerLevelPercent}% HP)${bParams.populationBonus > 0 ? `, მოსახლეობის ლიმიტს (+${bParams.populationBonus})` : ''} და ხსნის II–III დონის იუნიტებსა და გამოგონებებს.`,
+                                  title:
+                                    nextUpgradeDef?.name &&
+                                    nextUpgradeDef.name.trim().length > 0
+                                      ? `${nextUpgradeDef.name} (დონე ${romanNumeral(curLevel + 1)})`
+                                      : `განვითარება → დონე ${romanNumeral(curLevel + 1)}`,
+                                  description:
+                                    nextUpgradeDef?.description &&
+                                    nextUpgradeDef.description.trim().length > 0
+                                      ? nextUpgradeDef.description
+                                      : `ავითარებს შენობას შემდეგ დონეზე და ააქტიურებს დონის ბონუსებს.`,
                                   costs: upgradeCostItems,
                                   stats: upgStats,
                                   statusTag: primary.upgrading
                                     ? `მიმდინარეობს (${Math.max(0, primary.upgrading.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით / დაჭერით გაუქმება`
                                     : null,
-                                  warning: blockedByOtherAction
-                                    ? busyActionText
-                                    : !isUpgrading && !canAffordUpgrade
-                                      ? 'არასაკმარისი რესურსები'
-                                      : null,
-                                };
-                              })()}
-                              onHoverTooltip={handleHoverTooltip}
-                              onExecute={() => onUpgradeBuilding(primary.id)}
-                              onCancel={
-                                isUpgrading
-                                  ? () =>
-                                      onCancelBuildingAction({
-                                        buildingEntityId: primary.id,
-                                        action: 'upgrade',
-                                      })
-                                  : undefined
-                              }
-                            >
-                              <ArrowUpCircle className="w-6 h-6 text-[#60A5FA]" />
-                            </CossacksIconTile>
-                          );
-                        })()}
+                                  warning: missingPrereq
+                                    ? `საჭიროა: ${upgradePrereq.missingLabels.join(', ')}`
+                                    : blockedByOtherAction
+                                      ? busyActionText
+                                      : !isUpgrading && !canAffordUpgrade
+                                        ? 'არასაკმარისი რესურსები'
+                                        : null,
+                                }}
+                                onHoverTooltip={handleHoverTooltip}
+                                onExecute={() => onUpgradeBuilding(primary.id)}
+                                onCancel={
+                                  isUpgrading
+                                    ? () =>
+                                        onCancelBuildingAction({
+                                          buildingEntityId: primary.id,
+                                          action: 'upgrade',
+                                        })
+                                    : undefined
+                                }
+                              >
+                                <ArrowUpCircle className="w-6 h-6 text-[#60A5FA]" />
+                              </CossacksIconTile>
+                            );
+                          })()
+                        ) : (
+                          <CossacksIconTile
+                            ariaLabel="მაქსიმალური დონე მიღწეულია"
+                            completed
+                            disabled
+                            bottomRightBadge="MAX"
+                            tooltip={{
+                              id: `upg_max_${primary.id}`,
+                              title: `${bParams.shortName} — მაქსიმალური დონე (${romanNumeral(curLevel)})`,
+                              description:
+                                'ეს შენობა უკვე განვითარებულია მაქსიმალურ დონემდე.',
+                              statusTag: 'მაქსიმუმი',
+                            }}
+                            onHoverTooltip={handleHoverTooltip}
+                            onExecute={() => {}}
+                          >
+                            <ArrowUpCircle className="w-6 h-6 text-[#4ADE80]" />
+                          </CossacksIconTile>
+                        )}
 
-                        {/* Depletable Farm Re-Seeding Command Tile */}
+                        {/* Farm Reseed Command inside Permanent Economy Zone */}
                         {primary.moduleId === 'farm' && primary.completed && (() => {
                           const farmMax = Math.max(
                             1,
@@ -2123,88 +2044,408 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                           );
                         })()}
 
-                        {/* Distributed Inventions Housed in This Building (disappear once researched) */}
-                        {unresearchedBuildingTechs.map((tech) => {
-                          const researchingHere =
-                            primary.researching?.techId === tech.id;
-                          const blockedByOtherAction =
-                            hasAnyBuildingAction && !researchingHere;
-                          const levelLocked = curLevel < tech.requiredBuildingLevel;
-                          const affordable = currentPlayer
-                            ? canAfford(currentPlayer.resources, tech.cost)
-                            : false;
-                          const costItems = formatResourceCost(tech.cost, params);
-                          const techProgress =
-                            researchingHere && primary.researching
-                              ? 1 -
-                                primary.researching.remainingSec /
-                                  Math.max(1, primary.researching.totalSec)
-                              : undefined;
+                        {/* 2-Step Demolish Building Button */}
+                        <div className="ml-auto">
+                          <CossacksIconTile
+                            ariaLabel="შენობის დანგრევა"
+                            active={destroyArmed}
+                            disabled={!canDemolishBuilding}
+                            topLeftBadge={destroyArmed ? '!' : null}
+                            tooltip={{
+                              id: `demolish_${primary.id}`,
+                              title: destroyArmed
+                                ? 'დაადასტურეთ დანგრევა (კვლავ დააჭირეთ)'
+                                : 'შენობის დანგრევა',
+                              description:
+                                'ორმაგი დაჭერით დაანგრევს არჩეულ შენობას და გაათავისუფლებს ადგილს რუკაზე (რესურსები არ ბრუნდება).',
+                              statusTag: destroyArmed
+                                ? 'კვლავ დააჭირეთ დასანგრევად!'
+                                : null,
+                              warning: !canDemolishBuilding
+                                ? 'მუდმივი ელემენტის წაშლა შეუძლებელია'
+                                : null,
+                            }}
+                            onHoverTooltip={handleHoverTooltip}
+                            onExecute={() => {
+                              if (!destroyArmed) {
+                                setDestroyArmed(true);
+                              } else {
+                                setDestroyArmed(false);
+                                onDestroyEntities([primary.id]);
+                              }
+                            }}
+                          >
+                            <Trash2
+                              className={`w-5 h-5 ${
+                                destroyArmed ? 'text-[#EF4444]' : 'text-[#FCA5A5]'
+                              }`}
+                            />
+                          </CossacksIconTile>
+                        </div>
+                      </div>
+                    </div>
 
-                          const warning = levelLocked
-                            ? `საჭიროა შენობის დონე ${romanNumeral(tech.requiredBuildingLevel)}`
-                            : blockedByOtherAction
-                              ? busyActionText
-                              : !researchingHere && !affordable
-                                ? 'არასაკმარისი რესურსები'
+                    {/* ZONE 2: INVENTIONS (SEPARATED ZONE) */}
+                    {primaryBuildingTechs.length > 0 && (
+                      <div className="p-1.5 bg-[#10180E]/55 border border-[#6B4A27]/60 space-y-1">
+                        <div className="flex items-center justify-between text-[10px] font-semibold text-[#C8B99B]">
+                          <span>გამოგონებები</span>
+                          <span className="font-numeric text-[#8E8270]">
+                            {unresearchedBuildingTechs.length} ხელმისაწვდომი
+                          </span>
+                        </div>
+                        {unresearchedBuildingTechs.length === 0 ? (
+                          <div className="text-[11px] text-[#4ADE80] py-1">
+                            ამ შენობის ყველა გამოგონება შესწავლილია.
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {unresearchedBuildingTechs.map((tech) => {
+                              const researchingHere =
+                                primary.researching?.techId === tech.id;
+                              const blockedByOtherAction =
+                                hasAnyBuildingAction && !researchingHere;
+                              const levelLocked = curLevel < tech.requiredBuildingLevel;
+                              const techPrereq =
+                                tech.requirements && tech.requirements.length > 0
+                                  ? checkPrerequisites({
+                                      rules: tech.requirements,
+                                      ownerUid: uid,
+                                      allEntities: snapshot.entities,
+                                      researchedTechs: myResearchedTechs,
+                                      params,
+                                    })
+                                  : { ok: true, missingLabels: [] as string[] };
+                              const prereqLocked = !techPrereq.ok;
+                              const affordable = currentPlayer
+                                ? canAfford(currentPlayer.resources, tech.cost)
+                                : false;
+                              const costItems = formatResourceCost(tech.cost, params);
+                              const techProgress =
+                                researchingHere && primary.researching
+                                  ? 1 -
+                                    primary.researching.remainingSec /
+                                      Math.max(1, primary.researching.totalSec)
+                                  : undefined;
+
+                              const warning = levelLocked
+                                ? `საჭიროა შენობის დონე ${romanNumeral(tech.requiredBuildingLevel)}`
+                                : prereqLocked
+                                  ? `საჭიროა: ${techPrereq.missingLabels.join(', ')}`
+                                  : blockedByOtherAction
+                                    ? busyActionText
+                                    : !researchingHere && !affordable
+                                      ? 'არასაკმარისი რესურსები'
+                                      : null;
+
+                              return (
+                                <CossacksIconTile
+                                  key={tech.id}
+                                  ariaLabel={tech.name}
+                                  active={researchingHere}
+                                  locked={!researchingHere && (levelLocked || prereqLocked)}
+                                  disabled={
+                                    researchingHere ||
+                                    levelLocked ||
+                                    prereqLocked ||
+                                    blockedByOtherAction ||
+                                    !affordable
+                                  }
+                                  progress={techProgress}
+                                  bottomRightBadge={romanNumeral(tech.requiredBuildingLevel)}
+                                  tooltip={{
+                                    id: `tech_${tech.id}`,
+                                    title: tech.name,
+                                    subtitle: `· გამოგონება (დონე ${romanNumeral(tech.requiredBuildingLevel)})`,
+                                    description: tech.description,
+                                    costs: costItems,
+                                    stats: [
+                                      {
+                                        label: 'კვლევის დრო',
+                                        value: `${tech.researchTimeSec}წმ`,
+                                      },
+                                      {
+                                        label: 'ეფექტი',
+                                        value:
+                                          tech.effectKind.includes('percent')
+                                            ? `+${tech.value}%`
+                                            : `+${tech.value}`,
+                                      },
+                                    ],
+                                    statusTag:
+                                      researchingHere && primary.researching
+                                        ? `მიმდინარეობს (${Math.max(0, primary.researching.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით / დაჭერით გაუქმება`
+                                        : null,
+                                    warning,
+                                  }}
+                                  onHoverTooltip={handleHoverTooltip}
+                                  onExecute={() => onResearchTech(primary.id, tech.id)}
+                                  onCancel={
+                                    researchingHere
+                                      ? () =>
+                                          onCancelBuildingAction({
+                                            buildingEntityId: primary.id,
+                                            action: 'research',
+                                            techId: tech.id,
+                                          })
+                                      : undefined
+                                  }
+                                >
+                                  <TechEmblem effectKind={tech.effectKind} />
+                                </CossacksIconTile>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* ZONE 3: UNIT TRAINING & RALLY (SEPARATED ZONE) */}
+                    {(trainTiles.length > 0 || isDarbazi) && (
+                      <div className="p-1.5 bg-[#10180E]/55 border border-[#6B4A27]/60 space-y-1">
+                        <div className="text-[10px] font-semibold text-[#C8B99B]">
+                          იუნიტების გამოშვება
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {trainTiles.map(({ key, unitId }) => {
+                            const uParams = params.units[unitId];
+                            if (!uParams) return null;
+
+                            const reqLvl = Math.max(1, uParams.requiredBuildingLevel ?? 1);
+                            const levelLocked = curLevel < reqLvl;
+                            const limitCheck = checkLimitsAndUnlocks({
+                              ownerUid: uid,
+                              moduleId: unitId,
+                              entityType: 'unit',
+                              allEntities: snapshot.entities,
+                              params,
+                              researchedTechs: myResearchedTechs,
+                            });
+                            const costRes = calculateCost({
+                              moduleId: unitId,
+                              entityType: 'unit',
+                              existingSameTypeCount: limitCheck.currentCount,
+                              params,
+                            });
+                            const affordable = currentPlayer
+                              ? canAfford(currentPlayer.resources, costRes.cost)
+                              : false;
+                            const costItems = formatResourceCost(costRes.cost, params);
+                            const queuedCount = primary.trainingQueue.filter(
+                              (q) => q.unitModuleId === unitId,
+                            ).length;
+                            const isThisUnitTraining = activeTrainingUnitId === unitId;
+                            const blockedByOtherAction =
+                              hasAnyBuildingAction && !isThisUnitTraining;
+                            const activeFront =
+                              isThisUnitTraining && primary.trainingQueue[0]
+                                ? primary.trainingQueue[0]
                                 : null;
+                            const trainProgress = activeFront
+                              ? 1 -
+                                activeFront.remainingSec /
+                                  Math.max(1, activeFront.totalSec)
+                              : undefined;
+                            const effectiveTrainSec = Math.max(
+                              0.5,
+                              Number(
+                                (
+                                  uParams.trainTimeSec /
+                                  (1 + Math.max(0, trainSpeedPct) / 100)
+                                ).toFixed(1),
+                              ),
+                            );
 
-                          return (
-                            <CossacksIconTile
-                              key={tech.id}
-                              ariaLabel={tech.name}
-                              active={researchingHere}
-                              locked={!researchingHere && levelLocked}
-                              disabled={
-                                researchingHere ||
-                                levelLocked ||
-                                blockedByOtherAction ||
-                                !affordable
-                              }
-                              progress={techProgress}
-                              bottomRightBadge={romanNumeral(tech.requiredBuildingLevel)}
-                              tooltip={{
-                                id: `tech_${tech.id}`,
-                                title: tech.name,
-                                subtitle: `· გამოგონება (დონე ${romanNumeral(tech.requiredBuildingLevel)})`,
-                                description: tech.description,
-                                costs: costItems,
-                                stats: [
-                                  {
-                                    label: 'კვლევის დრო',
-                                    value: `${tech.researchTimeSec}წმ`,
-                                  },
-                                  {
-                                    label: 'ეფექტი',
-                                    value:
-                                      tech.effectKind.includes('percent')
-                                        ? `+${tech.value}%`
-                                        : `+${tech.value}`,
-                                  },
-                                ],
-                                statusTag:
-                                  researchingHere && primary.researching
-                                    ? `მიმდინარეობს (${Math.max(0, primary.researching.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით / დაჭერით გაუქმება`
-                                    : null,
-                                warning,
-                              }}
-                              onHoverTooltip={handleHoverTooltip}
-                              onExecute={() => onResearchTech(primary.id, tech.id)}
-                              onCancel={
-                                researchingHere
-                                  ? () =>
-                                      onCancelBuildingAction({
-                                        buildingEntityId: primary.id,
-                                        action: 'research',
-                                        techId: tech.id,
-                                      })
-                                  : undefined
-                              }
-                            >
-                              <TechEmblem effectKind={tech.effectKind} />
-                            </CossacksIconTile>
-                          );
-                        })}
+                            const portraitUrl = getUnitPortraitUrl(
+                              unitId,
+                              'male',
+                              primary.regionalStyle ?? playerStyle,
+                            );
+
+                            const warning = levelLocked
+                              ? `საჭიროა შენობის დონე ${romanNumeral(reqLvl)}`
+                              : blockedByOtherAction
+                                ? busyActionText
+                                : !limitCheck.allowed
+                                  ? limitCheck.reason
+                                  : !affordable
+                                    ? 'არასაკმარისი რესურსები'
+                                    : null;
+
+                            return (
+                              <CossacksIconTile
+                                key={key}
+                                ariaLabel={uParams.name}
+                                active={isThisUnitTraining}
+                                locked={levelLocked}
+                                disabled={
+                                  levelLocked ||
+                                  blockedByOtherAction ||
+                                  !limitCheck.allowed ||
+                                  !affordable
+                                }
+                                progress={trainProgress}
+                                topLeftBadge={queuedCount > 0 ? `×${queuedCount}` : null}
+                                bottomRightBadge={
+                                  reqLvl > 1 ? romanNumeral(reqLvl) : null
+                                }
+                                tooltip={{
+                                  id: `train_${key}`,
+                                  title: uParams.name,
+                                  subtitle:
+                                    reqLvl > 1
+                                      ? `· დონე ${romanNumeral(reqLvl)}`
+                                      : unitId === 'worker'
+                                        ? '· ქალი / კაცი (შემთხვევით)'
+                                        : undefined,
+                                  description: `${uParams.description} (Shift + კლიკი: ×5 რიგში · მარჯვენა კლიკი / დაჭერა: გაუქმება)`,
+                                  costs: costItems,
+                                  stats: [
+                                    { label: 'შეტევა', value: String(uParams.baseAttack) },
+                                    { label: 'დაცვა', value: String(uParams.baseDefense) },
+                                    { label: 'HP', value: String(uParams.maxHp) },
+                                    { label: 'დრო', value: `${effectiveTrainSec}წმ` },
+                                    {
+                                      label: 'რაოდენობა',
+                                      value: `${limitCheck.currentCount}/${limitCheck.maxCount}`,
+                                    },
+                                  ],
+                                  statusTag:
+                                    isThisUnitTraining && activeFront
+                                      ? `იწვრთნება ×${queuedCount} (${Math.max(0, activeFront.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით -1 (Shift: -5)`
+                                      : null,
+                                  warning,
+                                }}
+                                onHoverTooltip={handleHoverTooltip}
+                                onExecute={(e) =>
+                                  onTrainUnit(
+                                    primary.id,
+                                    unitId,
+                                    undefined,
+                                    e.shiftKey ? 5 : 1,
+                                  )
+                                }
+                                onCancel={
+                                  queuedCount > 0
+                                    ? (shiftKey) =>
+                                        onCancelBuildingAction({
+                                          buildingEntityId: primary.id,
+                                          action: 'train',
+                                          unitModuleId: unitId,
+                                          count: shiftKey ? 5 : 1,
+                                        })
+                                    : undefined
+                                }
+                              >
+                                {portraitUrl ? (
+                                  <img
+                                    src={portraitUrl}
+                                    alt={uParams.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-contain"
+                                  />
+                                ) : (
+                                  <Swords className="w-5 h-5 text-[#E5C169]" />
+                                )}
+                              </CossacksIconTile>
+                            );
+                          })}
+
+                          {isDarbazi && (
+                            <>
+                              <CossacksIconTile
+                                ariaLabel="ყველა გლეხის მონიშვნა"
+                                disabled={allMyWorkersCount === 0}
+                                topLeftBadge={allMyWorkersCount}
+                                tooltip={{
+                                  id: 'darbazi_select_all_peasants',
+                                  title: 'ყველა გლეხი',
+                                  description:
+                                    'მონიშნავს თქვენს ყველა გლეხს რუკის კამერის გადაადგილების გარეშე.',
+                                  stats: [
+                                    { label: 'სულ გლეხი', value: String(allMyWorkersCount) },
+                                    { label: 'უსაქმური', value: String(idleMyWorkersCount) },
+                                  ],
+                                  warning:
+                                    allMyWorkersCount === 0 ? 'გლეხები არ გყავთ' : null,
+                                }}
+                                onHoverTooltip={handleHoverTooltip}
+                                onExecute={() => onSelectAllMyWorkers()}
+                              >
+                                <Users className="w-5 h-5 text-[#E5C169]" />
+                              </CossacksIconTile>
+
+                              <CossacksIconTile
+                                ariaLabel="უსაქმური გლეხების მონიშვნა"
+                                disabled={idleMyWorkersCount === 0}
+                                active={idleMyWorkersCount > 0}
+                                topLeftBadge={idleMyWorkersCount}
+                                tooltip={{
+                                  id: 'darbazi_select_idle_peasants',
+                                  title: 'უსაქმური გლეხები',
+                                  description:
+                                    'მონიშნავს მხოლოდ თავისუფალ (დავალების გარეშე მყოფ) გლეხებს, კამერის გადაადგილების გარეშე.',
+                                  stats: [
+                                    { label: 'უსაქმური გლეხი', value: String(idleMyWorkersCount) },
+                                  ],
+                                  warning:
+                                    idleMyWorkersCount === 0
+                                      ? 'უსაქმური გლეხი არ არის'
+                                      : null,
+                                }}
+                                onHoverTooltip={handleHoverTooltip}
+                                onExecute={() => onSelectIdleMyWorkers()}
+                              >
+                                <UserCheck className="w-5 h-5 text-[#F7DC8C]" />
+                              </CossacksIconTile>
+                            </>
+                          )}
+
+                          {canHaveRally && (
+                            <>
+                              <CossacksIconTile
+                                ariaLabel="შეკრების ადგილი"
+                                active={isSettingRally}
+                                tooltip={{
+                                  id: `rally_set_${primary.id}`,
+                                  title: 'შეკრების ადგილი',
+                                  statusTag: primary.rallyPoint
+                                    ? `(${Math.round(primary.rallyPoint.x)}, ${Math.round(primary.rallyPoint.y)})`
+                                    : 'დეფოლტი (კარის წინ)',
+                                  description: isDarbazi
+                                    ? 'დააყენეთ შეკრების დროშა რუკის ნებისმიერ წერტილზე (ან მარჯვენა კლიკით). ტყეზე, ქვაზე ან ფერმაზე დაყენებისას ახალი გლეხი ავტომატურად იწყებს მოპოვებას.'
+                                    : 'დააყენეთ შეკრების დროშა რუკის ნებისმიერ წერტილზე (ან მარჯვენა კლიკით), სადაც გაწვრთნილი მეომრები ავტომატურად შეიკრიბებიან.',
+                                }}
+                                onHoverTooltip={handleHoverTooltip}
+                                onExecute={() =>
+                                  onStartRallyPlacement(isSettingRally ? null : primary.id)
+                                }
+                              >
+                                <Flag
+                                  className={`w-5 h-5 ${
+                                    primary.rallyPoint ? 'text-[#4ADE80]' : 'text-[#F2C94C]'
+                                  }`}
+                                />
+                              </CossacksIconTile>
+
+                              {primary.rallyPoint && (
+                                <CossacksIconTile
+                                  ariaLabel="შეკრების ადგილის დეფოლტზე დაბრუნება"
+                                  tooltip={{
+                                    id: `rally_reset_${primary.id}`,
+                                    title: 'დეფოლტზე დაბრუნება',
+                                    description:
+                                      'აუქმებს შეკრების დროშას და ახალ იუნიტებს კვლავ შენობის კარის წინ გამოუშვებს.',
+                                  }}
+                                  onHoverTooltip={handleHoverTooltip}
+                                  onExecute={() => onResetRallyPoint(primary.id)}
+                                >
+                                  <RotateCcw className="w-5 h-5 text-[#CBD5E1]" />
+                                </CossacksIconTile>
+                              )}
+                            </>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -2340,6 +2581,50 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                       >
                         <Square className="w-5 h-5 text-[#E5C169]" />
                       </CossacksIconTile>
+
+                      {(() => {
+                        const killIds = mySelectedUnits
+                          .filter((u) => !u.isPermanentEditorElement)
+                          .map((u) => u.id);
+                        return (
+                          <CossacksIconTile
+                            ariaLabel="იუნიტების მოკვლა / დათხოვნა"
+                            active={destroyArmed}
+                            disabled={killIds.length === 0}
+                            topLeftBadge={destroyArmed ? '!' : null}
+                            tooltip={{
+                              id: 'mil_kill',
+                              title: destroyArmed
+                                ? 'დაადასტურეთ მოკვლა (კვლავ დააჭირეთ)'
+                                : 'მეომრის მოკვლა / დათხოვნა',
+                              description:
+                                'ორმაგი დაჭერით წაშლის მონიშნულ იუნიტებს მოსახლეობის ლიმიტის გასათავისუფლებლად (რესურსები არ ბრუნდება).',
+                              statusTag: destroyArmed
+                                ? 'კვლავ დააჭირეთ წასაშლელად!'
+                                : null,
+                              warning:
+                                killIds.length === 0
+                                  ? 'მუდმივი ელემენტის წაშლა შეუძლებელია'
+                                  : null,
+                            }}
+                            onHoverTooltip={handleHoverTooltip}
+                            onExecute={() => {
+                              if (!destroyArmed) {
+                                setDestroyArmed(true);
+                              } else {
+                                setDestroyArmed(false);
+                                onDestroyEntities(killIds);
+                              }
+                            }}
+                          >
+                            <Skull
+                              className={`w-5 h-5 ${
+                                destroyArmed ? 'text-[#EF4444]' : 'text-[#FCA5A5]'
+                              }`}
+                            />
+                          </CossacksIconTile>
+                        );
+                      })()}
                     </div>
 
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[#D6C9B4]">

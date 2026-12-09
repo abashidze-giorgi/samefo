@@ -155,6 +155,39 @@ export type TechnologyEffectKind =
   | 'build_speed_percent'
   | 'building_hp_percent';
 
+export type PrerequisiteRule =
+  | {
+      kind: 'building';
+      buildingId: string;
+      minLevel: number;
+    }
+  | {
+      kind: 'tech';
+      techId: string;
+    };
+
+export type UpgradeEffectKind =
+  | 'hp_percent'
+  | 'defense_flat'
+  | 'population_flat'
+  | 'production_percent'
+  | 'train_speed_percent';
+
+export interface UpgradeLevelEffect {
+  kind: UpgradeEffectKind;
+  value: number;
+}
+
+export interface BuildingUpgradeLevelParam {
+  level: number; // 2, 3, 4, ...
+  name?: string;
+  description?: string;
+  upgradeTimeSec: number;
+  cost: ResourceBundle;
+  effects: UpgradeLevelEffect[];
+  requirements: PrerequisiteRule[];
+}
+
 export interface TechnologyParam {
   id: string;
   name: string;
@@ -165,6 +198,7 @@ export interface TechnologyParam {
   cost: ResourceBundle;
   effectKind: TechnologyEffectKind;
   value: number;
+  requirements?: PrerequisiteRule[];
 }
 
 export interface ResourceParam {
@@ -192,6 +226,7 @@ export interface BuildingParam {
   shortName: string;
   description: string;
   requiresBuildings: string[];
+  requirements?: PrerequisiteRule[];
   isDropoff?: boolean;
   footprintW: number;
   footprintH: number;
@@ -202,6 +237,7 @@ export interface BuildingParam {
   upgradeCostMultiplier: number;
   hpBonusPerLevelPercent: number;
   populationBonus: number;
+  upgradeLevels?: BuildingUpgradeLevelParam[];
   mineOreVisual?: MineOreVisual | null;
   requiredTerrain?: OreDepositTerrain | null;
   maxHp: number;
@@ -652,6 +688,10 @@ export type ClientCommand =
       unitModuleId?: string;
       techId?: string;
       count?: number;
+    }
+  | {
+      type: 'command:destroy_entities';
+      entityIds: string[];
     }
   | {
       type: 'command:market_trade';

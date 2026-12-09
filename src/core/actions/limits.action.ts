@@ -4,6 +4,10 @@ import type {
   GameParameters,
   LimitCheckResult,
 } from '../types.ts';
+import {
+  checkPrerequisites,
+  getBuildingLevelEffectTotal,
+} from '../parameters.ts';
 import { EntityRegistry } from '../registry/entityRegistry.ts';
 
 export interface LimitCheckContext {
@@ -12,10 +16,11 @@ export interface LimitCheckContext {
   entityType: EntityCategory;
   allEntities: Record<string, EntityInstance>;
   params: GameParameters;
+  researchedTechs?: string[];
 }
 
 /**
- * Computes dynamic Cossacks-style population capacity from base cap + completed Houses & Village Halls.
+ * Computes dynamic Cossacks-style population capacity from base cap + completed Houses & Village Halls + level upgrade effects.
  */
 export function getEffectivePopulationCap(
   ownerUid: string,
@@ -30,8 +35,18 @@ export function getEffectivePopulationCap(
       ent.completed
     ) {
       const bParams = params.buildings[ent.moduleId];
-      if (bParams && bParams.populationBonus > 0) {
-        bonus += bParams.populationBonus * Math.max(1, ent.level || 1);
+      if (!bParams) continue;
+      const lvl = Math.max(1, ent.level || 1);
+      if (Array.isArray(bParams.upgradeLevels)) {
+        bonus += Math.max(0, bParams.populationBonus || 0);
+        bonus += getBuildingLevelEffectTotal(
+          bParams,
+          lvl,
+          'population_flat',
+          params.modifiers,
+        );
+      } else if (bParams.populationBonus > 0) {
+        bonus += bParams.populationBonus * lvl;
       }
     }
   }
@@ -61,16 +76,13 @@ export function getUsedPopulationCount(
 
 /**
  * Standalone callable dispatcher for Cossacks-style Building Unlocks & Max Entity Limits.
- * Reads every prerequisite and max limit strictly from GameParameters.
+ * Reads every prerequisite (buildings/levels & technologies) and max limit strictly from GameParameters.
  */
 export function checkLimitsAndUnlocks(ctx: LimitCheckContext): LimitCheckResult {
   const owned = Object.values(ctx.allEntities).filter(
     (e) => e.ownerUid === ctx.ownerUid,
   );
   const ownedBuildings = owned.filter((e) => e.entityType === 'building');
-  const completedBuildingIds = new Set(
-    ownedBuildings.filter((b) => b.completed).map((b) => b.moduleId),
-  );
   const ownedUnits = owned.filter(
     (e) => e.entityType === 'unit' && !e.isPermanentEditorElement,
   );
@@ -78,8 +90,14 @@ export function checkLimitsAndUnlocks(ctx: LimitCheckContext): LimitCheckResult 
   if (ctx.entityType === 'building') {
     const bMod = EntityRegistry.getBuilding(ctx.moduleId);
     const bParams = bMod?.getParams(ctx.params);
-    const reqs = bParams?.requiresBuildings ?? [];
-    const missingRequirements = reqs.filter((reqId) => !completedBuildingIds.has(reqId));
+    const prereq = checkPrerequisites({
+      rules: bParams?.requirements,
+      legacyRequiresBuildings: bParams?.requiresBuildings ?? [],
+      ownerUid: ctx.ownerUid,
+      allEntities: ctx.allEntities,
+      researchedTechs: ctx.researchedTechs ?? [],
+      params: ctx.params,
+    });
 
     const currentCount = ownedBuildings.filter(
       (b) => b.moduleId === ctx.moduleId,
@@ -90,14 +108,11 @@ export function checkLimitsAndUnlocks(ctx: LimitCheckContext): LimitCheckResult 
     const totalCount = ownedBuildings.length;
     const maxTotalCount = ctx.params.limits.maxTotalBuildingsPerPlayer;
 
-    if (missingRequirements.length > 0) {
-      const names = missingRequirements
-        .map((id) => ctx.params.buildings[id]?.shortName ?? id)
-        .join(', ');
+    if (!prereq.ok) {
       return {
         allowed: false,
-        reason: `ჯერ ასაშენებელია: ${names}`,
-        missingRequirements,
+        reason: `საჭიროა: ${prereq.missingLabels.join(', ')}`,
+        missingRequirements: prereq.missingLabels,
         currentCount,
         maxCount,
         totalCount,
