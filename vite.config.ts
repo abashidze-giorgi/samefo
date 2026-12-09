@@ -230,10 +230,12 @@ function buildVersionManifest(rootDir: string) {
     .digest('hex')
     .slice(0, 8);
 
+  const codeHash = computeSourceHash(rootDir, combinedHash);
   const totalBytes = assets.reduce((sum, a) => sum + a.size, 0);
 
   return {
     version: `${BASE_SEMVER}-${combinedHash}`,
+    buildId: `${BASE_SEMVER}-${codeHash}`,
     baseVersion: BASE_SEMVER,
     buildTimestamp: Date.now(),
     minClientVersion: '1.0.0',
@@ -242,6 +244,41 @@ function buildVersionManifest(rootDir: string) {
     assetCount: assets.length,
     assets,
   };
+}
+
+function computeSourceHash(rootDir: string, assetHash: string): string {
+  const hash = crypto.createHash('sha256');
+  hash.update(assetHash);
+
+  const hashFile = (absPath: string, relLabel: string) => {
+    if (!fs.existsSync(absPath)) return;
+    hash.update(`|${relLabel}:`);
+    hash.update(fs.readFileSync(absPath));
+  };
+
+  const walkDir = (absDir: string, relPrefix: string) => {
+    if (!fs.existsSync(absDir)) return;
+    const entries = fs.readdirSync(absDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const entry of entries) {
+      const rel = `${relPrefix}/${entry.name}`;
+      if (rel === 'src/game/generatedSpriteIndex.ts') continue;
+      const full = path.join(absDir, entry.name);
+      if (entry.isDirectory()) {
+        walkDir(full, rel);
+      } else if (entry.isFile()) {
+        hashFile(full, rel);
+      }
+    }
+  };
+
+  walkDir(path.resolve(rootDir, 'src'), 'src');
+  hashFile(path.resolve(rootDir, 'index.html'), 'index.html');
+  hashFile(path.resolve(rootDir, 'package.json'), 'package.json');
+  hashFile(path.resolve(rootDir, 'server.ts'), 'server.ts');
+
+  return hash.digest('hex').slice(0, 8);
 }
 
 function generateAssetManifestPlugin(rootDir: string): Plugin {
@@ -293,13 +330,18 @@ function generateAssetManifestPlugin(rootDir: string): Plugin {
 }
 
 export default defineConfig(() => {
+  const initialManifest = buildVersionManifest(import.meta.dirname);
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(initialManifest.buildId),
+      __APP_BUILD_TIMESTAMP__: JSON.stringify(initialManifest.buildTimestamp),
+    },
     plugins: [
       react(),
       tailwindcss(),
       generateAssetManifestPlugin(import.meta.dirname),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [
           'favicon.ico',
           'icon.svg',
@@ -344,6 +386,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [

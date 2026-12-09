@@ -94,7 +94,9 @@ import { PlayerIdentityModal } from './components/PlayerIdentityModal.tsx';
 import { InstallPromptGate } from './components/InstallPromptGate.tsx';
 import { AssetLoaderScreen } from './components/AssetLoaderScreen.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { AppUpdateBanner } from './components/AppUpdateBanner.tsx';
 import { StorageManagerModal } from './components/StorageManagerModal.tsx';
+import { checkServerBuildVersion } from './game/appUpdater.ts';
 import {
   checkAndDownloadAssets,
   clearLocalAssetCache,
@@ -165,6 +167,9 @@ export default function App() {
   const runAssetSync = useCallback(async (forceCheck = false) => {
     setSyncingAssets(true);
     try {
+      if (forceCheck) {
+        void checkServerBuildVersion(true);
+      }
       const finalState = await checkAndDownloadAssets(
         (prog) => {
           setSyncProgress(prog);
@@ -670,10 +675,13 @@ export default function App() {
             const incomingParams = msg.snapshot.parameters;
             const safeParams =
               incomingParams &&
-              incomingParams.version >= 10 &&
+              incomingParams.version >= 13 &&
               incomingParams.buildings?.house &&
               incomingParams.buildings?.market &&
               incomingParams.buildings?.artillery_foundry &&
+              incomingParams.terrain?.road_dirt &&
+              incomingParams.terrain?.river &&
+              incomingParams.terrain?.bridge &&
               incomingParams.mapGeneration
                 ? incomingParams
                 : sanitizeParameters(incomingParams);
@@ -1849,6 +1857,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <OfflineIndicator />
+      <AppUpdateBanner />
       <InstallPromptGate
         isAdmin={admin}
         userEmail={user?.email ?? null}

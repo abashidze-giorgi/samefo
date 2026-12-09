@@ -11,6 +11,7 @@ import {
   HardDrive,
 } from 'lucide-react';
 import { GameParameters } from '../core/types.ts';
+import { APP_BUILD_ID } from '../core/buildInfo.ts';
 import {
   formatBytesHuman,
   type LocalCacheStats,
@@ -121,6 +122,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             ) : (
               <span>ლოკალური დისკი მზადდება</span>
             )}
+            <span className="font-numeric text-[#8D806C]">
+              ბილდი: {APP_BUILD_ID}
+            </span>
             <button
               type="button"
               onClick={onOpenStorageManager}

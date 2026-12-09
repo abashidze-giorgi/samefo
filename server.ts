@@ -64,6 +64,36 @@ app.get('/api/config', (_req, res) => {
   res.json(sharedParameters);
 });
 
+// REST API: Current deployed build & asset manifest version (always uncached)
+app.get('/api/version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  const distVer = path.resolve(process.cwd(), 'dist/version.json');
+  const publicVer = path.resolve(process.cwd(), 'public/version.json');
+  const target = fs.existsSync(distVer) ? distVer : publicVer;
+  if (fs.existsSync(target)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(target, 'utf-8')) as {
+        buildId?: string;
+        version?: string;
+        buildTimestamp?: number;
+      };
+      res.json({
+        buildId: parsed.buildId ?? parsed.version ?? '2.1.0-unknown',
+        version: parsed.version ?? '2.1.0-unknown',
+        buildTimestamp: parsed.buildTimestamp ?? 0,
+      });
+      return;
+    } catch {
+      // Fall through to fallback
+    }
+  }
+  res.json({
+    buildId: '2.1.0-unknown',
+    version: '2.1.0-unknown',
+    buildTimestamp: 0,
+  });
+});
+
 
 
 // REST API: Active rooms summary (online/raid indicators)

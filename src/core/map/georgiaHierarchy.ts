@@ -1,4 +1,4 @@
-import rawHierarchy from '../../../public/assets/aistudio/georgia_admin_hierarchy_9e39f473.json' with { type: 'json' };
+import rawHierarchy from '../../data/georgia_admin_hierarchy.json' with { type: 'json' };
 import type {
   GeorgiaHierarchyAdminUnit,
   GeorgiaHierarchyMunicipality,
