@@ -67,6 +67,12 @@ export function createStartingResources(params: GameParameters): ResourceBundle 
   return bundle;
 }
 
+export const ROAD_BUILD_COSTS: Record<'road_dirt' | 'road_cobble' | 'road_royal', ResourceBundle> = {
+  road_dirt: { food: 0, wood: 5, stone: 10, iron: 0, gold: 0, coal: 0 },
+  road_cobble: { food: 0, wood: 10, stone: 20, iron: 0, gold: 0, coal: 0 },
+  road_royal: { food: 0, wood: 0, stone: 35, iron: 0, gold: 15, coal: 0 },
+};
+
 export function canAfford(
   wallet: ResourceBundle,
   cost: ResourceBundle,
@@ -533,6 +539,7 @@ export function validateBuildingPlacementShared(args: {
   params: GameParameters;
   mapSeed?: number;
   regionId?: GlobalRegionId;
+  sectorId?: string;
 }): { ok: boolean; error?: string } {
   const {
     gx,
@@ -545,6 +552,7 @@ export function validateBuildingPlacementShared(args: {
     params,
     mapSeed,
     regionId,
+    sectorId,
   } = args;
   const bParams = params.buildings[buildingModuleId];
   if (!bParams) return { ok: false, error: 'უცნობი შენობა.' };
@@ -572,6 +580,7 @@ export function validateBuildingPlacementShared(args: {
       mapSeed,
       params.mapGeneration,
       regionId,
+      sectorId,
     );
     const terrainName = params.terrain[terrain]?.name ?? terrain;
 
@@ -1042,6 +1051,17 @@ export function sanitizeParameters(
       if (isLegacyPreV7 && isOreDepositTerrain(terrainKey)) {
         merged.terrain[terrainKey].buildable = false;
       }
+      if (
+        terrainKey === 'road_dirt' ||
+        terrainKey === 'road_cobble' ||
+        terrainKey === 'road_royal' ||
+        terrainKey === 'river' ||
+        terrainKey === 'bridge'
+      ) {
+        merged.terrain[terrainKey].buildable = false;
+      }
+    } else {
+      merged.terrain[terrainKey] = { ...base.terrain[terrainKey] };
     }
   }
 

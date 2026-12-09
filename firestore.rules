@@ -36,16 +36,169 @@ service cloud.firestore {
 
     // Validation Blueprint: UserProfile
     function isValidUserProfile(data) {
-      return data.keys().hasAll(['uid', 'displayName', 'houseColor', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'houseColor', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'playerNameChanged',
+          'kingdomName',
+          'kingdomNameChanged',
+          'houseColor',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'playerNameChanged',
+          'kingdomName',
+          'kingdomNameChanged',
+          'houseColor',
+          'allianceId',
+          'allianceName',
+          'allianceKingdomName',
+          'createdAt',
+          'updatedAt'
+        ])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
         && data.displayName is string
         && data.displayName.size() >= 1
         && data.displayName.size() <= 80
+        && data.playerNameChanged is bool
+        && data.kingdomName is string
+        && data.kingdomName.size() >= 1
+        && data.kingdomName.size() <= 80
+        && data.kingdomNameChanged is bool
         && data.houseColor is string
         && data.houseColor.size() <= 16
         && data.houseColor.matches('^#[0-9a-fA-F]{6}$')
+        && (!('allianceId' in data) || data.allianceId == null || (isValidId(data.allianceId) && data.allianceId.size() <= 64))
+        && (!('allianceName' in data) || data.allianceName == null || (data.allianceName is string && data.allianceName.size() >= 1 && data.allianceName.size() <= 80))
+        && (!('allianceKingdomName' in data) || data.allianceKingdomName == null || (data.allianceKingdomName is string && data.allianceKingdomName.size() >= 1 && data.allianceKingdomName.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Alliance
+    function isValidAlliance(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'kingdomName',
+          'leaderUid',
+          'leaderName',
+          'color',
+          'memberCount',
+          'createdAtMs',
+          'updatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'kingdomName',
+          'leaderUid',
+          'leaderName',
+          'color',
+          'memberCount',
+          'createdAtMs',
+          'updatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id.size() <= 64
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 80
+        && data.kingdomName is string
+        && data.kingdomName.size() >= 2
+        && data.kingdomName.size() <= 80
+        && isValidId(data.leaderUid)
+        && data.leaderName is string
+        && data.leaderName.size() >= 1
+        && data.leaderName.size() <= 80
+        && data.color is string
+        && data.color.size() <= 16
+        && data.color.matches('^#[0-9a-fA-F]{6}$')
+        && data.memberCount is number
+        && data.memberCount >= 0
+        && data.memberCount <= 200
+        && data.createdAtMs is number
+        && data.createdAtMs >= 0
+        && data.updatedAtMs is number
+        && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: AllianceMember
+    function isValidAllianceMember(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'kingdomName', 'role', 'joinedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'kingdomName', 'role', 'joinedAtMs', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.kingdomName is string
+        && data.kingdomName.size() >= 1
+        && data.kingdomName.size() <= 80
+        && data.role in ['leader', 'member']
+        && data.joinedAtMs is number
+        && data.joinedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: VillageRegistry
+    function isValidVillageRegistry(data) {
+      return data.keys().hasAll([
+          'villageId',
+          'regionId',
+          'municipalityId',
+          'unitId',
+          'villageName',
+          'occupiedCount',
+          'roadTier',
+          'slots',
+          'updatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'villageId',
+          'regionId',
+          'municipalityId',
+          'unitId',
+          'villageName',
+          'occupiedCount',
+          'roadTier',
+          'slots',
+          'updatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.villageId)
+        && data.villageId.size() <= 64
+        && isValidId(data.regionId)
+        && data.regionId.size() <= 64
+        && isValidId(data.municipalityId)
+        && data.municipalityId.size() <= 64
+        && isValidId(data.unitId)
+        && data.unitId.size() <= 64
+        && data.villageName is string
+        && data.villageName.size() >= 1
+        && data.villageName.size() <= 120
+        && data.occupiedCount is number
+        && data.occupiedCount >= 0
+        && data.occupiedCount <= 100
+        && data.roadTier is number
+        && data.roadTier in [1, 2, 3]
+        && data.slots is map
+        && data.slots.size() <= 100
+        && data.updatedAtMs is number
+        && data.updatedAtMs >= 0
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -119,15 +272,39 @@ service cloud.firestore {
     // Validation Blueprint: GlobalSector
     function isValidGlobalSector(data) {
       return data.keys().hasAll(['sectorId', 'regionId', 'ownerUid', 'ownerName', 'ownerColor', 'buildingsCount', 'unitsCount', 'underRaid', 'updatedAtMs', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['sectorId', 'regionId', 'ownerUid', 'ownerName', 'ownerColor', 'buildingsCount', 'unitsCount', 'underRaid', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'sectorId',
+          'regionId',
+          'villageId',
+          'slotIndex',
+          'ownerUid',
+          'ownerName',
+          'kingdomName',
+          'allianceId',
+          'allianceName',
+          'allianceKingdomName',
+          'ownerColor',
+          'buildingsCount',
+          'unitsCount',
+          'underRaid',
+          'updatedAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
         && isValidId(data.sectorId)
-        && data.sectorId.size() <= 80
+        && data.sectorId.size() <= 128
         && isValidId(data.regionId)
         && data.regionId.size() <= 64
+        && (!('villageId' in data) || data.villageId == null || (isValidId(data.villageId) && data.villageId.size() <= 64))
+        && (!('slotIndex' in data) || data.slotIndex == null || (data.slotIndex is number && data.slotIndex >= 0 && data.slotIndex <= 99))
         && isValidId(data.ownerUid)
         && data.ownerName is string
         && data.ownerName.size() >= 1
         && data.ownerName.size() <= 80
+        && (!('kingdomName' in data) || data.kingdomName == null || (data.kingdomName is string && data.kingdomName.size() >= 1 && data.kingdomName.size() <= 80))
+        && (!('allianceId' in data) || data.allianceId == null || (isValidId(data.allianceId) && data.allianceId.size() <= 64))
+        && (!('allianceName' in data) || data.allianceName == null || (data.allianceName is string && data.allianceName.size() >= 1 && data.allianceName.size() <= 80))
+        && (!('allianceKingdomName' in data) || data.allianceKingdomName == null || (data.allianceKingdomName is string && data.allianceKingdomName.size() >= 1 && data.allianceKingdomName.size() <= 80))
         && data.ownerColor is string
         && data.ownerColor.size() <= 16
         && data.ownerColor.matches('^#[0-9a-fA-F]{6}$')
@@ -149,7 +326,7 @@ service cloud.firestore {
       return data.keys().hasAll(['sectorId', 'regionId', 'ownerUid', 'ownerName', 'mapWidth', 'mapHeight', 'mapSeed', 'savedAtMs', 'payloadJson', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['sectorId', 'regionId', 'ownerUid', 'ownerName', 'mapWidth', 'mapHeight', 'mapSeed', 'savedAtMs', 'payloadJson', 'createdAt', 'updatedAt'])
         && isValidId(data.sectorId)
-        && data.sectorId.size() <= 80
+        && data.sectorId.size() <= 128
         && isValidId(data.regionId)
         && data.regionId.size() <= 64
         && isValidId(data.ownerUid)
@@ -179,6 +356,8 @@ service cloud.firestore {
         && isValidId(userId)
         && request.auth.uid == userId
         && isValidUserProfile(incoming())
+        && incoming().playerNameChanged == false
+        && incoming().kingdomNameChanged == false
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
@@ -188,8 +367,147 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'houseColor', 'updatedAt']);
+        && (
+          isAdmin()
+          || !('playerNameChanged' in existing())
+          || existing().playerNameChanged == false
+          || (incoming().displayName == existing().displayName && incoming().playerNameChanged == true)
+        )
+        && (
+          isAdmin()
+          || !('kingdomNameChanged' in existing())
+          || existing().kingdomNameChanged == false
+          || (incoming().kingdomName == existing().kingdomName && incoming().kingdomNameChanged == true)
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'playerNameChanged',
+          'kingdomName',
+          'kingdomNameChanged',
+          'houseColor',
+          'allianceId',
+          'allianceName',
+          'allianceKingdomName',
+          'updatedAt'
+        ]);
       allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Collection: /alliances/{allianceId}
+    match /alliances/{allianceId} {
+      allow get: if isSignedIn() && isValidId(allianceId);
+      allow list: if isSignedIn()
+        && request.query.limit <= 100
+        && resource.data.memberCount >= 1;
+      allow create: if isVerified()
+        && isValidId(allianceId)
+        && isValidAlliance(incoming())
+        && incoming().id == allianceId
+        && incoming().leaderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(allianceId)
+        && isValidAlliance(incoming())
+        && incoming().id == existing().id
+        && incoming().leaderUid == existing().leaderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().updatedAt == request.time
+        && (
+          (
+            (existing().leaderUid == request.auth.uid || isAdmin())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'kingdomName',
+              'leaderName',
+              'color',
+              'memberCount',
+              'updatedAtMs',
+              'updatedAt'
+            ])
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAtMs', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(allianceId)
+        && (existing().leaderUid == request.auth.uid || isAdmin());
+
+      // Subcollection: /alliances/{allianceId}/members/{memberUid}
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(allianceId) && isValidId(memberUid);
+        allow list: if isSignedIn()
+          && isValidId(allianceId)
+          && request.query.limit <= 100
+          && resource.data.role in ['leader', 'member'];
+        allow create: if isVerified()
+          && isValidId(allianceId)
+          && isValidId(memberUid)
+          && isValidAllianceMember(incoming())
+          && incoming().uid == memberUid
+          && incoming().uid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/alliances/$(allianceId));
+        allow update: if isVerified()
+          && isValidId(allianceId)
+          && isValidId(memberUid)
+          && isValidAllianceMember(incoming())
+          && exists(/databases/$(database)/documents/alliances/$(allianceId))
+          && (
+            request.auth.uid == memberUid
+            || get(/databases/$(database)/documents/alliances/$(allianceId)).data.leaderUid == request.auth.uid
+            || isAdmin()
+          )
+          && incoming().uid == existing().uid
+          && incoming().joinedAtMs == existing().joinedAtMs
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'kingdomName', 'role', 'updatedAt']);
+        allow delete: if isVerified()
+          && isValidId(allianceId)
+          && isValidId(memberUid)
+          && (
+            request.auth.uid == memberUid
+            || get(/databases/$(database)/documents/alliances/$(allianceId)).data.leaderUid == request.auth.uid
+            || isAdmin()
+          );
+      }
+    }
+
+    // Collection: /villages/{villageId}
+    match /villages/{villageId} {
+      allow get: if isSignedIn() && isValidId(villageId);
+      allow list: if isSignedIn()
+        && request.query.limit <= 100
+        && resource.data.occupiedCount >= 0
+        && resource.data.occupiedCount <= 100;
+      allow create: if isVerified()
+        && isValidId(villageId)
+        && isValidVillageRegistry(incoming())
+        && incoming().villageId == villageId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(villageId)
+        && isValidVillageRegistry(incoming())
+        && incoming().villageId == existing().villageId
+        && incoming().regionId == existing().regionId
+        && incoming().municipalityId == existing().municipalityId
+        && incoming().unitId == existing().unitId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'villageName',
+          'occupiedCount',
+          'roadTier',
+          'slots',
+          'updatedAtMs',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(villageId);
     }
 
     // Collection: /worldMaps/{mapId}
@@ -272,7 +590,21 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'ownerColor', 'buildingsCount', 'unitsCount', 'underRaid', 'updatedAtMs', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'villageId',
+          'slotIndex',
+          'ownerName',
+          'kingdomName',
+          'allianceId',
+          'allianceName',
+          'allianceKingdomName',
+          'ownerColor',
+          'buildingsCount',
+          'unitsCount',
+          'underRaid',
+          'updatedAtMs',
+          'updatedAt'
+        ]);
       allow delete: if isAdmin() && isValidId(sectorId);
     }
 

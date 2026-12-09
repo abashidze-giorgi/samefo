@@ -22,7 +22,11 @@ import {
 import {
   getEffectiveTerrainAt,
   getRemainingTileReserve,
+  isBridgeTerrain,
   isDepletableTerrain,
+  isPreBuiltRoadTile,
+  isRiverTerrain,
+  isRoadTerrain,
 } from '../core/map/defaultTerrain.ts';
 
 export type TouchInteractionMode = 'pan' | 'box' | 'order';
@@ -34,6 +38,7 @@ interface IsometricMapCanvasProps {
   onSelectEntities: (ids: string[], additive?: boolean) => void;
   editorMode: boolean;
   pendingBuildModuleId: string | null;
+  pendingRoadAction?: 'build_or_upgrade' | 'delete' | null;
   pendingRallyBuildingId?: string | null;
   pendingPatrolMode?: boolean;
   editorPlacementLabel?: string | null;
@@ -59,6 +64,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   onSelectEntities,
   editorMode,
   pendingBuildModuleId,
+  pendingRoadAction = null,
   pendingRallyBuildingId = null,
   pendingPatrolMode = false,
   editorPlacementLabel,
@@ -110,11 +116,12 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     return ent && ent.ownerUid === currentUid && ent.entityType === 'unit';
   });
 
-  // Reset touch order mode if editor, building placement, rally placement, or patrol placement starts
+  // Reset touch order mode if editor, building placement, road placement, rally placement, or patrol placement starts
   useEffect(() => {
     if (
       editorMode ||
       pendingBuildModuleId ||
+      pendingRoadAction ||
       pendingRallyBuildingId ||
       pendingPatrolMode
     ) {
@@ -126,6 +133,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   }, [
     editorMode,
     pendingBuildModuleId,
+    pendingRoadAction,
     pendingRallyBuildingId,
     pendingPatrolMode,
     hasSelectedOwnedUnits,
@@ -300,12 +308,50 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             };
           }
 
+          let roadPreview: {
+            action: 'build_or_upgrade' | 'delete';
+            valid: boolean;
+          } | null = null;
+          if (hoverTile && pendingRoadAction && !editorMode) {
+            const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
+            const terrain = getEffectiveTerrainAt(
+              hoverTile.x,
+              hoverTile.y,
+              snapshot.mapWidth,
+              snapshot.mapHeight,
+              snapshot.terrainOverrides,
+              mapSeed,
+              snapshot.parameters.mapGeneration,
+              snapshot.regionId,
+              snapshot.sectorId,
+            );
+            const valid =
+              pendingRoadAction === 'delete'
+                ? isRoadTerrain(terrain) &&
+                  !isPreBuiltRoadTile(
+                    hoverTile.x,
+                    hoverTile.y,
+                    snapshot.mapWidth,
+                    snapshot.mapHeight,
+                    mapSeed,
+                    snapshot.parameters.mapGeneration,
+                    snapshot.regionId,
+                    snapshot.sectorId,
+                  )
+                : terrain === 'plain' ||
+                  terrain === 'hill' ||
+                  terrain === 'road_dirt' ||
+                  terrain === 'road_cobble';
+            roadPreview = { action: pendingRoadAction, valid };
+          }
+
           renderIsometricWorld(ctx, size.width, size.height, {
             snapshot,
             camera: cameraRef.current,
             selectedIds,
             hoverTile,
             placementPreview,
+            roadPreview,
             editorMode,
             currentUid,
             selectionBox: selectionBoxRef.current,
@@ -325,7 +371,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           const mapH = snapshot.mapHeight;
           const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
           const overrideCount = Object.keys(snapshot.terrainOverrides).length;
-          const terrainSig = `${mapW}x${mapH}|${mapSeed}|${snapshot.regionId ?? ''}|${overrideCount}`;
+          const terrainSig = `${mapW}x${mapH}|${mapSeed}|${snapshot.regionId ?? ''}|${snapshot.sectorId ?? ''}|${overrideCount}`;
 
           let base = minimapTerrainCacheRef.current;
           if (!base || base.sig !== terrainSig) {
@@ -353,6 +399,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                   mapSeed,
                   snapshot.parameters.mapGeneration,
                   snapshot.regionId,
+                  snapshot.sectorId,
                 );
                 let col = '#6E9A30';
                 if (t === 'forest') col = '#2C5E22';
@@ -361,6 +408,11 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 else if (t === 'gold_deposit') col = '#EAB308';
                 else if (t === 'coal_deposit') col = '#292624';
                 else if (t === 'iron_deposit') col = '#7C93A6';
+                else if (t === 'road_dirt') col = '#9E8156';
+                else if (t === 'road_cobble') col = '#9499A1';
+                else if (t === 'road_royal') col = '#D4AF37';
+                else if (t === 'river') col = '#2471A3';
+                else if (t === 'bridge') col = '#B5824C';
 
                 const px = ox + (x - y) * halfW;
                 const py = oy + (x + y) * halfH;
@@ -427,6 +479,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     selectedIds,
     hoverTile,
     pendingBuildModuleId,
+    pendingRoadAction,
     pendingRallyBuildingId,
     editorPlacementLabel,
     editorMode,
@@ -606,6 +659,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       const canBoxSelect =
         !editorMode &&
         !pendingBuildModuleId &&
+        !pendingRoadAction &&
         !pendingRallyBuildingId &&
         !pendingPatrolMode;
       mouseRef.current = {
@@ -713,6 +767,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           hasSelectedOwnedUnits &&
           !editorMode &&
           !pendingBuildModuleId &&
+          !pendingRoadAction &&
           !pendingRallyBuildingId &&
           !pendingPatrolMode
         ) {
@@ -784,6 +839,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       const canBoxSelect =
         !editorMode &&
         !pendingBuildModuleId &&
+        !pendingRoadAction &&
         !pendingRallyBuildingId &&
         !pendingPatrolMode;
       const isBox = touchMode === 'box' && canBoxSelect;
@@ -921,6 +977,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         hasSelectedOwnedUnits &&
         !editorMode &&
         !pendingBuildModuleId &&
+        !pendingRoadAction &&
         !pendingRallyBuildingId &&
         !pendingPatrolMode
       ) {
@@ -944,6 +1001,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         style={{ width: size.width, height: size.height }}
         className={`block touch-none ${
           pendingBuildModuleId ||
+          pendingRoadAction ||
           pendingRallyBuildingId ||
           pendingPatrolMode ||
           editorMode ||
@@ -1002,7 +1060,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       </div>
 
       {/* Touch / Pointer Interaction Mode Switcher (top-right on play mode: Pan | Marquee Box | Order) */}
-      {!editorMode && !pendingBuildModuleId && (
+      {!editorMode && !pendingBuildModuleId && !pendingRoadAction && (
         <div className="absolute top-2.5 right-2.5 flex items-center bg-[#24201B]/92 border border-[#DAC8A8]/22 rounded p-0.5 gap-0.5 z-10">
           <button
             type="button"
@@ -1086,6 +1144,19 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           </div>
         );
       })()}
+      {pendingRoadAction && !pendingBuildModuleId && !pendingRallyBuildingId && !editorMode && (
+        <div
+          className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border px-3.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap z-10 max-w-[92vw] truncate ${
+            pendingRoadAction === 'delete'
+              ? 'border-[#EF4444] text-[#FCA5A5]'
+              : 'border-[#C89B3C] text-[#F7DC8C]'
+          }`}
+        >
+          {pendingRoadAction === 'delete'
+            ? 'შეეხე მოთამაშის გაყვანილ გზას წასაშლელად (საწყისი გზა დაცულია)'
+            : 'შეეხე რუკას გზის დასაგებად ან გასაუმჯობესებლად (მარჯვენა კლიკით გაუქმება)'}
+        </div>
+      )}
       {pendingRallyBuildingId && !pendingBuildModuleId && !editorMode && (
         <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#F2C94C] px-3.5 py-1.5 rounded text-xs font-semibold text-[#F7DC8C] whitespace-nowrap z-10">
           შეეხე რუკას „შეკრების ადგილის“ დროშის დასაყენებლად
@@ -1109,7 +1180,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           mapSeed,
           snapshot.parameters.mapGeneration,
           snapshot.regionId,
+          snapshot.sectorId,
         );
+        const tInfo = snapshot.parameters.terrain[terrain];
         const remReserve = isDepletableTerrain(terrain)
           ? Math.round(
               getRemainingTileReserve(
@@ -1122,13 +1195,45 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
               ),
             )
           : null;
+        const prebuiltRoad =
+          isRoadTerrain(terrain) &&
+          isPreBuiltRoadTile(
+            hoverTile.x,
+            hoverTile.y,
+            snapshot.mapWidth,
+            snapshot.mapHeight,
+            mapSeed,
+            snapshot.parameters.mapGeneration,
+            snapshot.regionId,
+            snapshot.sectorId,
+          );
         return (
           <div className="pointer-events-none absolute bottom-2 left-2.5 bg-[#24201B]/90 border border-[#DAC8A8]/20 px-2.5 py-1 rounded text-[11px] text-[#F2E9D8] flex items-center gap-2">
             <span className="font-numeric tabular-nums text-[#C89B3C]">
               {hoverTile.x}, {hoverTile.y}
             </span>
             <span className="text-[#DAC8A8]/40">·</span>
-            <span>{snapshot.parameters.terrain[terrain]?.name}</span>
+            <span>{tInfo?.name ?? terrain}</span>
+            {isRiverTerrain(terrain) && (
+              <>
+                <span className="text-[#DAC8A8]/40">·</span>
+                <span className="text-[#93C5FD]">გადაუვალია ხიდის გარეშე</span>
+              </>
+            )}
+            {(isRoadTerrain(terrain) || isBridgeTerrain(terrain)) && tInfo && (
+              <>
+                <span className="text-[#DAC8A8]/40">·</span>
+                <span className="font-numeric tabular-nums text-[#86EFAC]">
+                  +{tInfo.speedModifierPercent}% სიჩქარე
+                </span>
+              </>
+            )}
+            {prebuiltRoad && (
+              <>
+                <span className="text-[#DAC8A8]/40">·</span>
+                <span className="text-[#B8AA92]">საწყისი გზა</span>
+              </>
+            )}
             {remReserve !== null && (
               <>
                 <span className="text-[#DAC8A8]/40">·</span>

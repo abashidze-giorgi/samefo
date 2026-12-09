@@ -13,6 +13,9 @@ export type ResourceBundle = Record<ResourceId, number>;
 
 export type OreDepositTerrain = 'gold_deposit' | 'coal_deposit' | 'iron_deposit';
 
+export type RoadTerrainType = 'road_dirt' | 'road_cobble' | 'road_royal';
+export type RoadTier = 1 | 2 | 3;
+
 export type TerrainType =
   | 'plain'
   | 'hill'
@@ -20,7 +23,12 @@ export type TerrainType =
   | 'quarry'
   | 'gold_deposit'
   | 'coal_deposit'
-  | 'iron_deposit';
+  | 'iron_deposit'
+  | 'road_dirt'
+  | 'road_cobble'
+  | 'road_royal'
+  | 'river'
+  | 'bridge';
 
 export const TERRAIN_TYPES: TerrainType[] = [
   'plain',
@@ -30,9 +38,14 @@ export const TERRAIN_TYPES: TerrainType[] = [
   'gold_deposit',
   'coal_deposit',
   'iron_deposit',
+  'road_dirt',
+  'road_cobble',
+  'road_royal',
+  'river',
+  'bridge',
 ];
 
-export type GlobalRegionId =
+export type RegionalStyleId =
   | 'adjara'
   | 'guria'
   | 'samegrelo'
@@ -45,6 +58,12 @@ export type GlobalRegionId =
   | 'kvemo_kartli'
   | 'mtskheta_mtianeti'
   | 'kakheti';
+
+export type GlobalRegionId =
+  | RegionalStyleId
+  | 'tbilisi'
+  | 'samegrelo_zemo_svaneti'
+  | 'racha_lechkhumi_kvemo_svaneti';
 
 export interface GlobalRegionDef {
   id: GlobalRegionId;
@@ -74,15 +93,176 @@ export interface GlobalSectorDef {
 export interface GlobalSectorRecord {
   sectorId: string;
   regionId: GlobalRegionId;
+  villageId?: string;
+  slotIndex?: number;
   sectorName: string;
   ownerUid: string;
   ownerName: string;
+  kingdomName?: string;
+  allianceId?: string | null;
+  allianceName?: string | null;
+  allianceKingdomName?: string | null;
   houseColor: string;
   buildingsCount: number;
   unitsCount: number;
   defensePower: number;
   underRaid?: boolean;
   updatedAtMs: number;
+}
+
+export interface UserProfileDoc {
+  uid: string;
+  displayName: string;
+  playerNameChanged: boolean;
+  kingdomName: string;
+  kingdomNameChanged: boolean;
+  houseColor: string;
+  allianceId: string | null;
+  allianceName: string | null;
+  allianceKingdomName: string | null;
+  email?: string;
+  updatedAtMs: number;
+}
+
+export interface AllianceRecord {
+  id: string;
+  name: string;
+  kingdomName: string;
+  leaderUid: string;
+  leaderName: string;
+  color: string;
+  memberCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface AllianceMemberRecord {
+  uid: string;
+  displayName: string;
+  kingdomName: string;
+  role: 'leader' | 'member';
+  joinedAtMs: number;
+}
+
+export interface VillageSlotEntry {
+  slotIndex: number;
+  ownerUid: string;
+  ownerName: string;
+  kingdomName: string;
+  allianceId: string | null;
+  allianceKingdomName: string | null;
+  houseColor: string;
+  claimedAtMs: number;
+}
+
+export interface VillageRegistryDoc {
+  villageId: string;
+  regionId: GlobalRegionId;
+  municipalityId: string;
+  unitId: string;
+  villageName: string;
+  occupiedCount: number;
+  roadTier: RoadTier;
+  /** Key: String(slotIndex 0..99) -> compact owner summary */
+  slots: Record<string, VillageSlotEntry>;
+  updatedAtMs: number;
+}
+
+export interface GeorgiaHierarchyVillage {
+  id: string;
+  name: string;
+  unitId: string;
+  unitName: string;
+  unitType: string;
+  municipalityId: string;
+  municipalityName: string;
+  regionId: GlobalRegionId;
+  regionName: string;
+  styleId: RegionalStyleId;
+  x: number;
+  y: number;
+  defaultSeed: number;
+  hasMajorRiver: boolean;
+  riverNames: string[];
+}
+
+export interface GeorgiaHierarchyAdminUnit {
+  id: string;
+  name: string;
+  type: string;
+  municipalityId: string;
+  municipalityName: string;
+  regionId: GlobalRegionId;
+  x: number;
+  y: number;
+  villageIds: string[];
+}
+
+export interface GeorgiaHierarchyMunicipality {
+  id: string;
+  name: string;
+  type: string;
+  lat: number;
+  lon: number;
+  regionId: GlobalRegionId;
+  styleId: RegionalStyleId;
+  x: number;
+  y: number;
+  hasMajorRiver: boolean;
+  riverNames: string[];
+  adminUnitIds: string[];
+  villageIds: string[];
+}
+
+export interface GeorgiaHierarchyRegion {
+  id: GlobalRegionId;
+  name: string;
+  type: string;
+  lat: number;
+  lon: number;
+  styleId: RegionalStyleId;
+  path: string;
+  labelX: number;
+  labelY: number;
+  fill: string;
+  subtitle: string;
+  biomeBias: {
+    forestBias: number;
+    quarryBias: number;
+    hillBias: number;
+    oreBias: number;
+  };
+  municipalityIds: string[];
+  villageIds: string[];
+}
+
+export interface GeorgiaRiverDef {
+  id: string;
+  name: string;
+  points: Array<{ x: number; y: number }>;
+  bridges: Array<{ x: number; y: number; name: string }>;
+}
+
+export interface GlobalRoadEdge {
+  id: string;
+  fromId: string;
+  toId: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  tier: RoadTier;
+}
+
+export interface SovereigntyLabelResult {
+  originalName: string;
+  displayName: string;
+  isMasked: boolean;
+  sovereigntyKind: 'none' | 'player' | 'alliance';
+  ownerUid: string | null;
+  ownerName: string | null;
+  allianceId: string | null;
+  color: string | null;
 }
 
 export interface MapClusterRange {
@@ -137,8 +317,6 @@ export type UnitCombatStance =
   | 'self_defense'
   | 'skirmish'
   | 'patrol';
-
-export type RegionalStyleId = GlobalRegionId;
 
 export type MineOreVisual = 'coal' | 'iron' | 'gold';
 
@@ -422,6 +600,10 @@ export interface EntityInstance {
 export interface PlayerState {
   uid: string;
   displayName: string;
+  kingdomName?: string;
+  allianceId?: string | null;
+  allianceName?: string | null;
+  allianceKingdomName?: string | null;
   color: string;
   regionalStyle: RegionalStyleId;
   isAdmin: boolean;
@@ -458,6 +640,7 @@ export interface WorldSnapshot {
   paused: boolean;
   speed: number;
   sectorId: string;
+  sectorName?: string;
   regionId: GlobalRegionId;
   estateOwnerUid: string | null;
   estateOwnerName: string | null;
@@ -479,6 +662,10 @@ export interface SavedEstateSnapshot {
   sectorName: string;
   ownerUid: string;
   ownerName: string;
+  kingdomName?: string;
+  allianceId?: string | null;
+  allianceName?: string | null;
+  allianceKingdomName?: string | null;
   houseColor: string;
   mapSeed: number;
   mapWidth: number;
@@ -577,11 +764,23 @@ export type ClientCommand =
       type: 'player:join';
       uid: string;
       displayName: string;
+      kingdomName?: string;
+      allianceId?: string | null;
+      allianceName?: string | null;
+      allianceKingdomName?: string | null;
       email: string;
       emailVerified: boolean;
       sectorId?: string;
       regionId?: GlobalRegionId;
       savedEstate?: SavedEstateSnapshot | null;
+    }
+  | {
+      type: 'player:update_identity';
+      displayName: string;
+      kingdomName: string;
+      allianceId?: string | null;
+      allianceName?: string | null;
+      allianceKingdomName?: string | null;
     }
   | {
       type: 'estate:enter';
@@ -706,6 +905,13 @@ export type ClientCommand =
       targetX: number | null;
       targetY: number | null;
       farmEntityId?: string | null;
+    }
+  | {
+      type: 'command:manage_road';
+      action: 'build_or_upgrade' | 'delete';
+      gridX: number;
+      gridY: number;
+      workerIds?: string[];
     }
   | {
       type: 'admin:set_time';

@@ -50,6 +50,11 @@ const CODE_MAP: Record<TerrainType, number> = {
   gold_deposit: 4,
   coal_deposit: 5,
   iron_deposit: 6,
+  road_dirt: 7,
+  road_cobble: 8,
+  road_royal: 9,
+  river: 10,
+  bridge: 11,
 };
 
 function smoothstep(t: number): number {
@@ -356,6 +361,102 @@ function bakeTerrainChunk(
         r = r * (1 - dEdge) + dR * dEdge;
         g = g * (1 - dEdge) + dG * dEdge;
         b = b * (1 - dEdge) + dB * dEdge;
+      }
+
+      // Structured Roads (7=dirt, 8=cobble, 9=royal), Rivers (10), Bridges (11)
+      const tileGx = Math.round(gx);
+      const tileGy = Math.round(gy);
+      const tileCode = sampleCode(tileGx, tileGy);
+      const localU = gx - tileGx; // -0.5..0.5
+      const localV = gy - tileGy; // -0.5..0.5
+
+      if (tileCode === 10) {
+        // Georgian mountain river with muddy gravel bank fringe & deep flowing stream
+        const isRiverN = sampleCode(tileGx, tileGy - 1) === 10 || sampleCode(tileGx, tileGy - 1) === 11;
+        const isRiverS = sampleCode(tileGx, tileGy + 1) === 10 || sampleCode(tileGx, tileGy + 1) === 11;
+        const isRiverW = sampleCode(tileGx - 1, tileGy) === 10 || sampleCode(tileGx - 1, tileGy) === 11;
+        const isRiverE = sampleCode(tileGx + 1, tileGy) === 10 || sampleCode(tileGx + 1, tileGy) === 11;
+        const bankDist = Math.min(
+          isRiverN ? 1 : localV + 0.5,
+          isRiverS ? 1 : 0.5 - localV,
+          isRiverW ? 1 : localU + 0.5,
+          isRiverE ? 1 : 0.5 - localU,
+        );
+        const wave = Math.sin(gx * 4.5 + gy * 3.1) * 0.5 + 0.5;
+        if (bankDist < 0.14) {
+          // Wet pebbled shoreline
+          r = 96 + grain * 24;
+          g = 90 + grain * 22;
+          b = 72 + grain * 18;
+        } else {
+          const depth = smoothstep(Math.min(1, (bankDist - 0.14) * 3.2));
+          r = 28 + wave * 14 + (grain - 0.5) * 10 - depth * 6;
+          g = 96 + wave * 20 + (grain - 0.5) * 12 + depth * 10;
+          b = 148 + wave * 24 + (grain - 0.5) * 14 + depth * 22;
+        }
+      } else if (tileCode === 11) {
+        // Medieval Timber & Stone Bridge spanning river
+        const plank = Math.sin((gx + gy) * 18) > 0 ? 10 : -8;
+        const curb = Math.abs(localU) > 0.39 || Math.abs(localV) > 0.39;
+        if (curb) {
+          r = 98 + (grain - 0.5) * 12;
+          g = 86 + (grain - 0.5) * 12;
+          b = 70 + (grain - 0.5) * 10;
+        } else {
+          r = 152 + plank + (grain - 0.5) * 12;
+          g = 114 + plank + (grain - 0.5) * 10;
+          b = 68 + plank * 0.6 + (grain - 0.5) * 8;
+        }
+      } else if (tileCode === 7 || tileCode === 8 || tileCode === 9) {
+        const edgeJitter = (fineTuft - 0.5) * 0.08;
+        const hasRoadNeighbor = (dx: number, dy: number) => {
+          const c = sampleCode(tileGx + dx, tileGy + dy);
+          return c === 7 || c === 8 || c === 9 || c === 11;
+        };
+        const edgeDistRoad = Math.min(
+          hasRoadNeighbor(0, -1) ? 1 : localV + 0.5,
+          hasRoadNeighbor(0, 1) ? 1 : 0.5 - localV,
+          hasRoadNeighbor(-1, 0) ? 1 : localU + 0.5,
+          hasRoadNeighbor(1, 0) ? 1 : 0.5 - localU,
+        );
+        const roadBlend = smoothstep(Math.min(1, (edgeDistRoad + 0.08 + edgeJitter) * 3.8));
+
+        if (tileCode === 7) {
+          // Road Dirt (გრუნტის ვიწრო გზა): warm compacted earth & wagon rut
+          const rut = Math.abs(localU) < 0.14 ? -12 : 0;
+          const rDirt = 148 + rut + fineTuft * 16 + (grain - 0.5) * 18;
+          const gDirt = 118 + rut + fineTuft * 14 + (grain - 0.5) * 16;
+          const bDirt = 76 + rut * 0.6 + fineTuft * 10 + (grain - 0.5) * 12;
+          r = r * (1 - roadBlend) + rDirt * roadBlend;
+          g = g * (1 - roadBlend) + gDirt * roadBlend;
+          b = b * (1 - roadBlend) + bDirt * roadBlend;
+        } else if (tileCode === 8) {
+          // Road Cobble (ქვაფენილის გზა): chiseled river cobble pattern
+          const stoneGrid =
+            Math.sin(gx * 16) * Math.cos(gy * 16) > -0.35 ? 14 : -24;
+          const rCob = 142 + stoneGrid + (grain - 0.5) * 18;
+          const gCob = 138 + stoneGrid + (grain - 0.5) * 18;
+          const bCob = 128 + stoneGrid + (grain - 0.5) * 16;
+          r = r * (1 - roadBlend) + rCob * roadBlend;
+          g = g * (1 - roadBlend) + gCob * roadBlend;
+          b = b * (1 - roadBlend) + bCob * roadBlend;
+        } else {
+          // Road Royal (სამეფო გზა): dressed sandstone flagstones + gold-ochre royal curb
+          const isCurb = edgeDistRoad < 0.12;
+          const slab = Math.sin(gx * 10) * Math.sin(gy * 10) > -0.6 ? 10 : -16;
+          const rRoy = isCurb
+            ? 206 + (grain - 0.5) * 12
+            : 186 + slab + (grain - 0.5) * 14;
+          const gRoy = isCurb
+            ? 166 + (grain - 0.5) * 12
+            : 170 + slab + (grain - 0.5) * 14;
+          const bRoy = isCurb
+            ? 84 + (grain - 0.5) * 10
+            : 132 + slab + (grain - 0.5) * 12;
+          r = r * (1 - roadBlend) + rRoy * roadBlend;
+          g = g * (1 - roadBlend) + gRoy * roadBlend;
+          b = b * (1 - roadBlend) + bRoy * roadBlend;
+        }
       }
 
       const edgeDist = Math.min(gx + 0.5, mapW - 0.5 - gx, gy + 0.5, mapH - 0.5 - gy);

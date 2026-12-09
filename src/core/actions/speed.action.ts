@@ -73,6 +73,14 @@ export const terrainSpeedModifierCalculator: CalculatorModule<
   label: 'რელიეფის გავლენა სიჩქარეზე',
   order: 20,
   compute: (ctx, current) => {
+    if (ctx.terrain === 'river') {
+      return {
+        value: 0,
+        delta: -current,
+        reason: 'მდინარე (გადაუვალი)',
+        skipIfZero: false,
+      };
+    }
     const terrain = ctx.params.terrain[ctx.terrain];
     const pct = terrain?.speedModifierPercent ?? 0;
     const delta = (current * pct) / 100;

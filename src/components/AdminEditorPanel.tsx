@@ -538,8 +538,11 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                     >
                       <div className="font-semibold">{t.name}</div>
                       <div className="text-[11px] text-[#8E8270] font-numeric mt-0.5">
-                        სიჩქარე {t.speedModifierPercent}% · დაცვა +
-                        {t.defenseModifierPercent}%
+                        სიჩქარე{' '}
+                        {t.speedModifierPercent <= -100
+                          ? 'გადაუვალია'
+                          : `${t.speedModifierPercent >= 0 ? '+' : ''}${t.speedModifierPercent}%`}{' '}
+                        · დაცვა +{t.defenseModifierPercent}%
                       </div>
                     </button>
                   );

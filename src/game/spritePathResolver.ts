@@ -26,14 +26,14 @@
 
 import type {
   EntityInstance,
-  GlobalRegionId,
+  RegionalStyleId,
   ResourceId,
   TerrainType,
   WorkerGender,
 } from '../core/types.ts';
 import { AVAILABLE_SPRITE_PATHS } from './generatedSpriteIndex.ts';
 
-export const PRINCIPALITY_IDS: readonly GlobalRegionId[] = [
+export const PRINCIPALITY_IDS: readonly RegionalStyleId[] = [
   'adjara',
   'guria',
   'samegrelo',
@@ -50,7 +50,7 @@ export const PRINCIPALITY_IDS: readonly GlobalRegionId[] = [
 
 export const HISTORICAL_PRINCIPALITIES = PRINCIPALITY_IDS;
 
-export type PrincipalityId = GlobalRegionId;
+export type PrincipalityId = RegionalStyleId;
 
 export const PRINCIPALITY_NAMES_KA: Record<PrincipalityId, string> = {
   adjara: 'აჭარა',
@@ -215,8 +215,8 @@ export interface SpriteLookupQuery {
 }
 
 /**
- * Normalizes any region/principality identifier (including legacy aliases)
- * into one of the 12 canonical principalities.
+ * Normalizes any region/principality identifier (including JSON region IDs & legacy aliases)
+ * into one of the 12 canonical sprite principalities.
  */
 export function normalizePrincipalityId(
   raw: string | undefined | null,
@@ -226,7 +226,9 @@ export function normalizePrincipalityId(
   if ((PRINCIPALITY_IDS as readonly string[]).includes(clean)) {
     return clean as PrincipalityId;
   }
-  if (clean === 'kartli') return 'shida_kartli';
+  if (clean === 'tbilisi' || clean === 'kartli') return 'shida_kartli';
+  if (clean === 'samegrelo_zemo_svaneti') return 'samegrelo';
+  if (clean === 'racha_lechkhumi_kvemo_svaneti') return 'racha_lechkhumi';
   if (clean === 'meskheti') return 'samtskhe_javakheti';
   if (clean === 'racha' || clean === 'lechkhumi') return 'racha_lechkhumi';
   if (clean === 'tusheti' || clean === 'khevsureti') return 'mtskheta_mtianeti';

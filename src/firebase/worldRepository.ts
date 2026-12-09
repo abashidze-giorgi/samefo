@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -19,12 +20,18 @@ import {
   OperationType,
 } from './client.ts';
 import type {
+  AllianceRecord,
   GameParameters,
+  GeorgiaHierarchyVillage,
   GlobalRegionId,
   GlobalSectorRecord,
   PermanentMapElement,
+  RoadTier,
   SavedEstateSnapshot,
   TerrainType,
+  UserProfileDoc,
+  VillageRegistryDoc,
+  VillageSlotEntry,
   WorldMapMeta,
   WorldSnapshot,
 } from '../core/types.ts';
@@ -34,63 +41,850 @@ import {
   DEFAULT_SECTOR_ID,
   getSectorById,
 } from '../core/map/georgiaGlobalMap.ts';
+import {
+  HIERARCHY_VILLAGES,
+  makeVillagePlotId,
+  normalizeGlobalRegionId,
+  parseVillagePlotId,
+  resolveHierarchyContextForSector,
+  VILLAGE_MAP,
+  VILLAGE_SLOT_CAPACITY,
+} from '../core/map/georgiaHierarchy.ts';
 
 const MAIN_MAP_ID = 'main';
 const LIVE_CONFIG_ID = 'live';
 const LOCAL_ESTATE_PREFIX = 'samefo_estate_v8_';
 const LOCAL_SECTOR_PREFIX = 'samefo_my_sector_v8_';
-const LOCAL_LIVE_CONFIG_KEY = 'samefo_live_config_v12';
+const LOCAL_LIVE_CONFIG_KEY = 'samefo_live_config_v13';
+const LOCAL_PROFILE_PREFIX = 'samefo_profile_v1_';
 
-const syncedUsersCache = new Map<string, string>();
+const profileCache = new Map<string, UserProfileDoc>();
 const lastSectorWriteSignature = new Map<string, string>();
 const lastEstateWriteSignature = new Map<string, string>();
 let liveConfigExistsInCloud: boolean | null = null;
 
+function defaultKingdomNameFor(displayName: string): string {
+  const clean = displayName.trim() || 'ფეოდალი';
+  return `${clean}-ს სამეფო`.slice(0, 80);
+}
+
+function saveLocalUserProfile(profile: UserProfileDoc): void {
+  profileCache.set(profile.uid, profile);
+  try {
+    window.localStorage.setItem(
+      `${LOCAL_PROFILE_PREFIX}${profile.uid}`,
+      JSON.stringify(profile),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadLocalUserProfile(uid: string): UserProfileDoc | null {
+  const mem = profileCache.get(uid);
+  if (mem) return mem;
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_PROFILE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserProfileDoc;
+    if (parsed && parsed.uid === uid) {
+      profileCache.set(uid, parsed);
+      return parsed;
+    }
+  } catch {
+    // Ignore JSON parse errors
+  }
+  return null;
+}
+
+function docToUserProfile(uid: string, d: Record<string, unknown>, fallbackName: string, fallbackColor: string): UserProfileDoc {
+  const displayName = String(d.displayName ?? fallbackName).slice(0, 80) || fallbackName;
+  const kingdomName = String(d.kingdomName ?? defaultKingdomNameFor(displayName)).slice(0, 80);
+  return {
+    uid,
+    displayName,
+    playerNameChanged: Boolean(d.playerNameChanged),
+    kingdomName,
+    kingdomNameChanged: Boolean(d.kingdomNameChanged),
+    houseColor:
+      typeof d.houseColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(d.houseColor)
+        ? d.houseColor
+        : fallbackColor,
+    allianceId: typeof d.allianceId === 'string' && d.allianceId.trim() ? d.allianceId : null,
+    allianceName: typeof d.allianceName === 'string' && d.allianceName.trim() ? d.allianceName : null,
+    allianceKingdomName:
+      typeof d.allianceKingdomName === 'string' && d.allianceKingdomName.trim()
+        ? d.allianceKingdomName
+        : null,
+    updatedAtMs: Date.now(),
+  };
+}
+
+/**
+ * Loads or creates `/users/{uid}`.
+ * CRITICAL: Never overwrites `displayName` once created (one-time player rename protection).
+ */
 export async function syncUserProfile(
   user: User,
   houseColor: string,
-): Promise<void> {
-  if (isFirestoreWriteQuotaExhausted()) return;
+): Promise<UserProfileDoc> {
+  const safeName = (user.displayName || 'ფეოდალი').trim().slice(0, 80) || 'ფეოდალი';
+  const safeColor = /^#[0-9a-fA-F]{6}$/.test(houseColor) ? houseColor : '#9E2A2B';
+  const cached = loadLocalUserProfile(user.uid);
+  if (cached && isFirestoreWriteQuotaExhausted()) {
+    return cached;
+  }
+
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
-  const safeName = (user.displayName || 'ფეოდალი').slice(0, 80);
-  const safeColor = /^#[0-9a-fA-F]{6}$/.test(houseColor) ? houseColor : '#9E2A2B';
-  const cacheSig = `${safeName}|${safeColor}`;
-  if (syncedUsersCache.get(user.uid) === cacheSig) return;
 
   try {
     const snap = await withCloudTimeout(getDoc(ref));
     if (!snap.exists()) {
-      if (isFirestoreWriteQuotaExhausted()) return;
-      await withCloudTimeout(
-        setDoc(ref, {
-          uid: user.uid,
-          displayName: safeName,
-          houseColor: safeColor,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-      );
-    } else {
-      const existingData = snap.data();
-      if (existingData?.displayName !== safeName) {
-        if (isFirestoreWriteQuotaExhausted()) return;
+      const fresh: UserProfileDoc = {
+        uid: user.uid,
+        displayName: safeName,
+        playerNameChanged: false,
+        kingdomName: defaultKingdomNameFor(safeName),
+        kingdomNameChanged: false,
+        houseColor: safeColor,
+        allianceId: null,
+        allianceName: null,
+        allianceKingdomName: null,
+        email: user.email ?? undefined,
+        updatedAtMs: Date.now(),
+      };
+      saveLocalUserProfile(fresh);
+      if (!isFirestoreWriteQuotaExhausted()) {
         await withCloudTimeout(
-          updateDoc(ref, {
-            displayName: safeName,
+          setDoc(ref, {
+            uid: fresh.uid,
+            displayName: fresh.displayName,
+            playerNameChanged: false,
+            kingdomName: fresh.kingdomName,
+            kingdomNameChanged: false,
+            houseColor: fresh.houseColor,
+            allianceId: null,
+            allianceName: null,
+            allianceKingdomName: null,
+            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }),
         );
       }
+      return fresh;
     }
-    syncedUsersCache.set(user.uid, cacheSig);
+
+    const existingData = snap.data() as Record<string, unknown>;
+    const profile = docToUserProfile(user.uid, existingData, safeName, safeColor);
+    profile.email = user.email ?? undefined;
+    saveLocalUserProfile(profile);
+
+    // Backfill legacy user docs without overwriting displayName or flags
+    const needsBackfill =
+      !('playerNameChanged' in existingData) ||
+      !('kingdomName' in existingData) ||
+      !('kingdomNameChanged' in existingData) ||
+      !('allianceId' in existingData);
+
+    if (needsBackfill && !isFirestoreWriteQuotaExhausted()) {
+      await withCloudTimeout(
+        updateDoc(ref, {
+          displayName: profile.displayName,
+          playerNameChanged: profile.playerNameChanged,
+          kingdomName: profile.kingdomName,
+          kingdomNameChanged: profile.kingdomNameChanged,
+          houseColor: profile.houseColor,
+          allianceId: profile.allianceId,
+          allianceName: profile.allianceName,
+          allianceKingdomName: profile.allianceKingdomName,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    }
+
+    return profile;
   } catch (error) {
     try {
       handleFirestoreError(error, OperationType.WRITE, path);
     } catch {
-      // Do not interrupt gameplay if profile sync is throttled
+      // Fall back gracefully
+    }
+    if (cached) return cached;
+    const fallback: UserProfileDoc = {
+      uid: user.uid,
+      displayName: safeName,
+      playerNameChanged: false,
+      kingdomName: defaultKingdomNameFor(safeName),
+      kingdomNameChanged: false,
+      houseColor: safeColor,
+      allianceId: null,
+      allianceName: null,
+      allianceKingdomName: null,
+      email: user.email ?? undefined,
+      updatedAtMs: Date.now(),
+    };
+    saveLocalUserProfile(fallback);
+    return fallback;
+  }
+}
+
+export async function updatePlayerIdentityOneTime(params: {
+  uid: string;
+  currentProfile: UserProfileDoc;
+  newDisplayName?: string;
+  newKingdomName?: string;
+  isAdmin?: boolean;
+  mySectorId?: string | null;
+}): Promise<UserProfileDoc> {
+  const { uid, currentProfile, newDisplayName, newKingdomName, isAdmin, mySectorId } = params;
+  const trimmedName = newDisplayName?.trim().slice(0, 80);
+  const trimmedKingdom = newKingdomName?.trim().slice(0, 80);
+
+  const wantsNameChange = Boolean(trimmedName && trimmedName !== currentProfile.displayName);
+  const wantsKingdomChange = Boolean(trimmedKingdom && trimmedKingdom !== currentProfile.kingdomName);
+
+  if (wantsNameChange && currentProfile.playerNameChanged && !isAdmin) {
+    throw new Error('მოთამაშის სახელის უფასო შეცვლა უკვე გამოყენებულია (მომავალში ფასიანი).');
+  }
+  if (wantsKingdomChange && currentProfile.kingdomNameChanged && !isAdmin) {
+    throw new Error('სამეფოს სახელის უფასო შეცვლა უკვე გამოყენებულია (მომავალში ფასიანი).');
+  }
+
+  const nextProfile: UserProfileDoc = {
+    ...currentProfile,
+    displayName: wantsNameChange && trimmedName ? trimmedName : currentProfile.displayName,
+    playerNameChanged: currentProfile.playerNameChanged || wantsNameChange,
+    kingdomName: wantsKingdomChange && trimmedKingdom ? trimmedKingdom : currentProfile.kingdomName,
+    kingdomNameChanged: currentProfile.kingdomNameChanged || wantsKingdomChange,
+    updatedAtMs: Date.now(),
+  };
+
+  saveLocalUserProfile(nextProfile);
+
+  if (!isFirestoreWriteQuotaExhausted()) {
+    const ref = doc(db, 'users', uid);
+    try {
+      const snap = await withCloudTimeout(getDoc(ref));
+      if (!snap.exists()) {
+        await withCloudTimeout(
+          setDoc(ref, {
+            uid,
+            displayName: nextProfile.displayName,
+            playerNameChanged: nextProfile.playerNameChanged,
+            kingdomName: nextProfile.kingdomName,
+            kingdomNameChanged: nextProfile.kingdomNameChanged,
+            houseColor: nextProfile.houseColor,
+            allianceId: nextProfile.allianceId,
+            allianceName: nextProfile.allianceName,
+            allianceKingdomName: nextProfile.allianceKingdomName,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          CLOUD_WRITE_TIMEOUT_MS,
+        );
+      } else {
+        await withCloudTimeout(
+          updateDoc(ref, {
+            displayName: nextProfile.displayName,
+            playerNameChanged: nextProfile.playerNameChanged,
+            kingdomName: nextProfile.kingdomName,
+            kingdomNameChanged: nextProfile.kingdomNameChanged,
+            houseColor: nextProfile.houseColor,
+            allianceId: nextProfile.allianceId,
+            allianceName: nextProfile.allianceName,
+            allianceKingdomName: nextProfile.allianceKingdomName,
+            updatedAt: serverTimestamp(),
+          }),
+          CLOUD_WRITE_TIMEOUT_MS,
+        );
+      }
+
+      if (nextProfile.allianceId) {
+        const memberRef = doc(db, 'alliances', nextProfile.allianceId, 'members', uid);
+        const mSnap = await withCloudTimeout(getDoc(memberRef)).catch(() => null);
+        if (mSnap?.exists()) {
+          await withCloudTimeout(
+            updateDoc(memberRef, {
+              displayName: nextProfile.displayName,
+              kingdomName: nextProfile.kingdomName,
+              updatedAt: serverTimestamp(),
+            }),
+          ).catch(() => {});
+        }
+      }
+
+      if (mySectorId) {
+        const parsed = parseVillagePlotId(mySectorId);
+        if (parsed) {
+          await syncPlayerIdentityToVillageSlot(parsed.villageId, parsed.slotIndex, nextProfile);
+        }
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
     }
   }
+
+  return nextProfile;
+}
+
+/* ============================================================================
+ * Alliances CRUD
+ * ============================================================================ */
+
+export async function loadAllAlliancesFromFirestore(): Promise<AllianceRecord[]> {
+  const result: AllianceRecord[] = [];
+  try {
+    const q = query(
+      collection(db, 'alliances'),
+      where('memberCount', '>=', 1),
+      limit(100),
+    );
+    const snap = await withCloudTimeout(getDocs(q));
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      result.push({
+        id: String(d.id ?? docSnap.id),
+        name: String(d.name ?? 'ალიანსი'),
+        kingdomName: String(d.kingdomName ?? d.name ?? 'ალიანსის სამეფო'),
+        leaderUid: String(d.leaderUid ?? ''),
+        leaderName: String(d.leaderName ?? 'ლიდერი'),
+        color: String(d.color ?? '#C8A24A'),
+        memberCount: Number(d.memberCount ?? 1),
+        createdAtMs: Number(d.createdAtMs ?? 0),
+        updatedAtMs: Number(d.updatedAtMs ?? 0),
+      });
+    });
+  } catch (err) {
+    console.warn('Alliances load warning:', err);
+  }
+  return result.sort((a, b) => b.memberCount - a.memberCount);
+}
+
+export async function createAllianceInFirestore(params: {
+  profile: UserProfileDoc;
+  name: string;
+  kingdomName: string;
+  color: string;
+  mySectorId?: string | null;
+}): Promise<{ alliance: AllianceRecord; updatedProfile: UserProfileDoc }> {
+  const { profile, name, kingdomName, color, mySectorId } = params;
+  const cleanName = name.trim().slice(0, 80);
+  const cleanKingdom = kingdomName.trim().slice(0, 80);
+  if (cleanName.length < 2 || cleanKingdom.length < 2) {
+    throw new Error('ალიანსისა და სამეფოს სახელი უნდა შეიცავდეს მინიმუმ 2 სიმბოლოს.');
+  }
+  const safeColor = /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#C8A24A';
+  const allianceId = `al_${profile.uid.slice(0, 12)}_${Date.now().toString(36)}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const now = Date.now();
+
+  const alliance: AllianceRecord = {
+    id: allianceId,
+    name: cleanName,
+    kingdomName: cleanKingdom,
+    leaderUid: profile.uid,
+    leaderName: profile.displayName,
+    color: safeColor,
+    memberCount: 1,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+
+  const updatedProfile: UserProfileDoc = {
+    ...profile,
+    allianceId,
+    allianceName: cleanName,
+    allianceKingdomName: cleanKingdom,
+    updatedAtMs: now,
+  };
+
+  const alRef = doc(db, 'alliances', allianceId);
+  const memRef = doc(db, 'alliances', allianceId, 'members', profile.uid);
+  const userRef = doc(db, 'users', profile.uid);
+
+  await withCloudTimeout(
+    setDoc(alRef, {
+      ...alliance,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+    CLOUD_WRITE_TIMEOUT_MS,
+  );
+
+  await withCloudTimeout(
+    setDoc(memRef, {
+      uid: profile.uid,
+      displayName: profile.displayName,
+      kingdomName: profile.kingdomName,
+      role: 'leader',
+      joinedAtMs: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+    CLOUD_WRITE_TIMEOUT_MS,
+  );
+
+  await withCloudTimeout(
+    updateDoc(userRef, {
+      allianceId,
+      allianceName: cleanName,
+      allianceKingdomName: cleanKingdom,
+      updatedAt: serverTimestamp(),
+    }),
+    CLOUD_WRITE_TIMEOUT_MS,
+  );
+
+  saveLocalUserProfile(updatedProfile);
+  if (mySectorId) {
+    const parsed = parseVillagePlotId(mySectorId);
+    if (parsed) {
+      await syncPlayerIdentityToVillageSlot(parsed.villageId, parsed.slotIndex, updatedProfile).catch(() => {});
+    }
+  }
+
+  return { alliance, updatedProfile };
+}
+
+export async function joinAllianceInFirestore(params: {
+  alliance: AllianceRecord;
+  profile: UserProfileDoc;
+  mySectorId?: string | null;
+}): Promise<{ alliance: AllianceRecord; updatedProfile: UserProfileDoc }> {
+  const { alliance, profile, mySectorId } = params;
+  const now = Date.now();
+  const alRef = doc(db, 'alliances', alliance.id);
+  const memRef = doc(db, 'alliances', alliance.id, 'members', profile.uid);
+  const userRef = doc(db, 'users', profile.uid);
+
+  await withCloudTimeout(
+    setDoc(memRef, {
+      uid: profile.uid,
+      displayName: profile.displayName,
+      kingdomName: profile.kingdomName,
+      role: 'member',
+      joinedAtMs: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+    CLOUD_WRITE_TIMEOUT_MS,
+  );
+
+  const nextCount = Math.min(200, Math.max(1, alliance.memberCount + 1));
+  await withCloudTimeout(
+    updateDoc(alRef, {
+      memberCount: nextCount,
+      updatedAtMs: now,
+      updatedAt: serverTimestamp(),
+    }),
+    CLOUD_WRITE_TIMEOUT_MS,
+  );
+
+  const updatedProfile: UserProfileDoc = {
+    ...profile,
+    allianceId: alliance.id,
+    allianceName: alliance.name,
+    allianceKingdomName: alliance.kingdomName,
+    updatedAtMs: now,
+  };
+
+  await withCloudTimeout(
+    updateDoc(userRef, {
+      allianceId: alliance.id,
+      allianceName: alliance.name,
+      allianceKingdomName: alliance.kingdomName,
+      updatedAt: serverTimestamp(),
+    }),
+    CLOUD_WRITE_TIMEOUT_MS,
+  );
+
+  saveLocalUserProfile(updatedProfile);
+  if (mySectorId) {
+    const parsed = parseVillagePlotId(mySectorId);
+    if (parsed) {
+      await syncPlayerIdentityToVillageSlot(parsed.villageId, parsed.slotIndex, updatedProfile).catch(() => {});
+    }
+  }
+
+  return {
+    alliance: { ...alliance, memberCount: nextCount, updatedAtMs: now },
+    updatedProfile,
+  };
+}
+
+export async function leaveAllianceInFirestore(params: {
+  allianceId: string;
+  profile: UserProfileDoc;
+  mySectorId?: string | null;
+}): Promise<UserProfileDoc> {
+  const { allianceId, profile, mySectorId } = params;
+  const now = Date.now();
+  const alRef = doc(db, 'alliances', allianceId);
+  const memRef = doc(db, 'alliances', allianceId, 'members', profile.uid);
+  const userRef = doc(db, 'users', profile.uid);
+
+  await withCloudTimeout(deleteDoc(memRef)).catch(() => {});
+
+  const alSnap = await withCloudTimeout(getDoc(alRef)).catch(() => null);
+  if (alSnap?.exists()) {
+    const d = alSnap.data();
+    const curCount = Number(d.memberCount ?? 1);
+    const nextCount = Math.max(0, curCount - 1);
+    if (d.leaderUid === profile.uid && nextCount === 0) {
+      await withCloudTimeout(deleteDoc(alRef)).catch(() => {});
+    } else {
+      await withCloudTimeout(
+        updateDoc(alRef, {
+          memberCount: nextCount,
+          updatedAtMs: now,
+          updatedAt: serverTimestamp(),
+        }),
+      ).catch(() => {});
+    }
+  }
+
+  const updatedProfile: UserProfileDoc = {
+    ...profile,
+    allianceId: null,
+    allianceName: null,
+    allianceKingdomName: null,
+    updatedAtMs: now,
+  };
+
+  await withCloudTimeout(
+    updateDoc(userRef, {
+      allianceId: null,
+      allianceName: null,
+      allianceKingdomName: null,
+      updatedAt: serverTimestamp(),
+    }),
+  ).catch(() => {});
+
+  saveLocalUserProfile(updatedProfile);
+  if (mySectorId) {
+    const parsed = parseVillagePlotId(mySectorId);
+    if (parsed) {
+      await syncPlayerIdentityToVillageSlot(parsed.villageId, parsed.slotIndex, updatedProfile).catch(() => {});
+    }
+  }
+
+  return updatedProfile;
+}
+
+export async function updateAllianceKingdomInFirestore(params: {
+  alliance: AllianceRecord;
+  profile: UserProfileDoc;
+  name: string;
+  kingdomName: string;
+  color: string;
+  mySectorId?: string | null;
+}): Promise<{ alliance: AllianceRecord; updatedProfile: UserProfileDoc }> {
+  const { alliance, profile, name, kingdomName, color, mySectorId } = params;
+  const cleanName = name.trim().slice(0, 80);
+  const cleanKingdom = kingdomName.trim().slice(0, 80);
+  const safeColor = /^#[0-9a-fA-F]{6}$/.test(color) ? color : alliance.color;
+  const now = Date.now();
+
+  const alRef = doc(db, 'alliances', alliance.id);
+  await withCloudTimeout(
+    updateDoc(alRef, {
+      name: cleanName,
+      kingdomName: cleanKingdom,
+      color: safeColor,
+      updatedAtMs: now,
+      updatedAt: serverTimestamp(),
+    }),
+    CLOUD_WRITE_TIMEOUT_MS,
+  );
+
+  const userRef = doc(db, 'users', profile.uid);
+  const updatedProfile: UserProfileDoc = {
+    ...profile,
+    allianceId: alliance.id,
+    allianceName: cleanName,
+    allianceKingdomName: cleanKingdom,
+    updatedAtMs: now,
+  };
+
+  await withCloudTimeout(
+    updateDoc(userRef, {
+      allianceId: alliance.id,
+      allianceName: cleanName,
+      allianceKingdomName: cleanKingdom,
+      updatedAt: serverTimestamp(),
+    }),
+  ).catch(() => {});
+
+  saveLocalUserProfile(updatedProfile);
+  if (mySectorId) {
+    const parsed = parseVillagePlotId(mySectorId);
+    if (parsed) {
+      await syncPlayerIdentityToVillageSlot(parsed.villageId, parsed.slotIndex, updatedProfile).catch(() => {});
+    }
+  }
+
+  return {
+    alliance: {
+      ...alliance,
+      name: cleanName,
+      kingdomName: cleanKingdom,
+      color: safeColor,
+      updatedAtMs: now,
+    },
+    updatedProfile,
+  };
+}
+
+/* ============================================================================
+ * 100-Slot Villages Registry & Random Start
+ * ============================================================================ */
+
+function docToVillageRegistry(id: string, d: Record<string, unknown>): VillageRegistryDoc {
+  const meta = VILLAGE_MAP.get(id);
+  const rawSlots = (d.slots && typeof d.slots === 'object' ? d.slots : {}) as Record<string, VillageSlotEntry>;
+  const occupiedCount = Object.keys(rawSlots).length;
+  const rawTier = Number(d.roadTier ?? 1);
+  const roadTier: RoadTier = rawTier === 3 ? 3 : rawTier === 2 ? 2 : 1;
+  return {
+    villageId: id,
+    regionId: normalizeGlobalRegionId(String(d.regionId ?? meta?.regionId ?? DEFAULT_REGION_ID)),
+    municipalityId: String(d.municipalityId ?? meta?.municipalityId ?? ''),
+    unitId: String(d.unitId ?? meta?.unitId ?? ''),
+    villageName: String(d.villageName ?? meta?.name ?? id),
+    occupiedCount: Math.min(VILLAGE_SLOT_CAPACITY, Math.max(0, Number(d.occupiedCount ?? occupiedCount))),
+    roadTier,
+    slots: rawSlots,
+    updatedAtMs: Number(d.updatedAtMs ?? 0),
+  };
+}
+
+export async function loadOccupiedVillagesFromFirestore(): Promise<
+  Record<string, VillageRegistryDoc>
+> {
+  const result: Record<string, VillageRegistryDoc> = {};
+  try {
+    const q = query(
+      collection(db, 'villages'),
+      where('occupiedCount', '>=', 0),
+      limit(100),
+    );
+    const snap = await withCloudTimeout(getDocs(q));
+    snap.forEach((docSnap) => {
+      const vId = String(docSnap.data().villageId ?? docSnap.id);
+      result[vId] = docToVillageRegistry(vId, docSnap.data() as Record<string, unknown>);
+    });
+  } catch (err) {
+    console.warn('Villages registry load warning:', err);
+  }
+  return result;
+}
+
+export async function loadVillageRegistryFromFirestore(
+  villageId: string,
+): Promise<VillageRegistryDoc | null> {
+  try {
+    const snap = await withCloudTimeout(getDoc(doc(db, 'villages', villageId)), 3000);
+    if (!snap.exists()) return null;
+    return docToVillageRegistry(villageId, snap.data() as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+export async function claimVillagePlotInFirestore(params: {
+  villageId: string;
+  slotIndex: number;
+  profile: UserProfileDoc;
+}): Promise<{ registry: VillageRegistryDoc; sectorId: string }> {
+  const { villageId, slotIndex, profile } = params;
+  const villageMeta = VILLAGE_MAP.get(villageId);
+  if (!villageMeta) {
+    throw new Error('არჩეული სოფელი ვერ მოიძებნა.');
+  }
+  const safeSlot = Math.max(0, Math.min(VILLAGE_SLOT_CAPACITY - 1, Math.floor(slotIndex)));
+  const sectorId = makeVillagePlotId(villageId, safeSlot);
+  const vRef = doc(db, 'villages', villageId);
+  const now = Date.now();
+
+  const slotEntry: VillageSlotEntry = {
+    slotIndex: safeSlot,
+    ownerUid: profile.uid,
+    ownerName: profile.displayName,
+    kingdomName: profile.kingdomName,
+    allianceId: profile.allianceId,
+    allianceKingdomName: profile.allianceKingdomName,
+    houseColor: profile.houseColor,
+    claimedAtMs: now,
+  };
+
+  const registry = await withCloudTimeout(
+    runTransaction(db, async (tx) => {
+      const snap = await tx.get(vRef);
+      if (!snap.exists()) {
+        const slots: Record<string, VillageSlotEntry> = {
+          [String(safeSlot)]: slotEntry,
+        };
+        const created: VillageRegistryDoc = {
+          villageId,
+          regionId: villageMeta.regionId,
+          municipalityId: villageMeta.municipalityId,
+          unitId: villageMeta.unitId,
+          villageName: villageMeta.name,
+          occupiedCount: 1,
+          roadTier: 1,
+          slots,
+          updatedAtMs: now,
+        };
+        tx.set(vRef, {
+          ...created,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return created;
+      }
+
+      const current = docToVillageRegistry(villageId, snap.data() as Record<string, unknown>);
+      const nextSlots: Record<string, VillageSlotEntry> = { ...current.slots };
+      const existingAtSlot = nextSlots[String(safeSlot)];
+      if (existingAtSlot && existingAtSlot.ownerUid !== profile.uid) {
+        throw new Error('ეს ნაკვეთი უკვე დაკავებულია სხვა ფეოდალის მიერ!');
+      }
+      if (!existingAtSlot && current.occupiedCount >= VILLAGE_SLOT_CAPACITY) {
+        throw new Error('ეს სოფელი სავსეა (100/100)! აირჩიეთ სხვა სოფელი.');
+      }
+
+      nextSlots[String(safeSlot)] = slotEntry;
+      const nextCount = Math.min(VILLAGE_SLOT_CAPACITY, Object.keys(nextSlots).length);
+      tx.update(vRef, {
+        villageName: villageMeta.name,
+        occupiedCount: nextCount,
+        slots: nextSlots,
+        updatedAtMs: now,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...current,
+        occupiedCount: nextCount,
+        slots: nextSlots,
+        updatedAtMs: now,
+      };
+    }),
+    CLOUD_WRITE_TIMEOUT_MS,
+  );
+
+  return { registry, sectorId };
+}
+
+export async function syncPlayerIdentityToVillageSlot(
+  villageId: string,
+  slotIndex: number,
+  profile: UserProfileDoc,
+): Promise<void> {
+  if (isFirestoreWriteQuotaExhausted()) return;
+  const vRef = doc(db, 'villages', villageId);
+  const snap = await withCloudTimeout(getDoc(vRef)).catch(() => null);
+  if (!snap?.exists()) return;
+  const current = docToVillageRegistry(villageId, snap.data() as Record<string, unknown>);
+  const key = String(slotIndex);
+  const existing = current.slots[key];
+  if (!existing || existing.ownerUid !== profile.uid) return;
+  const nextSlots: Record<string, VillageSlotEntry> = {
+    ...current.slots,
+    [key]: {
+      ...existing,
+      ownerName: profile.displayName,
+      kingdomName: profile.kingdomName,
+      allianceId: profile.allianceId,
+      allianceKingdomName: profile.allianceKingdomName,
+      houseColor: profile.houseColor,
+    },
+  };
+  await withCloudTimeout(
+    updateDoc(vRef, {
+      slots: nextSlots,
+      updatedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    }),
+  ).catch(() => {});
+}
+
+export async function upgradeVillageGlobalRoadTier(
+  villageId: string,
+  nextTier: RoadTier,
+): Promise<VillageRegistryDoc | null> {
+  const villageMeta = VILLAGE_MAP.get(villageId);
+  if (!villageMeta) return null;
+  const vRef = doc(db, 'villages', villageId);
+  const now = Date.now();
+  try {
+    const snap = await withCloudTimeout(getDoc(vRef));
+    if (!snap.exists()) {
+      const created: VillageRegistryDoc = {
+        villageId,
+        regionId: villageMeta.regionId,
+        municipalityId: villageMeta.municipalityId,
+        unitId: villageMeta.unitId,
+        villageName: villageMeta.name,
+        occupiedCount: 0,
+        roadTier: nextTier,
+        slots: {},
+        updatedAtMs: now,
+      };
+      await withCloudTimeout(
+        setDoc(vRef, {
+          ...created,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      return created;
+    }
+    const current = docToVillageRegistry(villageId, snap.data() as Record<string, unknown>);
+    await withCloudTimeout(
+      updateDoc(vRef, {
+        roadTier: nextTier,
+        updatedAtMs: now,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    return { ...current, roadTier: nextTier, updatedAtMs: now };
+  } catch (err) {
+    console.warn('Global village road upgrade warning:', err);
+    return null;
+  }
+}
+
+/**
+ * Picks a random non-full village (< 100 occupied slots) and a random free plot index inside it.
+ */
+export function pickRandomAvailableVillageAndPlot(
+  villagesMap: Record<string, VillageRegistryDoc>,
+): {
+  village: GeorgiaHierarchyVillage;
+  slotIndex: number;
+  sectorId: string;
+} {
+  const openVillages = HIERARCHY_VILLAGES.filter((v) => {
+    const reg = villagesMap[v.id];
+    return !reg || reg.occupiedCount < VILLAGE_SLOT_CAPACITY;
+  });
+  const pool = openVillages.length > 0 ? openVillages : HIERARCHY_VILLAGES;
+  const chosenVillage = pool[Math.floor(Math.random() * pool.length)];
+  const existingSlots = villagesMap[chosenVillage.id]?.slots ?? {};
+  const freeIndices: number[] = [];
+  for (let i = 0; i < VILLAGE_SLOT_CAPACITY; i++) {
+    if (!existingSlots[String(i)]) {
+      freeIndices.push(i);
+    }
+  }
+  const slotIndex =
+    freeIndices.length > 0
+      ? freeIndices[Math.floor(Math.random() * freeIndices.length)]
+      : 0;
+  return {
+    village: chosenVillage,
+    slotIndex,
+    sectorId: makeVillagePlotId(chosenVillage.id, slotIndex),
+  };
 }
 
 /* ============================================================================
@@ -111,13 +905,18 @@ export function extractSavedEstateFromSnapshot(
   );
   const sectorId = snapshot.sectorId || DEFAULT_SECTOR_ID;
   const secDef = getSectorById(sectorId);
+  const ctx = resolveHierarchyContextForSector(sectorId);
 
   return {
     sectorId,
-    regionId: snapshot.regionId || DEFAULT_REGION_ID,
-    sectorName: secDef?.name ?? sectorId,
+    regionId: normalizeSavedRegionId(snapshot.regionId, sectorId),
+    sectorName: secDef?.name ?? `${ctx.village.name} · ნაკვეთი #${ctx.slotIndex + 1}`,
     ownerUid,
     ownerName: ownerName.slice(0, 80),
+    kingdomName: ownerPlayer?.kingdomName,
+    allianceId: ownerPlayer?.allianceId ?? null,
+    allianceName: ownerPlayer?.allianceName ?? null,
+    allianceKingdomName: ownerPlayer?.allianceKingdomName ?? null,
     houseColor: ownerPlayer?.color ?? '#3B82F6',
     mapWidth: snapshot.mapWidth,
     mapHeight: snapshot.mapHeight,
@@ -195,31 +994,15 @@ function normalizeSavedRegionId(
   rawRegionId: unknown,
   sectorId?: string,
 ): GlobalRegionId {
-  const secDef = sectorId ? getSectorById(sectorId) : undefined;
-  if (secDef?.regionId) return secDef.regionId;
+  if (sectorId) {
+    const ctx = resolveHierarchyContextForSector(sectorId);
+    if (ctx?.region?.id) return ctx.region.id;
+  }
   const clean = String(rawRegionId ?? '').trim().toLowerCase();
   if (clean === 'kartli') return 'shida_kartli';
   if (clean === 'meskheti') return 'samtskhe_javakheti';
-  if (clean === 'racha' || clean === 'lechkhumi') return 'racha_lechkhumi';
   if (clean === 'tusheti' || clean === 'khevsureti') return 'mtskheta_mtianeti';
-  const validRegions: readonly GlobalRegionId[] = [
-    'adjara',
-    'guria',
-    'samegrelo',
-    'abkhazia',
-    'svaneti',
-    'racha_lechkhumi',
-    'imereti',
-    'samtskhe_javakheti',
-    'shida_kartli',
-    'kvemo_kartli',
-    'mtskheta_mtianeti',
-    'kakheti',
-  ];
-  if ((validRegions as readonly string[]).includes(clean)) {
-    return clean as GlobalRegionId;
-  }
-  return DEFAULT_REGION_ID;
+  return normalizeGlobalRegionId(clean || DEFAULT_REGION_ID);
 }
 
 export function loadEstateFromBrowser(sectorId: string): SavedEstateSnapshot | null {
@@ -251,14 +1034,22 @@ export async function loadAllGlobalSectorsFromFirestore(): Promise<
       const d = docSnap.data();
       const sectorId = String(d.sectorId ?? docSnap.id);
       const secDef = getSectorById(sectorId);
+      const ctx = resolveHierarchyContextForSector(sectorId);
       const bCount = Number(d.buildingsCount ?? 0);
       const uCount = Number(d.unitsCount ?? 0);
       result[sectorId] = {
         sectorId,
         regionId: normalizeSavedRegionId(d.regionId, sectorId),
-        sectorName: secDef?.name ?? sectorId,
+        villageId: typeof d.villageId === 'string' ? d.villageId : ctx.village.id,
+        slotIndex: typeof d.slotIndex === 'number' ? d.slotIndex : ctx.slotIndex,
+        sectorName: secDef?.name ?? `${ctx.village.name} · ნაკვეთი #${ctx.slotIndex + 1}`,
         ownerUid: String(d.ownerUid ?? ''),
         ownerName: String(d.ownerName ?? ''),
+        kingdomName: typeof d.kingdomName === 'string' ? d.kingdomName : undefined,
+        allianceId: typeof d.allianceId === 'string' ? d.allianceId : null,
+        allianceName: typeof d.allianceName === 'string' ? d.allianceName : null,
+        allianceKingdomName:
+          typeof d.allianceKingdomName === 'string' ? d.allianceKingdomName : null,
         houseColor: String(d.ownerColor ?? '#3B82F6'),
         buildingsCount: bCount,
         unitsCount: uCount,
@@ -282,12 +1073,14 @@ export async function claimOrUpdateGlobalSectorInFirestore(
   record: GlobalSectorRecord,
 ): Promise<void> {
   if (isFirestoreWriteQuotaExhausted()) return;
-  const safeId = record.sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+  const safeId = record.sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const path = `globalSectors/${safeId}`;
   const ref = doc(db, 'globalSectors', safeId);
 
   const normalizedRegion = normalizeSavedRegionId(record.regionId, safeId);
+  const parsed = parseVillagePlotId(safeId);
   const safeName = (record.ownerName || 'ფეოდალი').slice(0, 80);
+  const safeKingdom = record.kingdomName ? record.kingdomName.slice(0, 80) : null;
   const safeColor =
     record.houseColor && /^#[0-9a-fA-F]{6}$/.test(record.houseColor)
       ? record.houseColor
@@ -296,15 +1089,22 @@ export async function claimOrUpdateGlobalSectorInFirestore(
   const uCount = Math.max(0, Math.floor(record.unitsCount || 0));
   const raidFlag = Boolean(record.underRaid);
 
-  // Skip no-op writes when sector summary has not changed
-  const writeSig = `${record.ownerUid}|${safeName}|${safeColor}|${bCount}|${uCount}|${raidFlag}`;
+  const writeSig = `${record.ownerUid}|${safeName}|${safeKingdom ?? ''}|${record.allianceId ?? ''}|${record.allianceKingdomName ?? ''}|${safeColor}|${bCount}|${uCount}|${raidFlag}`;
   if (lastSectorWriteSignature.get(safeId) === writeSig) return;
 
   const payload = {
     sectorId: safeId,
     regionId: normalizedRegion,
+    villageId: record.villageId ?? parsed?.villageId ?? null,
+    slotIndex: record.slotIndex ?? parsed?.slotIndex ?? null,
     ownerUid: record.ownerUid || '',
     ownerName: safeName,
+    kingdomName: safeKingdom,
+    allianceId: record.allianceId ?? null,
+    allianceName: record.allianceName ? record.allianceName.slice(0, 80) : null,
+    allianceKingdomName: record.allianceKingdomName
+      ? record.allianceKingdomName.slice(0, 80)
+      : null,
     ownerColor: safeColor,
     buildingsCount: bCount,
     unitsCount: uCount,
@@ -347,12 +1147,10 @@ export async function saveEstateToFirestore(
   estate: SavedEstateSnapshot,
 ): Promise<void> {
   if (isFirestoreWriteQuotaExhausted()) return;
-  const safeId = estate.sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+  const safeId = estate.sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const path = `estates/${safeId}`;
   const ref = doc(db, 'estates', safeId);
 
-  // Compact entities & omit bulky default tileReserves from Firestore document
-  // (tileReserves remain in free localStorage; stripping them cuts Firestore write units by ~85%)
   const compactEntities = (estate.entities ?? []).map((ent) => ({
     id: ent.id,
     moduleId: ent.moduleId,
@@ -389,6 +1187,10 @@ export async function saveEstateToFirestore(
 
   const compactPayload = JSON.stringify({
     houseColor: estate.houseColor,
+    kingdomName: estate.kingdomName,
+    allianceId: estate.allianceId ?? null,
+    allianceName: estate.allianceName ?? null,
+    allianceKingdomName: estate.allianceKingdomName ?? null,
     terrainOverrides: estate.terrainOverrides,
     entities: compactEntities,
     resources: roundedResources,
@@ -452,7 +1254,7 @@ export async function saveEstateToFirestore(
 export async function loadEstateFromFirestore(
   sectorId: string,
 ): Promise<SavedEstateSnapshot | null> {
-  const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+  const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const path = `estates/${safeId}`;
   try {
     const snap = await withCloudTimeout(getDoc(doc(db, 'estates', safeId)), 2400);
@@ -462,6 +1264,7 @@ export async function loadEstateFromFirestore(
       typeof d.payloadJson === 'string' ? JSON.parse(d.payloadJson) : {};
     const resolvedId = String(d.sectorId ?? safeId);
     const secDef = getSectorById(resolvedId);
+    const ctx = resolveHierarchyContextForSector(resolvedId);
     const mapW = Number(d.mapWidth ?? 128);
     const mapH = Number(d.mapHeight ?? 128);
     const entitiesList = Array.isArray(parsed.entities)
@@ -472,9 +1275,14 @@ export async function loadEstateFromFirestore(
     return {
       sectorId: resolvedId,
       regionId: normalizeSavedRegionId(d.regionId, resolvedId),
-      sectorName: secDef?.name ?? resolvedId,
+      sectorName: secDef?.name ?? `${ctx.village.name} · ნაკვეთი #${ctx.slotIndex + 1}`,
       ownerUid: String(d.ownerUid ?? ''),
       ownerName: String(d.ownerName ?? 'ფეოდალი'),
+      kingdomName: typeof parsed.kingdomName === 'string' ? parsed.kingdomName : undefined,
+      allianceId: typeof parsed.allianceId === 'string' ? parsed.allianceId : null,
+      allianceName: typeof parsed.allianceName === 'string' ? parsed.allianceName : null,
+      allianceKingdomName:
+        typeof parsed.allianceKingdomName === 'string' ? parsed.allianceKingdomName : null,
       houseColor: String(parsed.houseColor ?? '#3B82F6'),
       mapWidth: mapW,
       mapHeight: mapH,

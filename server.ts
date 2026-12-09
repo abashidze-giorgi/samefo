@@ -16,6 +16,7 @@ import {
   DEFAULT_SECTOR_ID,
   getSectorById,
 } from './src/core/map/georgiaGlobalMap.ts';
+import { resolveHierarchyContextForSector } from './src/core/map/georgiaHierarchy.ts';
 import { WorldSimulationEngine } from './src/server/worldSimulation.ts';
 import {
   evaluateEstateWithDecisionsApi,
@@ -37,10 +38,11 @@ function getOrCreateRoom(
   let room = rooms.get(safeId);
   if (!room) {
     const def = getSectorById(safeId);
+    const hCtx = resolveHierarchyContextForSector(safeId);
     room = new WorldSimulationEngine(
       sharedParameters,
       safeId,
-      regionId ?? def.regionId ?? DEFAULT_REGION_ID,
+      regionId ?? hCtx.region.id ?? def.regionId ?? DEFAULT_REGION_ID,
     );
     rooms.set(safeId, room);
   }
@@ -118,6 +120,10 @@ app.post('/api/decisions/evaluate', async (req, res) => {
 interface ClientSocketMeta {
   uid: string | null;
   displayName: string;
+  kingdomName?: string;
+  allianceId?: string | null;
+  allianceName?: string | null;
+  allianceKingdomName?: string | null;
   email: string;
   emailVerified: boolean;
   roomId: string | null;
@@ -273,11 +279,16 @@ async function startServer() {
           }
           meta.uid = cmd.uid;
           meta.displayName = cmd.displayName || 'ფეოდალი';
+          meta.kingdomName = cmd.kingdomName;
+          meta.allianceId = cmd.allianceId;
+          meta.allianceName = cmd.allianceName;
+          meta.allianceKingdomName = cmd.allianceKingdomName;
           meta.email = cmd.email || '';
           meta.emailVerified = Boolean(cmd.emailVerified);
 
           const sectorId = cmd.sectorId || `estate_${cmd.uid.slice(0, 12)}`;
-          const regionId = cmd.regionId ?? DEFAULT_REGION_ID;
+          const hCtx = resolveHierarchyContextForSector(sectorId);
+          const regionId = cmd.regionId ?? hCtx.region.id ?? DEFAULT_REGION_ID;
           const room = getOrCreateRoom(sectorId, regionId);
 
           if (cmd.savedEstate) {
@@ -290,6 +301,12 @@ async function startServer() {
             meta.displayName,
             meta.email,
             meta.emailVerified,
+            {
+              kingdomName: meta.kingdomName,
+              allianceId: meta.allianceId,
+              allianceName: meta.allianceName,
+              allianceKingdomName: meta.allianceKingdomName,
+            },
           );
           sendTo(ws, { type: 'world:init', snapshot: room.getSnapshot() });
           broadcastToRoom(meta.roomId, {
@@ -327,6 +344,12 @@ async function startServer() {
             meta.displayName,
             meta.email,
             meta.emailVerified,
+            {
+              kingdomName: meta.kingdomName,
+              allianceId: meta.allianceId,
+              allianceName: meta.allianceName,
+              allianceKingdomName: meta.allianceKingdomName,
+            },
           );
           sendTo(ws, { type: 'world:init', snapshot: room.getSnapshot() });
           broadcastToRoom(meta.roomId, {
@@ -404,6 +427,12 @@ async function startServer() {
             meta.displayName,
             meta.email,
             meta.emailVerified,
+            {
+              kingdomName: meta.kingdomName,
+              allianceId: meta.allianceId,
+              allianceName: meta.allianceName,
+              allianceKingdomName: meta.allianceKingdomName,
+            },
           );
           sendTo(ws, { type: 'world:init', snapshot: homeRoom.getSnapshot() });
           sendTo(ws, {
@@ -411,6 +440,16 @@ async function startServer() {
             message: 'ლაშქარი დაბრუნდა საკუთარ სამფლობელოში.',
           });
           return;
+        }
+
+        if (cmd.type === 'player:update_identity') {
+          if (cmd.displayName) meta.displayName = cmd.displayName;
+          if (cmd.kingdomName) meta.kingdomName = cmd.kingdomName;
+          if (cmd.allianceId !== undefined) meta.allianceId = cmd.allianceId;
+          if (cmd.allianceName !== undefined) meta.allianceName = cmd.allianceName;
+          if (cmd.allianceKingdomName !== undefined) {
+            meta.allianceKingdomName = cmd.allianceKingdomName;
+          }
         }
 
         if (!meta.roomId) {

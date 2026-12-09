@@ -13,10 +13,12 @@ import {
   Save,
   Flag,
   ShieldAlert,
+  Crown,
 } from 'lucide-react';
 import type {
   GameParameters,
   PlayerState,
+  UserProfileDoc,
   WorldSnapshot,
 } from '../core/types.ts';
 import { RESOURCE_IDS } from '../core/types.ts';
@@ -24,11 +26,12 @@ import {
   getEffectivePopulationCap,
   getUsedPopulationCount,
 } from '../core/actions/limits.action.ts';
-import { getRegionById, getSectorById } from '../core/map/georgiaGlobalMap.ts';
+import { resolveHierarchyContextForSector } from '../core/map/georgiaHierarchy.ts';
 
 interface TopResourceBarProps {
   snapshot: WorldSnapshot;
   currentPlayer: PlayerState | undefined;
+  userProfile: UserProfileDoc | null;
   isAdmin: boolean;
   mode: 'play' | 'editor';
   muted: boolean;
@@ -36,6 +39,7 @@ interface TopResourceBarProps {
   savingEstate: boolean;
   raidAlert: { sectorId: string; attackerName: string } | null;
   onOpenGlobalMap: () => void;
+  onOpenIdentityModal: () => void;
   onSaveEstateNow: () => void;
   onRetreatHome: () => void;
   onDefendHomeEstate: () => void;
@@ -48,6 +52,7 @@ interface TopResourceBarProps {
 export const TopResourceBar: React.FC<TopResourceBarProps> = ({
   snapshot,
   currentPlayer,
+  userProfile,
   isAdmin,
   mode,
   muted,
@@ -55,6 +60,7 @@ export const TopResourceBar: React.FC<TopResourceBarProps> = ({
   savingEstate,
   raidAlert,
   onOpenGlobalMap,
+  onOpenIdentityModal,
   onSaveEstateNow,
   onRetreatHome,
   onDefendHomeEstate,
@@ -80,24 +86,41 @@ export const TopResourceBar: React.FC<TopResourceBarProps> = ({
     ? getEffectivePopulationCap(currentPlayer.uid, snapshot.entities, params)
     : params.general.basePopulationCap;
 
-  const sectorInfo = snapshot.sectorId ? getSectorById(snapshot.sectorId) : undefined;
-  const regionInfo = snapshot.regionId ? getRegionById(snapshot.regionId) : undefined;
-  const locationLabel = sectorInfo
-    ? `${regionInfo?.name ?? ''} · ${sectorInfo.name}`
-    : 'საქართველოს რუკა';
+  const ctx = resolveHierarchyContextForSector(snapshot.sectorId);
+  const activeKingdomLabel =
+    currentPlayer?.allianceKingdomName ||
+    userProfile?.allianceKingdomName ||
+    currentPlayer?.kingdomName ||
+    userProfile?.kingdomName ||
+    ctx.region.name;
+  const locationLabel = `${ctx.municipality.name} · ${ctx.village.name} #${ctx.slotIndex + 1}`;
+  const playerTitle =
+    currentPlayer?.displayName || userProfile?.displayName || 'ფეოდალი';
 
   return (
     <header className="w-full bg-[#24201B] border-b border-[#DAC8A8]/18 px-2.5 sm:px-4 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 shrink-0 z-20">
-      {/* Zone 1: Brand + Georgia Global Map Switcher */}
-      <div className="flex items-center gap-2 shrink-0 order-1">
+      {/* Zone 1: Brand + Profile/Kingdom + Georgia Global Map Switcher */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 order-1">
         <span className="font-display text-base sm:text-lg font-bold tracking-tight text-[#F2E9D8] whitespace-nowrap">
           {params.general.gameTitle}
         </span>
 
         <button
           type="button"
+          onClick={onOpenIdentityModal}
+          title="სახელის, საკუთარი სამეფოს და ალიანსის მართვა"
+          className="px-2 py-1 rounded bg-[#1B1814] hover:bg-[#2E2923] border border-[#DAC8A8]/25 text-[11px] sm:text-xs font-semibold text-[#F7E7B8] flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors max-w-[190px]"
+        >
+          <Crown className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
+          <span className="truncate">
+            {playerTitle} · {activeKingdomLabel}
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={onOpenGlobalMap}
-          title="საქართველოს გლობალურ რუკაზე გადასვლა"
+          title={`${ctx.region.name} · ${ctx.adminUnit.name} · ${ctx.village.name} (ნაკვეთი #${ctx.slotIndex + 1})`}
           className="px-2 py-1 rounded bg-[#1B1814] hover:bg-[#2E2923] border border-[#C89B3C]/40 text-[11px] sm:text-xs font-semibold text-[#E5D3A6] flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors max-w-[180px] sm:max-w-[230px]"
         >
           <MapIcon className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />

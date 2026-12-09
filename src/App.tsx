@@ -13,24 +13,36 @@ import {
 } from './firebase/client.ts';
 import {
   claimOrUpdateGlobalSectorInFirestore,
+  claimVillagePlotInFirestore,
+  createAllianceInFirestore,
   deletePermanentElementFromFirestore,
   ensureWorldMapExists,
   extractSavedEstateFromSnapshot,
+  joinAllianceInFirestore,
+  leaveAllianceInFirestore,
+  loadAllAlliancesFromFirestore,
   loadAllGlobalSectorsFromFirestore,
   loadEstateFromBrowser,
   loadEstateFromFirestore,
   loadLiveGameConfigFromFirestore,
   loadLocalLiveGameConfig,
+  loadLocalUserProfile,
   loadMyClaimedSectorId,
+  loadOccupiedVillagesFromFirestore,
   loadPermanentWorldFromFirestore,
+  pickRandomAvailableVillageAndPlot,
   saveEstateToBrowser,
   saveEstateToFirestore,
   saveLiveGameConfigToFirestore,
   saveMyClaimedSectorId,
   savePermanentElementToFirestore,
   syncUserProfile,
+  updateAllianceKingdomInFirestore,
+  updatePlayerIdentityOneTime,
+  upgradeVillageGlobalRoadTier,
 } from './firebase/worldRepository.ts';
 import type {
+  AllianceRecord,
   ClientCommand,
   CouncilEvaluationResult,
   EntityInstance,
@@ -38,8 +50,11 @@ import type {
   GlobalSectorDef,
   GlobalSectorRecord,
   PermanentMapElement,
+  RoadTier,
   SavedEstateSnapshot,
   ServerMessage,
+  UserProfileDoc,
+  VillageRegistryDoc,
   WorkerGender,
   WorldSnapshot,
 } from './core/types.ts';
@@ -59,6 +74,11 @@ import {
   DEFAULT_SECTOR_ID,
   getSectorById,
 } from './core/map/georgiaGlobalMap.ts';
+import {
+  makeVillagePlotId,
+  parseVillagePlotId,
+  resolveHierarchyContextForSector,
+} from './core/map/georgiaHierarchy.ts';
 import { tacticalAudio } from './audio/tacticalAudio.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { TitleScreen } from './components/TitleScreen.tsx';
@@ -70,6 +90,7 @@ import {
   type EditorSelectionState,
 } from './components/AdminEditorPanel.tsx';
 import { GeorgiaGlobalMapView } from './components/GeorgiaGlobalMapView.tsx';
+import { PlayerIdentityModal } from './components/PlayerIdentityModal.tsx';
 import { InstallPromptGate } from './components/InstallPromptGate.tsx';
 import { AssetLoaderScreen } from './components/AssetLoaderScreen.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
@@ -184,7 +205,16 @@ export default function App() {
     PermanentMapElement[]
   >([]);
 
-  // Global Georgia Map & Individual Estate Persistence State
+  // Player Profile, Alliances, Global Georgia Atlas & 100-Slot Villages State
+  const [userProfile, setUserProfile] = useState<UserProfileDoc | null>(null);
+  const [alliances, setAlliances] = useState<AllianceRecord[]>([]);
+  const [villageRegistries, setVillageRegistries] = useState<
+    Record<string, VillageRegistryDoc>
+  >({});
+  const [identityModalOpen, setIdentityModalOpen] = useState(false);
+  const [identityBusy, setIdentityBusy] = useState(false);
+  const [identityError, setIdentityError] = useState<string | null>(null);
+
   const [mySectorId, setMySectorId] = useState<string | null>(null);
   const [activeSectorId, setActiveSectorId] = useState<string>(DEFAULT_SECTOR_ID);
   const [globalSectors, setGlobalSectors] = useState<
@@ -202,6 +232,9 @@ export default function App() {
   const [pendingBuildModuleId, setPendingBuildModuleId] = useState<string | null>(
     null,
   );
+  const [pendingRoadAction, setPendingRoadAction] = useState<
+    'build_or_upgrade' | 'delete' | null
+  >(null);
   const [pendingRallyBuildingId, setPendingRallyBuildingId] = useState<
     string | null
   >(null);
@@ -279,6 +312,7 @@ export default function App() {
           wasPausedBeforeEditorRef.current = snapshotRef.current.paused;
         }
         setPendingBuildModuleId(null);
+        setPendingRoadAction(null);
         setPendingRallyBuildingId(null);
         setPendingPatrolMode(false);
         setMapEditorEnabled(false);
@@ -293,6 +327,7 @@ export default function App() {
         }
       } else {
         setPendingBuildModuleId(null);
+        setPendingRoadAction(null);
         setPendingRallyBuildingId(null);
         setPendingPatrolMode(false);
         setMapEditorEnabled(false);
@@ -311,16 +346,22 @@ export default function App() {
     [admin, mode, sendCommand],
   );
 
-  // Merge Firestore globalSectors + live server rooms status (/api/sectors/live)
+  // Merge Firestore globalSectors + live server rooms status (/api/sectors/live) + 100-slot villages & alliances
   const refreshGlobalSectors = useCallback(async () => {
     setGlobalMapBusy(true);
     try {
-      const [cloudSectors, liveResp] = await Promise.all([
-        loadAllGlobalSectorsFromFirestore(),
-        fetch('/api/sectors/live')
-          .then((r) => (r.ok ? r.json() : { sectors: [] }))
-          .catch(() => ({ sectors: [] })),
-      ]);
+      const [cloudSectors, liveResp, villagesMap, alliancesList] =
+        await Promise.all([
+          loadAllGlobalSectorsFromFirestore(),
+          fetch('/api/sectors/live')
+            .then((r) => (r.ok ? r.json() : { sectors: [] }))
+            .catch(() => ({ sectors: [] })),
+          loadOccupiedVillagesFromFirestore(),
+          loadAllAlliancesFromFirestore(),
+        ]);
+
+      setVillageRegistries(villagesMap);
+      setAlliances(alliancesList);
 
       const merged: Record<string, GlobalSectorRecord> = { ...cloudSectors };
       const liveList = Array.isArray(liveResp?.sectors) ? liveResp.sectors : [];
@@ -329,14 +370,25 @@ export default function App() {
         if (!sid) continue;
         const prev = merged[sid];
         const secDef = getSectorById(sid);
+        const ctx = resolveHierarchyContextForSector(sid);
+        const parsed = parseVillagePlotId(sid);
         const bCount = prev?.buildingsCount ?? Number(live.buildingsCount ?? 0);
         const uCount = prev?.unitsCount ?? Number(live.unitsCount ?? 0);
         merged[sid] = {
           sectorId: sid,
-          regionId: prev?.regionId ?? live.regionId ?? DEFAULT_REGION_ID,
-          sectorName: prev?.sectorName ?? secDef?.name ?? sid,
+          regionId: prev?.regionId ?? live.regionId ?? ctx.region.id ?? DEFAULT_REGION_ID,
+          villageId: prev?.villageId ?? parsed?.villageId ?? ctx.village.id,
+          slotIndex: prev?.slotIndex ?? parsed?.slotIndex ?? ctx.slotIndex,
+          sectorName:
+            prev?.sectorName ??
+            secDef?.name ??
+            `${ctx.village.name} · ნაკვეთი #${ctx.slotIndex + 1}`,
           ownerUid: prev?.ownerUid || String(live.ownerUid ?? ''),
           ownerName: prev?.ownerName || String(live.ownerName ?? ''),
+          kingdomName: prev?.kingdomName,
+          allianceId: prev?.allianceId ?? null,
+          allianceName: prev?.allianceName ?? null,
+          allianceKingdomName: prev?.allianceKingdomName ?? null,
           houseColor: prev?.houseColor ?? '#3B82F6',
           buildingsCount: bCount,
           unitsCount: uCount,
@@ -346,7 +398,7 @@ export default function App() {
         };
       }
       setGlobalSectors(merged);
-      return merged;
+      return { merged, villagesMap };
     } finally {
       setGlobalMapBusy(false);
     }
@@ -374,14 +426,18 @@ export default function App() {
       if (mySectorId && snap.sectorId !== mySectorId) return;
       if (snap.estateOwnerUid && snap.estateOwnerUid !== user.uid) return;
 
-      const ownerName = user.displayName || 'ფეოდალი';
+      const me = snap.players[user.uid];
+      const ownerName =
+        userProfile?.displayName ||
+        me?.displayName ||
+        user.displayName ||
+        'ფეოდალი';
       const saved = extractSavedEstateFromSnapshot(snap, user.uid, ownerName);
       saveEstateToBrowser(saved);
 
       if (opts?.toCloud) {
         setSavingEstate(true);
         try {
-          const me = snap.players[user.uid];
           let bCount = 0;
           let uCount = 0;
           for (const ent of Object.values(saved.entities)) {
@@ -389,16 +445,24 @@ export default function App() {
             if (ent.entityType === 'building') bCount++;
             else uCount++;
           }
+          const parsedPlot = parseVillagePlotId(saved.sectorId);
 
           await Promise.all([
             saveEstateToFirestore(saved),
             claimOrUpdateGlobalSectorInFirestore({
               sectorId: saved.sectorId,
               regionId: saved.regionId,
+              villageId: parsedPlot?.villageId,
+              slotIndex: parsedPlot?.slotIndex,
               sectorName: saved.sectorName,
               ownerUid: user.uid,
               ownerName,
-              houseColor: me?.color ?? '#3B82F6',
+              kingdomName: me?.kingdomName ?? userProfile?.kingdomName,
+              allianceId: me?.allianceId ?? userProfile?.allianceId ?? null,
+              allianceName: me?.allianceName ?? userProfile?.allianceName ?? null,
+              allianceKingdomName:
+                me?.allianceKingdomName ?? userProfile?.allianceKingdomName ?? null,
+              houseColor: me?.color ?? userProfile?.houseColor ?? '#3B82F6',
               buildingsCount: bCount,
               unitsCount: uCount,
               defensePower: bCount * 10 + uCount * 5,
@@ -425,7 +489,7 @@ export default function App() {
         }
       }
     },
-    [user, isRaiding, mySectorId, showToast],
+    [user, isRaiding, mySectorId, userProfile, showToast],
   );
 
   // Auth listener
@@ -436,6 +500,11 @@ export default function App() {
       if (!nextUser) {
         setScreen('title');
         setMode('play');
+        setUserProfile(null);
+        setAlliances([]);
+        setVillageRegistries({});
+        setIdentityModalOpen(false);
+        setPendingRoadAction(null);
         setMySectorId(null);
         setIsRaiding(false);
         setRaidAlert(null);
@@ -479,19 +548,28 @@ export default function App() {
       ws.onopen = () => {
         void (async () => {
           try {
-            const [sectorsMap, worldData, liveConfig] = await Promise.all([
-              refreshGlobalSectors(),
-              loadPermanentWorldFromFirestore().catch(() => ({
-                meta: null,
-                elements: [] as PermanentMapElement[],
-              })),
-              loadLiveGameConfigFromFirestore().catch(() => loadLocalLiveGameConfig()),
-            ]);
+            const [refreshRes, worldData, liveConfig, syncedProfile] =
+              await Promise.all([
+                refreshGlobalSectors(),
+                loadPermanentWorldFromFirestore().catch(() => ({
+                  meta: null,
+                  elements: [] as PermanentMapElement[],
+                })),
+                loadLiveGameConfigFromFirestore().catch(() => loadLocalLiveGameConfig()),
+                syncUserProfile(user, '#9E2A2B').catch(() =>
+                  loadLocalUserProfile(user.uid),
+                ),
+              ]);
             if (cancelled || ws.readyState !== WebSocket.OPEN) return;
 
+            const sectorsMap = refreshRes.merged;
+            const villagesMap = refreshRes.villagesMap;
             setPermanentElements(worldData.elements);
+            if (syncedProfile) {
+              setUserProfile(syncedProfile);
+            }
 
-            // Resolve user's claimed sector (Firestore first, then localStorage, then default)
+            // Resolve user's claimed village plot (Firestore sectors/villages first, then localStorage, then random open village)
             let resolvedSectorId: string | null = null;
             for (const rec of Object.values(sectorsMap)) {
               if (rec.ownerUid === user.uid) {
@@ -500,16 +578,26 @@ export default function App() {
               }
             }
             if (!resolvedSectorId) {
+              for (const reg of Object.values(villagesMap)) {
+                const match = Object.values(reg.slots ?? {}).find(
+                  (s) => s.ownerUid === user.uid,
+                );
+                if (match) {
+                  resolvedSectorId = makeVillagePlotId(reg.villageId, match.slotIndex);
+                  break;
+                }
+              }
+            }
+            if (!resolvedSectorId) {
               resolvedSectorId = loadMyClaimedSectorId(user.uid);
             }
             if (!resolvedSectorId) {
-              // Pick first free sector if default is taken by someone else
               const defaultRec = sectorsMap[DEFAULT_SECTOR_ID];
               if (!defaultRec?.ownerUid || defaultRec.ownerUid === user.uid) {
                 resolvedSectorId = DEFAULT_SECTOR_ID;
               } else {
-                const freeSec = getSectorById(DEFAULT_SECTOR_ID);
-                resolvedSectorId = freeSec?.id ?? DEFAULT_SECTOR_ID;
+                const picked = pickRandomAvailableVillageAndPlot(villagesMap);
+                resolvedSectorId = picked.sectorId;
               }
             }
 
@@ -517,6 +605,7 @@ export default function App() {
             setActiveSectorId(resolvedSectorId);
             saveMyClaimedSectorId(user.uid, resolvedSectorId);
 
+            const ctx = resolveHierarchyContextForSector(resolvedSectorId);
             const secDef = getSectorById(resolvedSectorId);
             const savedEstate = await loadBestSavedEstate(resolvedSectorId);
             if (cancelled || ws.readyState !== WebSocket.OPEN) return;
@@ -525,11 +614,16 @@ export default function App() {
               JSON.stringify({
                 type: 'player:join',
                 uid: user.uid,
-                displayName: user.displayName || 'ფეოდალი',
+                displayName:
+                  syncedProfile?.displayName || user.displayName || 'ფეოდალი',
+                kingdomName: syncedProfile?.kingdomName,
+                allianceId: syncedProfile?.allianceId ?? null,
+                allianceName: syncedProfile?.allianceName ?? null,
+                allianceKingdomName: syncedProfile?.allianceKingdomName ?? null,
                 email: user.email || '',
                 emailVerified: user.emailVerified,
                 sectorId: resolvedSectorId,
-                regionId: secDef?.regionId ?? DEFAULT_REGION_ID,
+                regionId: secDef?.regionId ?? ctx.region.id ?? DEFAULT_REGION_ID,
                 savedEstate: savedEstate ?? undefined,
               } satisfies ClientCommand),
             );
@@ -546,12 +640,18 @@ export default function App() {
             }
           } catch (err) {
             console.warn('World bootstrap fallback join:', err);
+            const localProf = loadLocalUserProfile(user.uid);
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(
                 JSON.stringify({
                   type: 'player:join',
                   uid: user.uid,
-                  displayName: user.displayName || 'ფეოდალი',
+                  displayName:
+                    localProf?.displayName || user.displayName || 'ფეოდალი',
+                  kingdomName: localProf?.kingdomName,
+                  allianceId: localProf?.allianceId ?? null,
+                  allianceName: localProf?.allianceName ?? null,
+                  allianceKingdomName: localProf?.allianceKingdomName ?? null,
                   email: user.email || '',
                   emailVerified: user.emailVerified,
                   sectorId: DEFAULT_SECTOR_ID,
@@ -589,11 +689,15 @@ export default function App() {
             if (msg.type === 'world:init' && me) {
               centeredOnceRef.current = true;
               setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });
-              void syncUserProfile(user, me.color).catch(() => {});
+              void syncUserProfile(user, me.color)
+                .then((prof) => setUserProfile(prof))
+                .catch(() => {});
             } else if (me && !centeredOnceRef.current) {
               centeredOnceRef.current = true;
               setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });
-              void syncUserProfile(user, me.color).catch(() => {});
+              void syncUserProfile(user, me.color)
+                .then((prof) => setUserProfile(prof))
+                .catch(() => {});
             }
           } else if (msg.type === 'config:updated') {
             const safeParams = sanitizeParameters(msg.parameters);
@@ -650,9 +754,223 @@ export default function App() {
     return list;
   }, [selectedIds, snapshot.entities]);
 
-  // Global Map Handlers: Open, Claim, Enter Home, Launch Raid, Retreat
+  // One-Time Identity, Kingdom Name & Alliances Handlers
+  const ensureActiveProfile = useCallback(async (): Promise<UserProfileDoc | null> => {
+    if (!user) return null;
+    if (userProfile) return userProfile;
+    const synced = await syncUserProfile(
+      user,
+      currentPlayer?.color ?? '#9E2A2B',
+    ).catch(() => loadLocalUserProfile(user.uid));
+    if (synced) setUserProfile(synced);
+    return synced;
+  }, [user, userProfile, currentPlayer?.color]);
+
+  const handleOpenIdentityModal = () => {
+    setIdentityError(null);
+    setIdentityModalOpen(true);
+    void ensureActiveProfile();
+    void loadAllAlliancesFromFirestore().then(setAlliances).catch(() => {});
+  };
+
+  const handleSaveIdentity = async (
+    newDisplayName: string,
+    newKingdomName: string,
+  ) => {
+    if (!user) return;
+    const profile = await ensureActiveProfile();
+    if (!profile) return;
+    setIdentityBusy(true);
+    setIdentityError(null);
+    try {
+      const updated = await updatePlayerIdentityOneTime({
+        uid: user.uid,
+        currentProfile: profile,
+        newDisplayName,
+        newKingdomName,
+        isAdmin: admin,
+        mySectorId,
+      });
+      setUserProfile(updated);
+      sendCommand({
+        type: 'player:update_identity',
+        displayName: updated.displayName,
+        kingdomName: updated.kingdomName,
+        allianceId: updated.allianceId ?? null,
+        allianceName: updated.allianceName ?? null,
+        allianceKingdomName: updated.allianceKingdomName ?? null,
+      });
+      tacticalAudio.play('save');
+      showToast('სახელი და სამეფოს მონაცემები განახლდა.');
+      setIdentityModalOpen(false);
+      void refreshGlobalSectors();
+    } catch (err) {
+      setIdentityError(
+        err instanceof Error ? err.message : 'მონაცემების შენახვა ვერ მოხერხდა.',
+      );
+    } finally {
+      setIdentityBusy(false);
+    }
+  };
+
+  const handleCreateAlliance = async (
+    name: string,
+    kingdomName: string,
+    color: string,
+  ) => {
+    if (!user) return;
+    const profile = await ensureActiveProfile();
+    if (!profile) return;
+    setIdentityBusy(true);
+    setIdentityError(null);
+    try {
+      const { alliance, updatedProfile } = await createAllianceInFirestore({
+        profile,
+        name,
+        kingdomName,
+        color,
+        mySectorId,
+      });
+      setUserProfile(updatedProfile);
+      setAlliances((prev) => [alliance, ...prev]);
+      sendCommand({
+        type: 'player:update_identity',
+        displayName: updatedProfile.displayName,
+        kingdomName: updatedProfile.kingdomName,
+        allianceId: updatedProfile.allianceId ?? null,
+        allianceName: updatedProfile.allianceName ?? null,
+        allianceKingdomName: updatedProfile.allianceKingdomName ?? null,
+      });
+      tacticalAudio.play('save');
+      showToast(`ალიანსი „${alliance.name}“ შეიქმნა.`);
+      void refreshGlobalSectors();
+    } catch (err) {
+      setIdentityError(
+        err instanceof Error ? err.message : 'ალიანსის შექმნა ვერ მოხერხდა.',
+      );
+    } finally {
+      setIdentityBusy(false);
+    }
+  };
+
+  const handleJoinAlliance = async (alliance: AllianceRecord) => {
+    if (!user) return;
+    const profile = await ensureActiveProfile();
+    if (!profile) return;
+    setIdentityBusy(true);
+    setIdentityError(null);
+    try {
+      const { alliance: nextAl, updatedProfile } = await joinAllianceInFirestore({
+        alliance,
+        profile,
+        mySectorId,
+      });
+      setUserProfile(updatedProfile);
+      setAlliances((prev) =>
+        prev.map((a) => (a.id === nextAl.id ? nextAl : a)),
+      );
+      sendCommand({
+        type: 'player:update_identity',
+        displayName: updatedProfile.displayName,
+        kingdomName: updatedProfile.kingdomName,
+        allianceId: updatedProfile.allianceId ?? null,
+        allianceName: updatedProfile.allianceName ?? null,
+        allianceKingdomName: updatedProfile.allianceKingdomName ?? null,
+      });
+      tacticalAudio.play('save');
+      showToast(`შეუერთდით ალიანსს „${nextAl.name}“.`);
+      void refreshGlobalSectors();
+    } catch (err) {
+      setIdentityError(
+        err instanceof Error ? err.message : 'ალიანსში გაწევრიანება ვერ მოხერხდა.',
+      );
+    } finally {
+      setIdentityBusy(false);
+    }
+  };
+
+  const handleLeaveAlliance = async (allianceId: string) => {
+    if (!user) return;
+    const profile = await ensureActiveProfile();
+    if (!profile) return;
+    setIdentityBusy(true);
+    setIdentityError(null);
+    try {
+      const updatedProfile = await leaveAllianceInFirestore({
+        allianceId,
+        profile,
+        mySectorId,
+      });
+      setUserProfile(updatedProfile);
+      sendCommand({
+        type: 'player:update_identity',
+        displayName: updatedProfile.displayName,
+        kingdomName: updatedProfile.kingdomName,
+        allianceId: null,
+        allianceName: null,
+        allianceKingdomName: null,
+      });
+      tacticalAudio.play('click');
+      showToast('დატოვეთ ალიანსი.');
+      void refreshGlobalSectors();
+    } catch (err) {
+      setIdentityError(
+        err instanceof Error ? err.message : 'ალიანსიდან გასვლა ვერ მოხერხდა.',
+      );
+    } finally {
+      setIdentityBusy(false);
+    }
+  };
+
+  const handleUpdateAlliance = async (
+    alliance: AllianceRecord,
+    name: string,
+    kingdomName: string,
+    color: string,
+  ) => {
+    if (!user) return;
+    const profile = await ensureActiveProfile();
+    if (!profile) return;
+    setIdentityBusy(true);
+    setIdentityError(null);
+    try {
+      const { alliance: nextAl, updatedProfile } =
+        await updateAllianceKingdomInFirestore({
+          alliance,
+          profile,
+          name,
+          kingdomName,
+          color,
+          mySectorId,
+        });
+      setUserProfile(updatedProfile);
+      setAlliances((prev) =>
+        prev.map((a) => (a.id === nextAl.id ? nextAl : a)),
+      );
+      sendCommand({
+        type: 'player:update_identity',
+        displayName: updatedProfile.displayName,
+        kingdomName: updatedProfile.kingdomName,
+        allianceId: updatedProfile.allianceId ?? null,
+        allianceName: updatedProfile.allianceName ?? null,
+        allianceKingdomName: updatedProfile.allianceKingdomName ?? null,
+      });
+      tacticalAudio.play('save');
+      showToast('ალიანსის სამეფო განახლდა.');
+      void refreshGlobalSectors();
+    } catch (err) {
+      setIdentityError(
+        err instanceof Error ? err.message : 'ალიანსის განახლება ვერ მოხერხდა.',
+      );
+    } finally {
+      setIdentityBusy(false);
+    }
+  };
+
+  // Global Map Handlers: Open, Claim 100-Slot Plot, Random Start, Village Road Upgrade, Enter Home, Launch Raid, Retreat
   const handleOpenGlobalMap = () => {
     setPendingBuildModuleId(null);
+    setPendingRoadAction(null);
     setPendingRallyBuildingId(null);
     setPendingPatrolMode(false);
     setSelectedIds(new Set());
@@ -669,7 +987,41 @@ export default function App() {
     if (!user) return;
     setGlobalMapBusy(true);
     try {
-      const ownerName = user.displayName || 'ფეოდალი';
+      const profile = (await ensureActiveProfile()) ?? {
+        uid: user.uid,
+        displayName: user.displayName || 'ფეოდალი',
+        playerNameChanged: false,
+        kingdomName: `${user.displayName || 'ფეოდალი'}-ს სამეფო`,
+        kingdomNameChanged: false,
+        houseColor: currentPlayer?.color ?? '#3B82F6',
+        allianceId: null,
+        allianceName: null,
+        allianceKingdomName: null,
+        updatedAtMs: Date.now(),
+      };
+
+      const parsed = parseVillagePlotId(sector.id);
+      if (parsed) {
+        try {
+          const { registry } = await claimVillagePlotInFirestore({
+            villageId: parsed.villageId,
+            slotIndex: parsed.slotIndex,
+            profile,
+          });
+          setVillageRegistries((prev) => ({
+            ...prev,
+            [registry.villageId]: registry,
+          }));
+        } catch (err) {
+          showToast(
+            err instanceof Error ? err.message : 'ნაკვეთის დაკავება ვერ მოხერხდა.',
+            'error',
+          );
+          void refreshGlobalSectors();
+          return;
+        }
+      }
+
       setMySectorId(sector.id);
       setActiveSectorId(sector.id);
       setIsRaiding(false);
@@ -689,22 +1041,58 @@ export default function App() {
 
       setMode('play');
       setScreen('world');
-      showToast(`თქვენ დაიკავეთ სექცია „${sector.name}“.`);
+      showToast(`თქვენ დაიკავეთ „${sector.name}“.`);
       tacticalAudio.play('save');
 
       void claimOrUpdateGlobalSectorInFirestore({
         sectorId: sector.id,
         regionId: sector.regionId,
+        villageId: parsed?.villageId,
+        slotIndex: parsed?.slotIndex,
         sectorName: sector.name,
         ownerUid: user.uid,
-        ownerName,
-        houseColor: currentPlayer?.color ?? '#3B82F6',
+        ownerName: profile.displayName,
+        kingdomName: profile.kingdomName,
+        allianceId: profile.allianceId ?? null,
+        allianceName: profile.allianceName ?? null,
+        allianceKingdomName: profile.allianceKingdomName ?? null,
+        houseColor: profile.houseColor || currentPlayer?.color || '#3B82F6',
         buildingsCount: 1,
         unitsCount: 4,
         defensePower: 30,
         underRaid: false,
         updatedAtMs: Date.now(),
       }).catch(() => {});
+    } finally {
+      setGlobalMapBusy(false);
+    }
+  };
+
+  const handleRandomStart = async () => {
+    const picked = pickRandomAvailableVillageAndPlot(villageRegistries);
+    const secDef: GlobalSectorDef = {
+      id: picked.sectorId,
+      regionId: picked.village.regionId,
+      name: `${picked.village.name} · ნაკვეთი #${picked.slotIndex + 1}`,
+      x: picked.village.x,
+      y: picked.village.y,
+      defaultSeed: picked.village.defaultSeed + picked.slotIndex * 17,
+    };
+    await handleClaimSector(secDef);
+  };
+
+  const handleUpgradeVillageRoad = async (
+    villageId: string,
+    nextTier: RoadTier,
+  ) => {
+    setGlobalMapBusy(true);
+    try {
+      const updated = await upgradeVillageGlobalRoadTier(villageId, nextTier);
+      if (updated) {
+        setVillageRegistries((prev) => ({ ...prev, [villageId]: updated }));
+        tacticalAudio.play('save');
+        showToast(`სოფლის გლობალური გზა განახლდა დონეზე ${nextTier}.`);
+      }
     } finally {
       setGlobalMapBusy(false);
     }
@@ -756,6 +1144,7 @@ export default function App() {
       setMode('play');
       setSelectedIds(new Set());
       setPendingBuildModuleId(null);
+      setPendingRoadAction(null);
       setPendingRallyBuildingId(null);
       setPendingPatrolMode(false);
 
@@ -778,17 +1167,19 @@ export default function App() {
     if (!user) return;
     const homeId = mySectorId || DEFAULT_SECTOR_ID;
     const homeDef = getSectorById(homeId);
+    const ctx = resolveHierarchyContextForSector(homeId);
     const homeEstate = await loadBestSavedEstate(homeId).catch(() =>
       loadEstateFromBrowser(homeId),
     );
     setIsRaiding(false);
     setActiveSectorId(homeId);
     setSelectedIds(new Set());
+    setPendingRoadAction(null);
     setPendingPatrolMode(false);
     sendCommand({
       type: 'estate:retreat',
       homeSectorId: homeId,
-      homeRegionId: homeDef?.regionId ?? DEFAULT_REGION_ID,
+      homeRegionId: homeDef?.regionId ?? ctx.region.id ?? DEFAULT_REGION_ID,
       homeEstate: homeEstate ?? undefined,
     });
     tacticalAudio.play('click');
@@ -796,10 +1187,17 @@ export default function App() {
 
   const handleDefendHomeEstate = async () => {
     if (!raidAlert) return;
-    const targetSec = getSectorById(raidAlert.sectorId);
-    if (targetSec) {
-      await handleEnterMySector(targetSec);
-    }
+    const ctx = resolveHierarchyContextForSector(raidAlert.sectorId);
+    const secDef =
+      getSectorById(raidAlert.sectorId) ?? {
+        id: raidAlert.sectorId,
+        regionId: ctx.region.id,
+        name: `${ctx.village.name} · ნაკვეთი #${ctx.slotIndex + 1}`,
+        x: ctx.village.x,
+        y: ctx.village.y,
+        defaultSeed: ctx.village.defaultSeed + ctx.slotIndex * 17,
+      };
+    await handleEnterMySector(secDef);
   };
 
   const handleGoogleSignIn = async () => {
@@ -1003,6 +1401,27 @@ export default function App() {
       return;
     }
 
+    // 2a. PLAY MODE: Pending Road Build / Upgrade / Delete
+    if (pendingRoadAction) {
+      const workerIds = selectedEntities
+        .filter(
+          (e) =>
+            e.ownerUid === user.uid &&
+            e.entityType === 'unit' &&
+            snapshot.parameters.units[e.moduleId]?.canBuild,
+        )
+        .map((e) => e.id);
+      sendCommand({
+        type: 'command:manage_road',
+        action: pendingRoadAction,
+        gridX: gx,
+        gridY: gy,
+        workerIds,
+      });
+      tacticalAudio.play('build');
+      return;
+    }
+
     // 2b. PLAY MODE: Pending Rally Point placement
     if (pendingRallyBuildingId) {
       const clickedFarmId =
@@ -1046,6 +1465,7 @@ export default function App() {
     // 3. PLAY MODE: Select / multi-select entity
     setPendingRallyBuildingId(null);
     setPendingPatrolMode(false);
+    setPendingRoadAction(null);
     if (clickedEntity) {
       tacticalAudio.play('click');
       if (shiftKey) {
@@ -1076,6 +1496,10 @@ export default function App() {
 
     if (pendingBuildModuleId) {
       setPendingBuildModuleId(null);
+      return;
+    }
+    if (pendingRoadAction) {
+      setPendingRoadAction(null);
       return;
     }
     if (pendingRallyBuildingId) {
@@ -1481,12 +1905,19 @@ export default function App() {
       ) : screen === 'global_map' ? (
         <GeorgiaGlobalMapView
           currentUid={user.uid}
+          userProfile={userProfile}
           mySectorId={mySectorId}
           activeSectorId={activeSectorId}
           globalSectors={globalSectors}
+          villageRegistries={villageRegistries}
           raidAlert={raidAlert}
           busy={globalMapBusy}
           onRefreshSectors={() => void refreshGlobalSectors()}
+          onOpenIdentityModal={handleOpenIdentityModal}
+          onRandomStart={() => void handleRandomStart()}
+          onUpgradeVillageRoad={(vId, nextTier) =>
+            void handleUpgradeVillageRoad(vId, nextTier)
+          }
           onClaimSector={(sec) => void handleClaimSector(sec)}
           onEnterMySector={(sec) => void handleEnterMySector(sec)}
           onLaunchRaid={(sec, force) => void handleLaunchRaid(sec, force)}
@@ -1500,6 +1931,7 @@ export default function App() {
           <TopResourceBar
             snapshot={snapshot}
             currentPlayer={currentPlayer}
+            userProfile={userProfile}
             isAdmin={admin}
             mode={mode}
             muted={muted}
@@ -1507,6 +1939,7 @@ export default function App() {
             savingEstate={savingEstate}
             raidAlert={raidAlert}
             onOpenGlobalMap={() => void handleOpenGlobalMap()}
+            onOpenIdentityModal={handleOpenIdentityModal}
             onSaveEstateNow={() =>
               void persistOwnEstate({ toCloud: true, notify: true })
             }
@@ -1542,6 +1975,7 @@ export default function App() {
                 onSelectEntities={(ids, additive) => {
                   if (ids.length > 0) tacticalAudio.play('click');
                   setPendingPatrolMode(false);
+                  setPendingRoadAction(null);
                   setSelectedIds((prev) => {
                     if (additive) {
                       const next = new Set(prev);
@@ -1553,6 +1987,7 @@ export default function App() {
                 }}
                 editorMode={mode === 'editor' && admin && mapEditorEnabled}
                 pendingBuildModuleId={mode === 'play' ? pendingBuildModuleId : null}
+                pendingRoadAction={mode === 'play' ? pendingRoadAction : null}
                 pendingRallyBuildingId={
                   mode === 'play' ? pendingRallyBuildingId : null
                 }
@@ -1616,20 +2051,30 @@ export default function App() {
                   currentPlayer={currentPlayer}
                   selectedEntities={selectedEntities}
                   pendingBuildModuleId={pendingBuildModuleId}
+                  pendingRoadAction={pendingRoadAction}
                   pendingRallyBuildingId={pendingRallyBuildingId}
                   pendingPatrolMode={pendingPatrolMode}
                   onStartBuildPlacement={(bId) => {
+                    setPendingRoadAction(null);
                     setPendingRallyBuildingId(null);
                     setPendingPatrolMode(false);
                     setPendingBuildModuleId(bId);
                   }}
+                  onStartRoadAction={(action) => {
+                    setPendingBuildModuleId(null);
+                    setPendingRallyBuildingId(null);
+                    setPendingPatrolMode(false);
+                    setPendingRoadAction(action);
+                  }}
                   onStartRallyPlacement={(bEntityId) => {
                     setPendingBuildModuleId(null);
+                    setPendingRoadAction(null);
                     setPendingPatrolMode(false);
                     setPendingRallyBuildingId(bEntityId);
                   }}
                   onStartPatrolPlacement={(active) => {
                     setPendingBuildModuleId(null);
+                    setPendingRoadAction(null);
                     setPendingRallyBuildingId(null);
                     setPendingPatrolMode(active);
                   }}
@@ -1820,6 +2265,24 @@ export default function App() {
         onCheckUpdates={() => runAssetSync(true)}
         onRequestPersistentStorage={handleRequestPersistentStorage}
         onClearStorage={handleClearLocalStorage}
+      />
+      <PlayerIdentityModal
+        open={identityModalOpen}
+        isAdmin={admin}
+        profile={userProfile}
+        alliances={alliances}
+        busy={identityBusy}
+        errorMsg={identityError}
+        onClose={() => setIdentityModalOpen(false)}
+        onSaveIdentity={(dName, kName) => void handleSaveIdentity(dName, kName)}
+        onCreateAlliance={(name, kName, color) =>
+          void handleCreateAlliance(name, kName, color)
+        }
+        onJoinAlliance={(al) => void handleJoinAlliance(al)}
+        onLeaveAlliance={(alId) => void handleLeaveAlliance(alId)}
+        onUpdateAlliance={(al, name, kName, color) =>
+          void handleUpdateAlliance(al, name, kName, color)
+        }
       />
       </InstallPromptGate>
     </ErrorBoundary>

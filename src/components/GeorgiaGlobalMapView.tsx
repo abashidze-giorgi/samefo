@@ -2,35 +2,60 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Castle,
+  ChevronRight,
   Compass,
   Crown,
+  Dice5,
   Mountain,
   RefreshCw,
+  Search,
   ShieldAlert,
   Swords,
   Trees,
   Users,
+  Waves,
 } from 'lucide-react';
 import type {
+  GeorgiaHierarchyVillage,
   GlobalRegionId,
   GlobalSectorDef,
   GlobalSectorRecord,
+  RoadTier,
+  UserProfileDoc,
+  VillageRegistryDoc,
 } from '../core/types.ts';
 import {
-  GEORGIA_REGIONS,
-  GEORGIA_SECTORS,
-  getRegionById,
-  getSectorById,
-} from '../core/map/georgiaGlobalMap.ts';
+  ADMIN_UNIT_MAP,
+  buildGlobalMunicipalityRoads,
+  GEORGIA_RIVERS,
+  HIERARCHY_ADMIN_UNITS,
+  HIERARCHY_MUNICIPALITIES,
+  HIERARCHY_REGIONS,
+  HIERARCHY_VILLAGES,
+  makeVillagePlotId,
+  MUNICIPALITY_MAP,
+  REGION_MAP,
+  resolveCascadeSovereignty,
+  resolveHierarchyContextForSector,
+  VILLAGE_MAP,
+  VILLAGE_SLOT_CAPACITY,
+} from '../core/map/georgiaHierarchy.ts';
+
+type AtlasLevel = 'region' | 'municipality' | 'unit' | 'village' | 'plots';
 
 interface GeorgiaGlobalMapViewProps {
   currentUid: string;
+  userProfile: UserProfileDoc | null;
   mySectorId: string | null;
   activeSectorId: string;
   globalSectors: Record<string, GlobalSectorRecord>;
+  villageRegistries: Record<string, VillageRegistryDoc>;
   raidAlert: { sectorId: string; attackerName: string } | null;
   busy: boolean;
   onRefreshSectors: () => void;
+  onOpenIdentityModal: () => void;
+  onRandomStart: () => void;
+  onUpgradeVillageRoad: (villageId: string, nextTier: RoadTier) => void;
   onClaimSector: (sector: GlobalSectorDef) => void;
   onEnterMySector: (sector: GlobalSectorDef) => void;
   onLaunchRaid: (
@@ -40,146 +65,415 @@ interface GeorgiaGlobalMapViewProps {
   onReturnToActiveEstate: () => void;
 }
 
-type SectorFilter = 'all' | 'mine' | 'occupied' | 'free';
+const ROAD_TIER_LABELS: Record<RoadTier, string> = {
+  1: 'გრუნტის ვიწრო გზა',
+  2: 'ქვაფენილის გზა',
+  3: 'სამეფო შარაგზა',
+};
+
+function buildSectorDefFromSlot(
+  village: GeorgiaHierarchyVillage,
+  slotIndex: number,
+): GlobalSectorDef {
+  return {
+    id: makeVillagePlotId(village.id, slotIndex),
+    regionId: village.regionId,
+    name: `${village.name} · ნაკვეთი #${slotIndex + 1}`,
+    x: village.x,
+    y: village.y,
+    defaultSeed: village.defaultSeed + slotIndex * 17,
+  };
+}
 
 export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
   currentUid,
+  userProfile,
   mySectorId,
   activeSectorId,
   globalSectors,
+  villageRegistries,
   raidAlert,
   busy,
   onRefreshSectors,
+  onOpenIdentityModal,
+  onRandomStart,
+  onUpgradeVillageRoad,
   onClaimSector,
   onEnterMySector,
   onLaunchRaid,
   onReturnToActiveEstate,
 }) => {
-  const initialSector =
-    getSectorById(mySectorId || activeSectorId) ?? GEORGIA_SECTORS[0];
-  const [selectedRegionId, setSelectedRegionId] = useState<GlobalRegionId>(
-    initialSector.regionId,
-  );
-  const [selectedSectorId, setSelectedSectorId] = useState<string>(
-    initialSector.id,
-  );
-  const [filter, setFilter] = useState<SectorFilter>('all');
+  const initialCtx = resolveHierarchyContextForSector(mySectorId || activeSectorId);
 
-  const selectedRegion = getRegionById(selectedRegionId) ?? GEORGIA_REGIONS[0];
-  const selectedSector =
-    getSectorById(selectedSectorId) ?? GEORGIA_SECTORS[0];
-  const selectedRecord = globalSectors[selectedSector.id];
+  const [level, setLevel] = useState<AtlasLevel>(mySectorId ? 'plots' : 'region');
+  const [selectedRegionId, setSelectedRegionId] = useState<GlobalRegionId>(
+    initialCtx.region.id,
+  );
+  const [selectedMunicipalityId, setSelectedMunicipalityId] = useState<string>(
+    initialCtx.municipality.id,
+  );
+  const [selectedUnitId, setSelectedUnitId] = useState<string>(
+    initialCtx.adminUnit.id,
+  );
+  const [selectedVillageId, setSelectedVillageId] = useState<string>(
+    initialCtx.village.id,
+  );
+  const [selectedSlotIndex, setSelectedSlotIndex] = useState<number>(
+    initialCtx.slotIndex,
+  );
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const selectedRegion = REGION_MAP.get(selectedRegionId) ?? HIERARCHY_REGIONS[0];
+  const selectedMunicipality =
+    MUNICIPALITY_MAP.get(selectedMunicipalityId) ?? HIERARCHY_MUNICIPALITIES[0];
+  const selectedUnit = ADMIN_UNIT_MAP.get(selectedUnitId) ?? HIERARCHY_ADMIN_UNITS[0];
+  const selectedVillage = VILLAGE_MAP.get(selectedVillageId) ?? HIERARCHY_VILLAGES[0];
+  const selectedVillageRegistry = villageRegistries[selectedVillage.id];
+
+  const selectedSectorDef = buildSectorDefFromSlot(selectedVillage, selectedSlotIndex);
+  const selectedSlotEntry =
+    selectedVillageRegistry?.slots?.[String(selectedSlotIndex)] ?? null;
+  const selectedSectorRecord = globalSectors[selectedSectorDef.id];
 
   const isSelectedMine =
-    selectedSector.id === mySectorId ||
-    selectedRecord?.ownerUid === currentUid;
-  const isSelectedOccupiedByOther =
-    Boolean(selectedRecord?.ownerUid) &&
-    selectedRecord?.ownerUid !== currentUid;
+    selectedSectorDef.id === mySectorId ||
+    selectedSlotEntry?.ownerUid === currentUid ||
+    selectedSectorRecord?.ownerUid === currentUid;
+
+  const isSelectedOccupiedByOther = Boolean(
+    (selectedSlotEntry?.ownerUid && selectedSlotEntry.ownerUid !== currentUid) ||
+      (selectedSectorRecord?.ownerUid && selectedSectorRecord.ownerUid !== currentUid),
+  );
+
+  const myParsedPlot = resolveHierarchyContextForSector(mySectorId);
+  const villageOccupiedCount = selectedVillageRegistry?.occupiedCount ?? 0;
+  const isVillageFull = villageOccupiedCount >= VILLAGE_SLOT_CAPACITY;
+  const villageRoadTier: RoadTier = selectedVillageRegistry?.roadTier ?? 1;
+
+  // Determine if current player controls or belongs to the village's sovereign entity for global road upgrade
+  const villageSovereignty = useMemo(
+    () =>
+      resolveCascadeSovereignty(
+        selectedVillage.name,
+        [selectedVillage.id],
+        villageRegistries,
+        false,
+      ),
+    [selectedVillage, villageRegistries],
+  );
+  const canUpgradeVillageRoad =
+    isSelectedMine ||
+    villageSovereignty.ownerUid === currentUid ||
+    (Boolean(userProfile?.allianceId) &&
+      villageSovereignty.allianceId === userProfile?.allianceId);
+
+  const globalRoadEdges = useMemo(() => {
+    const overrides: Record<string, RoadTier> = {};
+    for (const m of HIERARCHY_MUNICIPALITIES) {
+      let maxTier: RoadTier = 1;
+      for (const vId of m.villageIds) {
+        const t = villageRegistries[vId]?.roadTier ?? 1;
+        if (t > maxTier) maxTier = t;
+      }
+      if (maxTier > 1) {
+        overrides[m.id] = maxTier;
+      }
+    }
+    const base = buildGlobalMunicipalityRoads();
+    return base.map((edge) => {
+      const t1 = overrides[edge.fromId] ?? 1;
+      const t2 = overrides[edge.toId] ?? 1;
+      const best = Math.max(edge.tier, t1, t2) as RoadTier;
+      return { ...edge, tier: best };
+    });
+  }, [villageRegistries]);
 
   const stats = useMemo(() => {
-    let occupied = 0;
-    let underRaid = 0;
-    for (const s of GEORGIA_SECTORS) {
-      const rec = globalSectors[s.id];
-      if (rec?.ownerUid) occupied++;
-      if (rec?.underRaid) underRaid++;
+    let occupiedPlots = 0;
+    let activeVillages = 0;
+    for (const vReg of Object.values(villageRegistries)) {
+      if (vReg.occupiedCount > 0) {
+        activeVillages++;
+        occupiedPlots += vReg.occupiedCount;
+      }
     }
     return {
-      total: GEORGIA_SECTORS.length,
-      occupied,
-      free: GEORGIA_SECTORS.length - occupied,
-      underRaid,
+      regions: HIERARCHY_REGIONS.length,
+      municipalities: HIERARCHY_MUNICIPALITIES.length,
+      villages: HIERARCHY_VILLAGES.length,
+      totalSlots: HIERARCHY_VILLAGES.length * VILLAGE_SLOT_CAPACITY,
+      occupiedPlots,
+      activeVillages,
     };
-  }, [globalSectors]);
+  }, [villageRegistries]);
 
-  const filteredSectors = useMemo(() => {
-    return GEORGIA_SECTORS.filter((s) => {
-      const rec = globalSectors[s.id];
-      const mine = s.id === mySectorId || rec?.ownerUid === currentUid;
-      const occupied = Boolean(rec?.ownerUid);
-      if (filter === 'mine') return mine;
-      if (filter === 'occupied') return occupied && !mine;
-      if (filter === 'free') return !occupied;
-      return s.regionId === selectedRegionId;
-    });
-  }, [filter, selectedRegionId, globalSectors, mySectorId, currentUid]);
+  const searchResults = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (q.length < 2) return null;
+    const regions = HIERARCHY_REGIONS.filter((r) =>
+      r.name.toLowerCase().includes(q),
+    ).slice(0, 6);
+    const municipalities = HIERARCHY_MUNICIPALITIES.filter((m) =>
+      m.name.toLowerCase().includes(q),
+    ).slice(0, 8);
+    const villages = HIERARCHY_VILLAGES.filter(
+      (v) =>
+        v.name.toLowerCase().includes(q) ||
+        v.unitName.toLowerCase().includes(q),
+    ).slice(0, 20);
+    return { regions, municipalities, villages };
+  }, [searchTerm]);
 
   const handleSelectRegion = (regionId: GlobalRegionId) => {
+    const r = REGION_MAP.get(regionId);
+    if (!r) return;
     setSelectedRegionId(regionId);
-    setFilter('all');
-    const firstInRegion = GEORGIA_SECTORS.find((s) => s.regionId === regionId);
-    if (firstInRegion) {
-      setSelectedSectorId(firstInRegion.id);
+    setLevel('municipality');
+    const firstMuni = r.municipalityIds[0];
+    if (firstMuni) {
+      setSelectedMunicipalityId(firstMuni);
+      const m = MUNICIPALITY_MAP.get(firstMuni);
+      if (m?.adminUnitIds[0]) {
+        setSelectedUnitId(m.adminUnitIds[0]);
+        const u = ADMIN_UNIT_MAP.get(m.adminUnitIds[0]);
+        if (u?.villageIds[0]) setSelectedVillageId(u.villageIds[0]);
+      }
     }
   };
 
-  const handleSelectSector = (sector: GlobalSectorDef) => {
-    setSelectedRegionId(sector.regionId);
-    setSelectedSectorId(sector.id);
+  const handleSelectMunicipality = (muniId: string) => {
+    const m = MUNICIPALITY_MAP.get(muniId);
+    if (!m) return;
+    setSelectedRegionId(m.regionId);
+    setSelectedMunicipalityId(m.id);
+    setLevel('unit');
+    if (m.adminUnitIds[0]) {
+      setSelectedUnitId(m.adminUnitIds[0]);
+      const u = ADMIN_UNIT_MAP.get(m.adminUnitIds[0]);
+      if (u?.villageIds[0]) setSelectedVillageId(u.villageIds[0]);
+    }
   };
+
+  const handleSelectUnit = (unitId: string) => {
+    const u = ADMIN_UNIT_MAP.get(unitId);
+    if (!u) return;
+    setSelectedRegionId(u.regionId);
+    setSelectedMunicipalityId(u.municipalityId);
+    setSelectedUnitId(u.id);
+    setLevel('village');
+    if (u.villageIds[0]) setSelectedVillageId(u.villageIds[0]);
+  };
+
+  const handleSelectVillage = (villageId: string, openPlots = true) => {
+    const v = VILLAGE_MAP.get(villageId);
+    if (!v) return;
+    setSelectedRegionId(v.regionId);
+    setSelectedMunicipalityId(v.municipalityId);
+    setSelectedUnitId(v.unitId);
+    setSelectedVillageId(v.id);
+    const reg = villageRegistries[v.id];
+    if (mySectorId && myParsedPlot.village.id === v.id) {
+      setSelectedSlotIndex(myParsedPlot.slotIndex);
+    } else {
+      let firstFree = 0;
+      for (let i = 0; i < VILLAGE_SLOT_CAPACITY; i++) {
+        if (!reg?.slots?.[String(i)]) {
+          firstFree = i;
+          break;
+        }
+      }
+      setSelectedSlotIndex(firstFree);
+    }
+    if (openPlots) setLevel('plots');
+  };
+
+  const municipalitiesInRegion = useMemo(
+    () =>
+      selectedRegion.municipalityIds
+        .map((id) => MUNICIPALITY_MAP.get(id))
+        .filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    [selectedRegion],
+  );
+
+  const unitsInMunicipality = useMemo(
+    () =>
+      selectedMunicipality.adminUnitIds
+        .map((id) => ADMIN_UNIT_MAP.get(id))
+        .filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    [selectedMunicipality],
+  );
+
+  const villagesInUnit = useMemo(
+    () =>
+      selectedUnit.villageIds
+        .map((id) => VILLAGE_MAP.get(id))
+        .filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    [selectedUnit],
+  );
+
+  const regionSovereignty = resolveCascadeSovereignty(
+    selectedRegion.name,
+    selectedRegion.villageIds,
+    villageRegistries,
+    true,
+  );
+  const muniSovereignty = resolveCascadeSovereignty(
+    selectedMunicipality.name,
+    selectedMunicipality.villageIds,
+    villageRegistries,
+    true,
+  );
+  const unitSovereignty = resolveCascadeSovereignty(
+    selectedUnit.name,
+    selectedUnit.villageIds,
+    villageRegistries,
+    true,
+  );
 
   return (
     <div className="h-dvh w-screen flex flex-col bg-[#161310] text-[#F2E9D8] overflow-hidden">
       {/* Top Atlas Bar */}
-      <header className="w-full bg-[#24201B] border-b border-[#DAC8A8]/20 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-3">
+      <header className="w-full bg-[#24201B] border-b border-[#DAC8A8]/20 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3">
           <button
             type="button"
             onClick={onReturnToActiveEstate}
-            className="px-2.5 py-1.5 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#DAC8A8]/20 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+            className="min-h-[40px] px-2.5 py-1.5 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#DAC8A8]/20 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5 text-[#C89B3C]" />
             <span>ლოკალურ რუკაზე</span>
           </button>
 
           <div>
-            <h1 className="font-display text-base sm:text-lg font-bold text-[#F2E9D8] leading-tight">
-              საქართველოს გლობალური რუკა
+            <h1 className="font-display text-sm sm:text-lg font-bold text-[#F2E9D8] leading-tight">
+              საქართველოს გლობალური ატლასი
             </h1>
-            <p className="text-[11px] text-[#B8AA92] hidden sm:block">
-              12 ისტორიული კუთხე · {stats.total} საფეოდალო სექცია (128×128 თითოეული)
+            <p className="text-[11px] text-[#B8AA92] hidden md:block font-numeric tabular-nums">
+              {stats.regions} მხარე · {stats.municipalities} მუნიციპალიტეტი · {stats.villages} სოფელი · 100 ნაკვეთი თითოში
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3 text-xs">
-          <div className="hidden md:flex items-center gap-3 text-[#B8AA92] bg-[#1B1814] border border-[#DAC8A8]/15 rounded px-3 py-1">
+        <div className="flex items-center gap-2 text-xs flex-wrap">
+          <button
+            type="button"
+            onClick={onOpenIdentityModal}
+            className="min-h-[40px] px-2.5 py-1.5 rounded bg-[#1B1814] hover:bg-[#2E2923] border border-[#DAC8A8]/25 text-xs font-semibold text-[#F7E7B8] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Crown className="w-3.5 h-3.5 text-[#C89B3C]" />
             <span>
-              დაკავებული:{' '}
-              <strong className="font-numeric tabular-nums text-[#F2E9D8]">
-                {stats.occupied}
-              </strong>
+              {userProfile?.displayName || 'ფეოდალი'} ·{' '}
+              {userProfile?.allianceKingdomName || userProfile?.kingdomName || 'სამეფო'}
             </span>
-            <span className="text-[#DAC8A8]/25">|</span>
-            <span>
-              თავისუფალი:{' '}
-              <strong className="font-numeric tabular-nums text-[#86EFAC]">
-                {stats.free}
-              </strong>
-            </span>
-            {stats.underRaid > 0 && (
-              <>
-                <span className="text-[#DAC8A8]/25">|</span>
-                <span className="text-[#FCA5A5] font-semibold">
-                  ლაშქრობა: <strong className="font-numeric tabular-nums">{stats.underRaid}</strong>
-                </span>
-              </>
-            )}
-          </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onRandomStart}
+            className="min-h-[40px] px-3 py-1.5 rounded bg-[#4D7C0F] hover:bg-[#5E9415] text-[#F7FEE7] font-bold text-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+          >
+            <Dice5 className="w-4 h-4" />
+            <span>შემთხვევითი დაწყება</span>
+          </button>
 
           <button
             type="button"
             disabled={busy}
             onClick={onRefreshSectors}
-            title="სექტორების განახლება"
-            className="px-2.5 py-1.5 rounded bg-[#1B1814] hover:bg-[#2E2923] border border-[#DAC8A8]/20 text-xs text-[#E5D3A6] flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            title="სოფლების სტატუსის განახლება"
+            className="min-h-[40px] px-2.5 py-1.5 rounded bg-[#1B1814] hover:bg-[#2E2923] border border-[#DAC8A8]/20 text-xs text-[#E5D3A6] flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">განახლება</span>
           </button>
         </div>
       </header>
+
+      {/* Breadcrumb Bar (5 Levels) */}
+      <nav
+        aria-label="რუკის დონეები"
+        className="bg-[#1B1814] border-b border-[#DAC8A8]/15 px-3 sm:px-5 py-1.5 flex items-center gap-1 text-xs overflow-x-auto shrink-0"
+      >
+        <button
+          type="button"
+          onClick={() => setLevel('region')}
+          className={`px-2 py-1 rounded whitespace-nowrap cursor-pointer ${
+            level === 'region'
+              ? 'bg-[#C89B3C] text-[#1A1612] font-bold'
+              : 'text-[#CFC3AB] hover:text-[#F2E9D8]'
+          }`}
+        >
+          საქართველო (12 მხარე)
+        </button>
+
+        {level !== 'region' && (
+          <>
+            <ChevronRight className="w-3.5 h-3.5 text-[#9C8F78] shrink-0" />
+            <button
+              type="button"
+              onClick={() => setLevel('municipality')}
+              className={`px-2 py-1 rounded whitespace-nowrap cursor-pointer ${
+                level === 'municipality'
+                  ? 'bg-[#C89B3C] text-[#1A1612] font-bold'
+                  : 'text-[#CFC3AB] hover:text-[#F2E9D8]'
+              }`}
+            >
+              {regionSovereignty.displayName}
+              {regionSovereignty.isMasked ? ` (${selectedRegion.name})` : ''}
+            </button>
+          </>
+        )}
+
+        {(level === 'unit' || level === 'village' || level === 'plots') && (
+          <>
+            <ChevronRight className="w-3.5 h-3.5 text-[#9C8F78] shrink-0" />
+            <button
+              type="button"
+              onClick={() => setLevel('unit')}
+              className={`px-2 py-1 rounded whitespace-nowrap cursor-pointer ${
+                level === 'unit'
+                  ? 'bg-[#C89B3C] text-[#1A1612] font-bold'
+                  : 'text-[#CFC3AB] hover:text-[#F2E9D8]'
+              }`}
+            >
+              {muniSovereignty.displayName}
+              {muniSovereignty.isMasked ? ` (${selectedMunicipality.name})` : ''}
+            </button>
+          </>
+        )}
+
+        {(level === 'village' || level === 'plots') && (
+          <>
+            <ChevronRight className="w-3.5 h-3.5 text-[#9C8F78] shrink-0" />
+            <button
+              type="button"
+              onClick={() => setLevel('village')}
+              className={`px-2 py-1 rounded whitespace-nowrap cursor-pointer ${
+                level === 'village'
+                  ? 'bg-[#C89B3C] text-[#1A1612] font-bold'
+                  : 'text-[#CFC3AB] hover:text-[#F2E9D8]'
+              }`}
+            >
+              {unitSovereignty.displayName}
+              {unitSovereignty.isMasked ? ` (${selectedUnit.name})` : ''}
+            </button>
+          </>
+        )}
+
+        {level === 'plots' && (
+          <>
+            <ChevronRight className="w-3.5 h-3.5 text-[#9C8F78] shrink-0" />
+            <span className="px-2 py-1 rounded bg-[#2E2923] border border-[#C89B3C]/50 text-[#F7E7B8] font-bold whitespace-nowrap">
+              {villageSovereignty.displayName}
+              {villageSovereignty.isMasked ? ` (${selectedVillage.name})` : ''} ·{' '}
+              <span className="font-numeric tabular-nums">
+                {villageOccupiedCount}/100
+              </span>
+            </span>
+          </>
+        )}
+      </nav>
 
       {/* Incoming Raid Banner */}
       {raidAlert && (
@@ -193,8 +487,8 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              const s = getSectorById(raidAlert.sectorId);
-              if (s) onEnterMySector(s);
+              const ctx = resolveHierarchyContextForSector(raidAlert.sectorId);
+              onEnterMySector(buildSectorDefFromSlot(ctx.village, ctx.slotIndex));
             }}
             className="px-3 py-1 rounded bg-[#EF4444] hover:bg-[#DC2626] text-white font-semibold whitespace-nowrap cursor-pointer"
           >
@@ -203,442 +497,793 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
         </div>
       )}
 
-      {/* Main Split: Cartographic SVG Atlas + Sector Inspector Sidebar */}
+      {/* Main Split: Interactive Map / 100-Plot Grid + Drilldown Inspector */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
-        {/* Left: Interactive Georgia Historical Map */}
+        {/* Left Viewport */}
         <div className="flex-1 relative min-h-[300px] bg-[#171A1C] flex flex-col items-center justify-center p-2 sm:p-4 overflow-hidden">
-          <div className="w-full h-full max-w-[1080px] flex items-center justify-center relative">
-            <svg
-              viewBox="0 0 1000 520"
-              className="w-full h-full max-h-[76vh] drop-shadow-2xl select-none"
-              role="img"
-              aria-label="საქართველოს ისტორიული კუთხეების რუკა"
-            >
-              <defs>
-                <radialGradient id="atlasBg" cx="50%" cy="48%" r="65%">
-                  <stop offset="0%" stopColor="#26231D" />
-                  <stop offset="100%" stopColor="#141310" />
-                </radialGradient>
-                <linearGradient id="blackSea" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#152A36" stopOpacity="0.95" />
-                  <stop offset="70%" stopColor="#1B3544" stopOpacity="0.72" />
-                  <stop offset="100%" stopColor="#1B3544" stopOpacity="0" />
-                </linearGradient>
-              </defs>
-
-              {/* Parchment Slate Frame */}
-              <rect
-                x="10"
-                y="10"
-                width="980"
-                height="500"
-                rx="14"
-                fill="url(#atlasBg)"
-                stroke="#C89B3C"
-                strokeOpacity="0.28"
-                strokeWidth="1.5"
-              />
-
-              {/* Black Sea Basin (West) */}
-              <path
-                d="M 12 100 Q 110 140 168 188 Q 220 250 225 320 Q 225 400 200 450 L 12 450 Z"
-                fill="url(#blackSea)"
-              />
-              <text
-                x="78"
-                y="310"
-                fill="#6EA2BE"
-                fillOpacity="0.58"
-                fontSize="14"
-                fontWeight="600"
-                letterSpacing="1.5"
-              >
-                შავი ზღვა
-              </text>
-
-              {/* Subtle Greater Caucasus Ridge Line (North) */}
-              <path
-                d="M 110 56 Q 310 62 490 96 Q 690 120 885 186"
-                fill="none"
-                stroke="#DAC8A8"
-                strokeOpacity="0.18"
-                strokeWidth="2"
-                strokeDasharray="6 6"
-              />
-              <text
-                x="490"
-                y="72"
-                textAnchor="middle"
-                fill="#B8AA92"
-                fillOpacity="0.5"
-                fontSize="12"
-                fontWeight="600"
-                letterSpacing="2"
-              >
-                კავკასიონის ქედი
-              </text>
-
-              {/* 12 Historical Regions */}
-              {GEORGIA_REGIONS.map((region) => {
-                const isSelected = region.id === selectedRegionId;
-                const regionHasMySector = GEORGIA_SECTORS.some(
-                  (s) =>
-                    s.regionId === region.id &&
-                    (s.id === mySectorId ||
-                      globalSectors[s.id]?.ownerUid === currentUid),
-                );
-                return (
-                  <g
-                    key={region.id}
-                    onClick={() => handleSelectRegion(region.id)}
-                    className="cursor-pointer transition-opacity"
-                  >
-                    <path
-                      d={region.path}
-                      fill={region.fill}
-                      fillOpacity={isSelected ? 0.96 : 0.78}
-                      stroke={
-                        isSelected
-                          ? '#F0C952'
-                          : regionHasMySector
-                            ? '#38BDF8'
-                            : '#DAC8A8'
-                      }
-                      strokeOpacity={isSelected ? 1 : regionHasMySector ? 0.85 : 0.35}
-                      strokeWidth={isSelected ? 2.6 : 1.25}
-                    />
-                    <text
-                      x={region.labelX}
-                      y={region.labelY}
-                      textAnchor="middle"
-                      fill={isSelected ? '#F7E7B8' : '#E2D6BE'}
-                      fontSize={isSelected ? '13' : '11.5'}
-                      fontWeight={isSelected ? '700' : '600'}
-                      className="pointer-events-none"
-                      style={{
-                        paintOrder: 'stroke',
-                        stroke: '#14110E',
-                        strokeWidth: 3,
-                        strokeLinejoin: 'round',
-                      }}
-                    >
-                      {region.name}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {/* 39 Estate Sector Pins */}
-              {GEORGIA_SECTORS.map((sector) => {
-                const rec = globalSectors[sector.id];
-                const isMine =
-                  sector.id === mySectorId || rec?.ownerUid === currentUid;
-                const isOccupied = Boolean(rec?.ownerUid);
-                const isUnderRaid = Boolean(rec?.underRaid);
-                const isSelected = sector.id === selectedSectorId;
-
-                let fillCol = '#7E8E68'; // Free
-                let strokeCol = '#E6DEC8';
-                if (isUnderRaid) {
-                  fillCol = '#EF4444';
-                  strokeCol = '#FEF08A';
-                } else if (isMine) {
-                  fillCol = '#38BDF8';
-                  strokeCol = '#F5D36C';
-                } else if (isOccupied) {
-                  fillCol = '#B45309';
-                  strokeCol = '#FDE68A';
-                }
-
-                return (
-                  <g
-                    key={sector.id}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleSelectSector(sector);
-                    }}
-                    className="cursor-pointer"
-                  >
-                    {isSelected && (
-                      <circle
-                        cx={sector.x}
-                        cy={sector.y}
-                        r={12}
-                        fill="none"
-                        stroke="#F5D36C"
-                        strokeWidth={2}
-                      />
+          {level === 'plots' ? (
+            /* LEVEL 5: 100-Slot Village Plot Grid (10x10) */
+            <div className="w-full h-full max-w-[960px] flex flex-col bg-[#1E1B16] border border-[#C89B3C]/35 rounded-lg p-3 sm:p-4 overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#DAC8A8]/15">
+                <div>
+                  <div className="text-[11px] text-[#B8AA92]">
+                    {selectedRegion.name} · {selectedMunicipality.name} · {selectedUnit.name}
+                  </div>
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#F7E7B8] flex items-center gap-2">
+                    <span>{villageSovereignty.displayName}</span>
+                    {villageSovereignty.isMasked && (
+                      <span className="text-xs font-normal text-[#B8AA92]">
+                        ({selectedVillage.name})
+                      </span>
                     )}
-                    <circle
-                      cx={sector.x}
-                      cy={sector.y}
-                      r={isSelected ? 7.5 : isMine ? 6.5 : 5.2}
-                      fill={fillCol}
-                      stroke={strokeCol}
-                      strokeWidth={isSelected || isMine ? 2 : 1.2}
-                    />
-                    <title>
-                      {sector.name} —{' '}
-                      {isMine
-                        ? 'ჩემი სამფლობელო'
-                        : isOccupied
-                          ? `მფლობელი: ${rec?.ownerName ?? 'ფეოდალი'}`
-                          : 'თავისუფალი სექცია'}
-                    </title>
-                  </g>
-                );
-              })}
-            </svg>
-          </div>
-
-          {/* Cartographic Legend */}
-          <div className="mt-1 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-[#CFC3AB] bg-[#24201B]/90 border border-[#DAC8A8]/18 rounded px-3.5 py-1.5">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#38BDF8] border border-[#F5D36C]" />
-              ჩემი სამფლობელო
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#7E8E68] border border-[#E6DEC8]" />
-              თავისუფალი
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#B45309] border border-[#FDE68A]" />
-              სხვა ფეოდალი
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444] border border-[#FEF08A]" />
-              თავდასხმა მიმდინარეობს
-            </span>
-          </div>
-        </div>
-
-        {/* Right: Region & Sector Detail + Actions Panel */}
-        <aside className="w-full lg:w-[370px] xl:w-[400px] bg-[#211D18] border-t lg:border-t-0 lg:border-l border-[#DAC8A8]/20 flex flex-col min-h-0 shrink-0">
-          {/* Selected Region Header */}
-          <div className="p-3.5 border-b border-[#DAC8A8]/15 bg-[#27221C]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Compass className="w-4 h-4 text-[#C89B3C] shrink-0" />
-                <h2 className="font-display text-base font-bold text-[#F2E9D8]">
-                  {selectedRegion.name}
-                </h2>
-              </div>
-              <span className="text-[11px] text-[#C89B3C] font-semibold">
-                128×128 ლოკალური
-              </span>
-            </div>
-            <p className="text-xs text-[#B8AA92] mt-1 leading-relaxed">
-              {selectedRegion.subtitle}
-            </p>
-            <div className="mt-2 grid grid-cols-3 gap-1.5 text-[11px] text-[#D7CCB6]">
-              <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
-                <Trees className="w-3 h-3 text-[#65A30D] shrink-0" />
-                <span>ტყე ×{selectedRegion.biomeBias.forestBias.toFixed(1)}</span>
-              </div>
-              <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
-                <Mountain className="w-3 h-3 text-[#A8A29E] shrink-0" />
-                <span>ქვა ×{selectedRegion.biomeBias.quarryBias.toFixed(1)}</span>
-              </div>
-              <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
-                <Crown className="w-3 h-3 text-[#EAB308] shrink-0" />
-                <span>მადანი ×{selectedRegion.biomeBias.oreBias.toFixed(1)}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Selected Sector Card & Primary Actions */}
-          <div className="p-3.5 border-b border-[#DAC8A8]/15 bg-[#1B1814]">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-[11px] text-[#B8AA92]">არჩეული სექცია</div>
-                <div className="text-sm font-bold text-[#F7E7B8] flex items-center gap-1.5">
-                  <Castle className="w-4 h-4 text-[#C89B3C] shrink-0" />
-                  <span>{selectedSector.name}</span>
+                  </h2>
                 </div>
-              </div>
-              <span
-                className={`text-[11px] font-semibold px-2 py-0.5 rounded border whitespace-nowrap ${
-                  selectedRecord?.underRaid
-                    ? 'bg-[#5C1A1B] border-[#EF4444]/60 text-[#FECACA]'
-                    : isSelectedMine
-                      ? 'bg-[#0C3547] border-[#38BDF8]/50 text-[#BAE6FD]'
-                      : isSelectedOccupiedByOther
-                        ? 'bg-[#45270C] border-[#F59E0B]/50 text-[#FDE68A]'
-                        : 'bg-[#21331E] border-[#65A30D]/50 text-[#D9F99D]'
-                }`}
-              >
-                {selectedRecord?.underRaid
-                  ? 'ბრძოლაა'
-                  : isSelectedMine
-                    ? 'ჩემი სამფლობელო'
-                    : isSelectedOccupiedByOther
-                      ? 'დაკავებული'
-                      : 'თავისუფალი'}
-              </span>
-            </div>
 
-            <div className="mt-2.5 flex items-center justify-between text-xs text-[#CFC3AB]">
-              <span>
-                მფლობელი:{' '}
-                <strong className="text-[#F2E9D8]">
-                  {isSelectedMine
-                    ? 'თქვენ'
-                    : selectedRecord?.ownerName || 'არ ჰყავს (თავისუფალი)'}
-                </strong>
-              </span>
-              {selectedRecord && selectedRecord.ownerUid && (
-                <span className="font-numeric tabular-nums text-[11px] text-[#B8AA92]">
-                  შენობა: {selectedRecord.buildingsCount} · მეომარი/გლეხი:{' '}
-                  {selectedRecord.unitsCount}
-                </span>
-              )}
-            </div>
-
-            {/* Action Buttons */}
-            <div className="mt-3 flex flex-col gap-2">
-              {isSelectedMine ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onEnterMySector(selectedSector)}
-                  className="w-full py-2 px-3 rounded bg-[#C89B3C] hover:bg-[#D9AC4A] text-[#1A1612] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  <Castle className="w-4 h-4" />
-                  <span>ჩემს სამფლობელოში შესვლა</span>
-                </button>
-              ) : !isSelectedOccupiedByOther ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onClaimSector(selectedSector)}
-                  className="w-full py-2 px-3 rounded bg-[#4D7C0F] hover:bg-[#5E9415] text-[#F7FEE7] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  <Crown className="w-4 h-4" />
-                  <span>
-                    {mySectorId
-                      ? 'ამ სექციაში გადასახლება'
-                      : 'სამფლობელოს დაკავება და შესვლა'}
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    onLaunchRaid(selectedSector, [
-                      { moduleId: 'swordsman', count: 6 },
-                      { moduleId: 'archer', count: 4 },
-                      { moduleId: 'cavalry', count: 3 },
-                    ])
-                  }
-                  className="w-full py-2 px-3 rounded bg-[#9E2A2B] hover:bg-[#B83234] text-[#F2E9D8] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  <Swords className="w-4 h-4" />
-                  <span>ლაშქრობა / თავდასხმა (13 მეომარი)</span>
-                </button>
-              )}
-
-              {!isSelectedMine && !isSelectedOccupiedByOther && mySectorId && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    onLaunchRaid(selectedSector, [
-                      { moduleId: 'swordsman', count: 5 },
-                      { moduleId: 'archer', count: 3 },
-                      { moduleId: 'cavalry', count: 2 },
-                    ])
-                  }
-                  className="w-full py-1.5 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#DAC8A8]/20 text-[#E5D3A6] font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <Swords className="w-3.5 h-3.5 text-[#EF4444]" />
-                  <span>სასწავლო ლაშქრობა ამ სექციაზე</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Filter Tabs + Sector List */}
-          <div className="px-3 pt-2.5 pb-1.5 flex items-center gap-1 border-b border-[#DAC8A8]/12">
-            {(
-              [
-                ['all', 'კუთხე'],
-                ['mine', 'ჩემი'],
-                ['occupied', 'დაკავებული'],
-                ['free', 'თავისუფალი'],
-              ] as [SectorFilter, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setFilter(key)}
-                className={`flex-1 py-1 px-1.5 rounded text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                  filter === key
-                    ? 'bg-[#C89B3C] text-[#1A1612]'
-                    : 'bg-[#1B1814] text-[#B8AA92] hover:text-[#F2E9D8]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-            {filteredSectors.length === 0 ? (
-              <div className="text-center py-6 text-xs text-[#9C8F78]">
-                ამ ფილტრით სექცია არ მოიძებნა.
-              </div>
-            ) : (
-              filteredSectors.map((sector) => {
-                const rec = globalSectors[sector.id];
-                const mine =
-                  sector.id === mySectorId || rec?.ownerUid === currentUid;
-                const occupied = Boolean(rec?.ownerUid);
-                const reg = getRegionById(sector.regionId);
-                const isSel = sector.id === selectedSectorId;
-                return (
-                  <button
-                    key={sector.id}
-                    type="button"
-                    onClick={() => handleSelectSector(sector)}
-                    className={`w-full text-left px-3 py-2 rounded border transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-                      isSel
-                        ? 'bg-[#2E2820] border-[#C89B3C]'
-                        : 'bg-[#1B1814] border-[#DAC8A8]/12 hover:border-[#DAC8A8]/30'
+                <div className="flex items-center gap-3 text-xs">
+                  {selectedVillage.hasMajorRiver && (
+                    <span className="text-[#7DD3FC] flex items-center gap-1 font-semibold">
+                      <Waves className="w-3.5 h-3.5" />
+                      {selectedVillage.riverNames.join(', ')}
+                    </span>
+                  )}
+                  <span
+                    className={`font-numeric tabular-nums font-bold px-2.5 py-1 rounded border ${
+                      isVillageFull
+                        ? 'bg-[#5C1A1B] border-[#EF4444] text-[#FECACA]'
+                        : 'bg-[#1B1814] border-[#DAC8A8]/25 text-[#E5D3A6]'
                     }`}
                   >
+                    {isVillageFull ? 'სავსეა (100/100)' : `${villageOccupiedCount} / 100 სლოტი`}
+                  </span>
+                </div>
+              </div>
+
+              {isVillageFull && (
+                <div className="mt-2 px-3 py-1.5 rounded bg-[#5C1A1B]/70 border border-[#EF4444]/40 text-xs text-[#FECACA]">
+                  ეს სოფელი სავსეა (100/100) — ახალი მოთამაშე ვერ დაემატება. შეგიძლიათ აირჩიოთ სხვა სოფელი ან შეუტიოთ დაკავებულ ნაკვეთებს.
+                </div>
+              )}
+
+              {/* 10x10 Grid */}
+              <div className="mt-3 flex-1 grid grid-cols-10 gap-1 sm:gap-1.5 overflow-y-auto pr-1">
+                {Array.from({ length: VILLAGE_SLOT_CAPACITY }, (_, slotIdx) => {
+                  const slot = selectedVillageRegistry?.slots?.[String(slotIdx)];
+                  const plotSectorId = makeVillagePlotId(selectedVillage.id, slotIdx);
+                  const isMine =
+                    plotSectorId === mySectorId || slot?.ownerUid === currentUid;
+                  const isOccupied = Boolean(slot?.ownerUid);
+                  const isSel = selectedSlotIndex === slotIdx;
+
+                  let bgClass = 'bg-[#212D1C] hover:bg-[#2A3B23] border-[#65A30D]/40 text-[#D9F99D]';
+                  if (isMine) {
+                    bgClass = 'bg-[#0C3547] hover:bg-[#10465E] border-[#38BDF8] text-[#E0F2FE]';
+                  } else if (isOccupied) {
+                    bgClass = 'bg-[#45270C] hover:bg-[#5B3411] border-[#F59E0B]/60 text-[#FDE68A]';
+                  }
+
+                  return (
+                    <button
+                      key={slotIdx}
+                      type="button"
+                      onClick={() => setSelectedSlotIndex(slotIdx)}
+                      title={
+                        isMine
+                          ? `ნაკვეთი #${slotIdx + 1} · თქვენი სამფლობელო`
+                          : isOccupied
+                            ? `ნაკვეთი #${slotIdx + 1} · ${slot?.allianceKingdomName || slot?.kingdomName || slot?.ownerName}`
+                            : `ნაკვეთი #${slotIdx + 1} · თავისუფალი`
+                      }
+                      className={`min-h-[40px] rounded border flex flex-col items-center justify-center p-1 transition-all cursor-pointer ${bgClass} ${
+                        isSel ? 'ring-2 ring-[#F5D36C] scale-[1.03]' : ''
+                      }`}
+                    >
+                      <span className="font-numeric tabular-nums text-[11px] font-bold leading-none">
+                        #{slotIdx + 1}
+                      </span>
+                      <span className="text-[9px] truncate w-full text-center mt-0.5 opacity-90">
+                        {isMine
+                          ? 'თქვენ'
+                          : isOccupied
+                            ? slot?.ownerName?.slice(0, 6)
+                            : 'თავ.'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            /* LEVELS 1–4: Interactive Georgia SVG Map with Rivers, Bridges, Roads & Sovereignty */
+            <div className="w-full h-full max-w-[1080px] flex flex-col items-center justify-center relative">
+              <svg
+                viewBox="0 0 1000 520"
+                className="w-full h-full max-h-[73vh] drop-shadow-2xl select-none"
+                role="img"
+                aria-label="საქართველოს რუკა — მდინარეები, ხიდები და გზები"
+              >
+                <defs>
+                  <radialGradient id="atlasBg" cx="50%" cy="48%" r="65%">
+                    <stop offset="0%" stopColor="#26231D" />
+                    <stop offset="100%" stopColor="#141310" />
+                  </radialGradient>
+                  <linearGradient id="blackSea" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#152A36" stopOpacity="0.95" />
+                    <stop offset="70%" stopColor="#1B3544" stopOpacity="0.72" />
+                    <stop offset="100%" stopColor="#1B3544" stopOpacity="0" />
+                  </linearGradient>
+                </defs>
+
+                <rect
+                  x="10"
+                  y="10"
+                  width="980"
+                  height="500"
+                  rx="14"
+                  fill="url(#atlasBg)"
+                  stroke="#C89B3C"
+                  strokeOpacity="0.28"
+                  strokeWidth="1.5"
+                />
+
+                <path
+                  d="M 12 100 Q 110 140 168 188 Q 220 250 225 320 Q 225 400 200 450 L 12 450 Z"
+                  fill="url(#blackSea)"
+                />
+                <text
+                  x="78"
+                  y="310"
+                  fill="#6EA2BE"
+                  fillOpacity="0.58"
+                  fontSize="14"
+                  fontWeight="600"
+                  letterSpacing="1.5"
+                >
+                  შავი ზღვა
+                </text>
+
+                {/* 12 Historical Regions */}
+                {HIERARCHY_REGIONS.map((region) => {
+                  const isSelected = region.id === selectedRegionId;
+                  const regSov = resolveCascadeSovereignty(
+                    region.name,
+                    region.villageIds,
+                    villageRegistries,
+                    true,
+                  );
+                  const hasMine = region.id === myParsedPlot.region.id && Boolean(mySectorId);
+                  return (
+                    <g
+                      key={region.id}
+                      onClick={() => handleSelectRegion(region.id)}
+                      className="cursor-pointer transition-opacity"
+                    >
+                      <path
+                        d={region.path}
+                        fill={regSov.isMasked && regSov.color ? regSov.color : region.fill}
+                        fillOpacity={isSelected ? 0.94 : 0.74}
+                        stroke={
+                          isSelected
+                            ? '#F0C952'
+                            : hasMine
+                              ? '#38BDF8'
+                              : '#DAC8A8'
+                        }
+                        strokeOpacity={isSelected ? 1 : hasMine ? 0.85 : 0.35}
+                        strokeWidth={isSelected ? 2.6 : 1.2}
+                      />
+                    </g>
+                  );
+                })}
+
+                {/* Pre-Built Inter-Municipality Roads (3 Tiers) */}
+                {globalRoadEdges.map((edge) => {
+                  const strokeCol =
+                    edge.tier === 3
+                      ? '#F5D36C'
+                      : edge.tier === 2
+                        ? '#CBD5E1'
+                        : '#8B6D4B';
+                  const strokeW = edge.tier === 3 ? 2.3 : edge.tier === 2 ? 1.7 : 1.1;
+                  return (
+                    <line
+                      key={edge.id}
+                      x1={edge.fromX}
+                      y1={edge.fromY}
+                      x2={edge.toX}
+                      y2={edge.toY}
+                      stroke={strokeCol}
+                      strokeOpacity={edge.tier === 1 ? 0.42 : 0.78}
+                      strokeWidth={strokeW}
+                      strokeDasharray={edge.tier === 1 ? '3 3' : undefined}
+                      className="pointer-events-none"
+                    />
+                  );
+                })}
+
+                {/* 13 Major Georgian Rivers (Impassable without bridges) */}
+                {GEORGIA_RIVERS.map((river) => {
+                  const d = river.points
+                    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`)
+                    .join(' ');
+                  return (
+                    <g key={river.id} className="pointer-events-none">
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke="#0EA5E9"
+                        strokeOpacity="0.65"
+                        strokeWidth="2.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      {river.bridges.map((b, bIdx) => (
+                        <g key={`${river.id}_b_${bIdx}`}>
+                          <rect
+                            x={b.x - 4}
+                            y={b.y - 3}
+                            width={8}
+                            height={6}
+                            rx={1}
+                            fill="#B45309"
+                            stroke="#FDE68A"
+                            strokeWidth={0.9}
+                          />
+                          <title>{river.name} · {b.name}</title>
+                        </g>
+                      ))}
+                    </g>
+                  );
+                })}
+
+                {/* Region Names (at level 1, show Cascade Sovereignty Name while preserving original in tooltip/subtitle) */}
+                {HIERARCHY_REGIONS.map((region) => {
+                  const isSelected = region.id === selectedRegionId;
+                  const regSov = resolveCascadeSovereignty(
+                    region.name,
+                    region.villageIds,
+                    villageRegistries,
+                    true,
+                  );
+                  return (
+                    <g key={`${region.id}_lbl`} className="pointer-events-none">
+                      <text
+                        x={region.labelX}
+                        y={region.labelY}
+                        textAnchor="middle"
+                        fill={
+                          regSov.isMasked
+                            ? '#FEF08A'
+                            : isSelected
+                              ? '#F7E7B8'
+                              : '#E2D6BE'
+                        }
+                        fontSize={isSelected || regSov.isMasked ? '12.5' : '10.5'}
+                        fontWeight={isSelected || regSov.isMasked ? '700' : '600'}
+                        style={{
+                          paintOrder: 'stroke',
+                          stroke: '#14110E',
+                          strokeWidth: 3,
+                          strokeLinejoin: 'round',
+                        }}
+                      >
+                        {regSov.displayName}
+                      </text>
+                      {regSov.isMasked && (
+                        <text
+                          x={region.labelX}
+                          y={region.labelY + 12}
+                          textAnchor="middle"
+                          fill="#B8AA92"
+                          fontSize="8.5"
+                        >
+                          ({region.name})
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+
+                {/* Level 2+: Municipalities (from JSON lat/lon) */}
+                {municipalitiesInRegion.map((muni) => {
+                  const isSelMuni = muni.id === selectedMunicipalityId;
+                  const mSov = resolveCascadeSovereignty(
+                    muni.name,
+                    muni.villageIds,
+                    villageRegistries,
+                    true,
+                  );
+                  const isMyMuni = Boolean(mySectorId && myParsedPlot.municipality.id === muni.id);
+                  return (
+                    <g
+                      key={muni.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelectMunicipality(muni.id);
+                      }}
+                      className="cursor-pointer"
+                    >
+                      <circle
+                        cx={muni.x}
+                        cy={muni.y}
+                        r={isSelMuni ? 7 : isMyMuni ? 6 : 4.6}
+                        fill={
+                          isMyMuni
+                            ? '#38BDF8'
+                            : mSov.isMasked
+                              ? mSov.color ?? '#F59E0B'
+                              : '#E5D3A6'
+                        }
+                        stroke={isSelMuni ? '#F0C952' : '#161310'}
+                        strokeWidth={isSelMuni ? 2.2 : 1.3}
+                      />
+                      <text
+                        x={muni.x}
+                        y={muni.y - 10}
+                        textAnchor="middle"
+                        fill="#F7E7B8"
+                        fontSize="10"
+                        fontWeight="700"
+                        style={{
+                          paintOrder: 'stroke',
+                          stroke: '#14110E',
+                          strokeWidth: 2.5,
+                        }}
+                      >
+                        {mSov.displayName}
+                      </text>
+                      <title>
+                        {muni.name}
+                        {mSov.isMasked ? ` — ${mSov.displayName}` : ''}
+                        {muni.hasMajorRiver ? ` · მდინარე: ${muni.riverNames.join(', ')}` : ''}
+                      </title>
+                    </g>
+                  );
+                })}
+
+                {/* Level 4: Villages in selected Admin Unit */}
+                {level === 'village' &&
+                  villagesInUnit.map((v) => {
+                    const reg = villageRegistries[v.id];
+                    const occ = reg?.occupiedCount ?? 0;
+                    const full = occ >= VILLAGE_SLOT_CAPACITY;
+                    const isMine = Boolean(mySectorId && myParsedPlot.village.id === v.id);
+                    const isSel = v.id === selectedVillageId;
+                    return (
+                      <g
+                        key={v.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSelectVillage(v.id, true);
+                        }}
+                        className="cursor-pointer"
+                      >
+                        <circle
+                          cx={v.x}
+                          cy={v.y}
+                          r={isSel ? 7 : 5}
+                          fill={
+                            isMine
+                              ? '#38BDF8'
+                              : full
+                                ? '#EF4444'
+                                : occ > 0
+                                  ? '#F59E0B'
+                                  : '#86EFAC'
+                          }
+                          stroke="#14110E"
+                          strokeWidth={1.6}
+                        />
+                        <title>
+                          {v.name} · {occ}/100
+                        </title>
+                      </g>
+                    );
+                  })}
+              </svg>
+
+              {/* Map Legend */}
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-[#CFC3AB] bg-[#24201B]/90 border border-[#DAC8A8]/18 rounded px-3.5 py-1.5">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 bg-[#0EA5E9] inline-block" />
+                  მდინარე (გადაუვალია)
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-1.5 bg-[#B45309] border border-[#FDE68A] inline-block" />
+                  სტრატეგიული ხიდი
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 border-t border-dashed border-[#8B6D4B] inline-block" />
+                  გრუნტი
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 bg-[#CBD5E1] inline-block" />
+                  ქვაფენილი
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 bg-[#F5D36C] inline-block" />
+                  სამეფო გზა
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Hierarchy Navigator, Search, Sovereignty & Selected Plot Actions */}
+        <aside className="w-full lg:w-[390px] xl:w-[420px] bg-[#211D18] border-t lg:border-t-0 lg:border-l border-[#DAC8A8]/20 flex flex-col min-h-0 shrink-0">
+          {/* Search Bar */}
+          <div className="p-2.5 border-b border-[#DAC8A8]/15 bg-[#1B1814]">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#9C8F78] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="ძებნა: მხარე, მუნიციპალიტეტი, სოფელი..."
+                className="w-full min-h-[38px] pl-8 pr-3 py-1.5 rounded bg-[#161310] border border-[#DAC8A8]/20 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+              />
+            </div>
+          </div>
+
+          {searchResults ? (
+            /* Search Results */
+            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+              <div className="flex items-center justify-between text-xs text-[#B8AA92]">
+                <span>ძებნის შედეგები</span>
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="text-[#C89B3C] hover:underline cursor-pointer"
+                >
+                  გასუფთავება
+                </button>
+              </div>
+              {searchResults.regions.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => {
+                    handleSelectRegion(r.id);
+                    setSearchTerm('');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded bg-[#1B1814] hover:bg-[#2A241E] border border-[#DAC8A8]/15 text-xs cursor-pointer"
+                >
+                  <strong className="text-[#F7E7B8]">{r.name}</strong>
+                  <span className="text-[#9C8F78] ml-2">მხარე</span>
+                </button>
+              ))}
+              {searchResults.municipalities.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    handleSelectMunicipality(m.id);
+                    setSearchTerm('');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded bg-[#1B1814] hover:bg-[#2A241E] border border-[#DAC8A8]/15 text-xs cursor-pointer"
+                >
+                  <strong className="text-[#E5D3A6]">{m.name}</strong>
+                  <span className="text-[#9C8F78] ml-2">მუნიციპალიტეტი</span>
+                </button>
+              ))}
+              {searchResults.villages.map((v) => {
+                const occ = villageRegistries[v.id]?.occupiedCount ?? 0;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      handleSelectVillage(v.id, true);
+                      setSearchTerm('');
+                    }}
+                    className="w-full text-left px-3 py-2 rounded bg-[#1B1814] hover:bg-[#2A241E] border border-[#DAC8A8]/15 flex items-center justify-between gap-2 text-xs cursor-pointer"
+                  >
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#F2E9D8] truncate">
-                        {sector.name}
+                      <div className="font-semibold text-[#F2E9D8] truncate">
+                        {v.name}
                       </div>
                       <div className="text-[10px] text-[#9C8F78] truncate">
-                        {reg?.name} ·{' '}
-                        {mine
-                          ? 'თქვენი სამფლობელო'
-                          : occupied
-                            ? rec?.ownerName || 'ფეოდალი'
-                            : 'თავისუფალი მიწა'}
+                        {v.municipalityName} · {v.unitName}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {rec?.underRaid && (
-                        <Swords className="w-3.5 h-3.5 text-[#EF4444]" />
-                      )}
-                      {mine ? (
-                        <Crown className="w-3.5 h-3.5 text-[#38BDF8]" />
-                      ) : occupied ? (
-                        <Users className="w-3.5 h-3.5 text-[#F59E0B]" />
-                      ) : (
-                        <span className="text-[10px] text-[#86EFAC] font-semibold">
-                          თავისუფალი
-                        </span>
-                      )}
-                    </div>
+                    <span className="font-numeric tabular-nums text-[11px] text-[#86EFAC] shrink-0">
+                      {occ}/100
+                    </span>
                   </button>
                 );
-              })
-            )}
-          </div>
+              })}
+            </div>
+          ) : (
+            <>
+              {/* Current Context Summary + Selected Plot Action Card (when in Level 5) */}
+              <div className="p-3 border-b border-[#DAC8A8]/15 bg-[#27221C]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Compass className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                    <h2 className="font-display text-sm sm:text-base font-bold text-[#F2E9D8] truncate">
+                      {regionSovereignty.displayName}
+                    </h2>
+                  </div>
+                  <span className="text-[11px] text-[#C89B3C] font-semibold shrink-0">
+                    {selectedRegion.name}
+                  </span>
+                </div>
+                <div className="mt-2 grid grid-cols-3 gap-1.5 text-[11px] text-[#D7CCB6]">
+                  <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
+                    <Trees className="w-3 h-3 text-[#65A30D] shrink-0" />
+                    <span>ტყე ×{selectedRegion.biomeBias.forestBias.toFixed(1)}</span>
+                  </div>
+                  <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
+                    <Mountain className="w-3 h-3 text-[#A8A29E] shrink-0" />
+                    <span>ქვა ×{selectedRegion.biomeBias.quarryBias.toFixed(1)}</span>
+                  </div>
+                  <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
+                    <Crown className="w-3 h-3 text-[#EAB308] shrink-0" />
+                    <span>მადანი ×{selectedRegion.biomeBias.oreBias.toFixed(1)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {level === 'plots' && (
+                <div className="p-3 border-b border-[#DAC8A8]/15 bg-[#1B1814] space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[#B8AA92]">
+                        {selectedVillage.name} · ნაკვეთი #{selectedSlotIndex + 1}
+                      </div>
+                      <div className="text-sm font-bold text-[#F7E7B8] flex items-center gap-1.5 truncate">
+                        <Castle className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                        <span className="truncate">
+                          {isSelectedMine
+                            ? 'თქვენი სამფლობელო'
+                            : isSelectedOccupiedByOther
+                              ? selectedSlotEntry?.allianceKingdomName ||
+                                selectedSlotEntry?.kingdomName ||
+                                selectedSlotEntry?.ownerName ||
+                                selectedSectorRecord?.ownerName
+                              : 'თავისუფალი ნაკვეთი (128×128)'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Global Village Road Tier */}
+                  <div className="p-2 rounded bg-[#161310] border border-[#DAC8A8]/15 flex items-center justify-between gap-2 text-[11px]">
+                    <div>
+                      <div className="text-[#9C8F78]">სოფლებს შორის გზა:</div>
+                      <div className="font-semibold text-[#E5D3A6]">
+                        დონე {villageRoadTier} · {ROAD_TIER_LABELS[villageRoadTier]}
+                      </div>
+                    </div>
+                    {canUpgradeVillageRoad && villageRoadTier < 3 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          onUpgradeVillageRoad(
+                            selectedVillage.id,
+                            (villageRoadTier + 1) as RoadTier,
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded bg-[#2E2923] hover:bg-[#3B342C] border border-[#C89B3C]/45 text-[#F7E7B8] font-bold cursor-pointer"
+                      >
+                        გაუმჯობესება
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Action Buttons for Plot */}
+                  {isSelectedMine ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onEnterMySector(selectedSectorDef)}
+                      className="w-full min-h-[44px] py-2 px-3 rounded bg-[#C89B3C] hover:bg-[#D9AC4A] text-[#1A1612] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Castle className="w-4 h-4" />
+                      <span>ჩემს სამფლობელოში შესვლა</span>
+                    </button>
+                  ) : !isSelectedOccupiedByOther ? (
+                    <button
+                      type="button"
+                      disabled={busy || isVillageFull}
+                      onClick={() => onClaimSector(selectedSectorDef)}
+                      className="w-full min-h-[44px] py-2 px-3 rounded bg-[#4D7C0F] hover:bg-[#5E9415] text-[#F7FEE7] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Crown className="w-4 h-4" />
+                      <span>
+                        {isVillageFull
+                          ? 'სოფელი სავსეა (100/100)'
+                          : mySectorId
+                            ? 'ამ ნაკვეთზე გადასახლება'
+                            : 'ნაკვეთის დაკავება და შესვლა'}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        onLaunchRaid(selectedSectorDef, [
+                          { moduleId: 'swordsman', count: 6 },
+                          { moduleId: 'archer', count: 4 },
+                          { moduleId: 'cavalry', count: 3 },
+                        ])
+                      }
+                      className="w-full min-h-[44px] py-2 px-3 rounded bg-[#9E2A2B] hover:bg-[#B83234] text-[#F2E9D8] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Swords className="w-4 h-4" />
+                      <span>ლაშქრობა / თავდასხმა (13 მეომარი)</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Drilldown List for Current Level */}
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                {level === 'region' &&
+                  HIERARCHY_REGIONS.map((reg) => {
+                    const sov = resolveCascadeSovereignty(
+                      reg.name,
+                      reg.villageIds,
+                      villageRegistries,
+                      true,
+                    );
+                    const isSel = reg.id === selectedRegionId;
+                    return (
+                      <button
+                        key={reg.id}
+                        type="button"
+                        onClick={() => handleSelectRegion(reg.id)}
+                        className={`w-full min-h-[44px] text-left px-3 py-2 rounded border flex items-center justify-between gap-2 cursor-pointer ${
+                          isSel
+                            ? 'bg-[#2E2820] border-[#C89B3C]'
+                            : 'bg-[#1B1814] border-[#DAC8A8]/12 hover:border-[#DAC8A8]/30'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#F2E9D8] truncate">
+                            {sov.displayName}
+                          </div>
+                          <div className="text-[10px] text-[#9C8F78] truncate">
+                            {sov.isMasked ? `${reg.name} · ` : ''}
+                            {reg.municipalityIds.length} მუნიციპალიტეტი · {reg.villageIds.length} სოფელი
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                      </button>
+                    );
+                  })}
+
+                {level === 'municipality' &&
+                  municipalitiesInRegion.map((muni) => {
+                    const sov = resolveCascadeSovereignty(
+                      muni.name,
+                      muni.villageIds,
+                      villageRegistries,
+                      true,
+                    );
+                    const isSel = muni.id === selectedMunicipalityId;
+                    return (
+                      <button
+                        key={muni.id}
+                        type="button"
+                        onClick={() => handleSelectMunicipality(muni.id)}
+                        className={`w-full min-h-[44px] text-left px-3 py-2 rounded border flex items-center justify-between gap-2 cursor-pointer ${
+                          isSel
+                            ? 'bg-[#2E2820] border-[#C89B3C]'
+                            : 'bg-[#1B1814] border-[#DAC8A8]/12 hover:border-[#DAC8A8]/30'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#F2E9D8] truncate">
+                            {sov.displayName}
+                          </div>
+                          <div className="text-[10px] text-[#9C8F78] truncate">
+                            {sov.isMasked ? `${muni.name} · ` : ''}
+                            {muni.adminUnitIds.length} თემი · {muni.villageIds.length} სოფელი
+                            {muni.hasMajorRiver ? ` · მდ. ${muni.riverNames[0]}` : ''}
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                      </button>
+                    );
+                  })}
+
+                {level === 'unit' &&
+                  unitsInMunicipality.map((unit) => {
+                    const sov = resolveCascadeSovereignty(
+                      unit.name,
+                      unit.villageIds,
+                      villageRegistries,
+                      true,
+                    );
+                    const isSel = unit.id === selectedUnitId;
+                    return (
+                      <button
+                        key={unit.id}
+                        type="button"
+                        onClick={() => handleSelectUnit(unit.id)}
+                        className={`w-full min-h-[44px] text-left px-3 py-2 rounded border flex items-center justify-between gap-2 cursor-pointer ${
+                          isSel
+                            ? 'bg-[#2E2820] border-[#C89B3C]'
+                            : 'bg-[#1B1814] border-[#DAC8A8]/12 hover:border-[#DAC8A8]/30'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#F2E9D8] truncate">
+                            {sov.displayName}
+                          </div>
+                          <div className="text-[10px] text-[#9C8F78] truncate">
+                            {sov.isMasked ? `${unit.name} · ` : ''}
+                            {unit.villageIds.length} დასახლება
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                      </button>
+                    );
+                  })}
+
+                {(level === 'village' || level === 'plots') &&
+                  villagesInUnit.map((v) => {
+                    const reg = villageRegistries[v.id];
+                    const occ = reg?.occupiedCount ?? 0;
+                    const full = occ >= VILLAGE_SLOT_CAPACITY;
+                    const sov = resolveCascadeSovereignty(
+                      v.name,
+                      [v.id],
+                      villageRegistries,
+                      false,
+                    );
+                    const isSel = v.id === selectedVillageId;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => handleSelectVillage(v.id, true)}
+                        className={`w-full min-h-[44px] text-left px-3 py-2 rounded border flex items-center justify-between gap-2 cursor-pointer ${
+                          isSel
+                            ? 'bg-[#2E2820] border-[#C89B3C]'
+                            : 'bg-[#1B1814] border-[#DAC8A8]/12 hover:border-[#DAC8A8]/30'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#F2E9D8] truncate">
+                            {sov.displayName}
+                          </div>
+                          <div className="text-[10px] text-[#9C8F78] truncate">
+                            {sov.isMasked ? `${v.name} · ` : ''}
+                            გზა დონე {reg?.roadTier ?? 1}
+                            {v.hasMajorRiver ? ` · მდ. ${v.riverNames[0]}` : ''}
+                          </div>
+                        </div>
+                        <span
+                          className={`font-numeric tabular-nums text-[11px] font-bold shrink-0 ${
+                            full
+                              ? 'text-[#FCA5A5]'
+                              : occ > 0
+                                ? 'text-[#FDE68A]'
+                                : 'text-[#86EFAC]'
+                          }`}
+                        >
+                          {full ? 'სავსეა (100/100)' : `${occ}/100`}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+
+              {/* Footer Stats */}
+              <div className="p-2.5 border-t border-[#DAC8A8]/15 bg-[#1B1814] flex items-center justify-between text-[11px] text-[#B8AA92]">
+                <span className="flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5 text-[#C89B3C]" />
+                  დასახლებული სოფელი: <strong className="font-numeric tabular-nums text-[#F2E9D8]">{stats.activeVillages}</strong>
+                </span>
+                <span className="font-numeric tabular-nums">
+                  {stats.occupiedPlots} / {stats.totalSlots} ნაკვეთი
+                </span>
+              </div>
+            </>
+          )}
         </aside>
       </div>
     </div>

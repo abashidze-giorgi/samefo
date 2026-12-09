@@ -80,6 +80,10 @@ export interface RenderOptions {
     valid: boolean;
     label: string;
   } | null;
+  roadPreview?: {
+    action: 'build_or_upgrade' | 'delete';
+    valid: boolean;
+  } | null;
   editorMode: boolean;
   currentUid: string;
   selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
@@ -107,7 +111,7 @@ export function renderIsometricWorld(
   height: number,
   opts: RenderOptions,
 ): void {
-  const { snapshot, camera, selectedIds, hoverTile, placementPreview, editorMode, currentUid } = opts;
+  const { snapshot, camera, selectedIds, hoverTile, placementPreview, roadPreview, editorMode, currentUid } = opts;
   const params = snapshot.parameters;
   const mapW = snapshot.mapWidth;
   const mapH = snapshot.mapHeight;
@@ -135,10 +139,39 @@ export function renderIsometricWorld(
   const genConfig = params.mapGeneration;
   const regionId = snapshot.regionId;
 
-  // 3. Subtle placement footprint preview (ONLY when placing a building or in Admin Map Editor!)
-  if (hoverTile && (placementPreview || editorMode)) {
+  // 3. Subtle placement / road footprint preview
+  if (hoverTile && (placementPreview || roadPreview || editorMode)) {
     const fw = placementPreview ? placementPreview.footprintW : 1;
     const fh = placementPreview ? placementPreview.footprintH : 1;
+    const isRoadDelete = roadPreview?.action === 'delete';
+    const isValid = placementPreview
+      ? placementPreview.valid
+      : roadPreview
+        ? roadPreview.valid
+        : true;
+    const fillCol = roadPreview
+      ? isValid
+        ? isRoadDelete
+          ? 'rgba(239, 68, 68, 0.34)'
+          : 'rgba(218, 175, 58, 0.34)'
+        : 'rgba(220, 38, 38, 0.36)'
+      : placementPreview
+        ? placementPreview.valid
+          ? 'rgba(218, 175, 58, 0.30)'
+          : 'rgba(220, 38, 38, 0.38)'
+        : 'rgba(242, 233, 216, 0.16)';
+    const strokeCol = roadPreview
+      ? isValid
+        ? isRoadDelete
+          ? '#FCA5A5'
+          : '#F0C952'
+        : '#EF4444'
+      : placementPreview
+        ? placementPreview.valid
+          ? '#F0C952'
+          : '#EF4444'
+        : 'rgba(242, 233, 216, 0.72)';
+
     drawFootprintOutline(
       ctx,
       hoverTile.x,
@@ -148,16 +181,8 @@ export function renderIsometricWorld(
       camera,
       width,
       height,
-      placementPreview
-        ? placementPreview.valid
-          ? 'rgba(218, 175, 58, 0.30)'
-          : 'rgba(220, 38, 38, 0.38)'
-        : 'rgba(242, 233, 216, 0.16)',
-      placementPreview
-        ? placementPreview.valid
-          ? '#F0C952'
-          : '#EF4444'
-        : 'rgba(242, 233, 216, 0.72)',
+      fillCol,
+      strokeCol,
       2,
     );
   }
@@ -204,6 +229,30 @@ export function renderIsometricWorld(
         genConfig,
         regionId,
       );
+      if (terrain === 'river') {
+        const pos = gridToScreen(x, y, camera, width, height);
+        if (pos.sx >= -cullPad && pos.sx <= width + cullPad && pos.sy >= -cullPad && pos.sy <= height + cullPad) {
+          const shimmer = Math.sin(nowSec * 2.4 + x * 0.7 + y * 0.9) * 0.5 + 0.5;
+          ctx.fillStyle = `rgba(186, 230, 253, ${(0.08 + shimmer * 0.14).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(pos.sx + Math.sin(nowSec + y) * 3 * z, pos.sy, 10 * z, 2.5 * z, 0.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        continue;
+      }
+      if (terrain === 'bridge') {
+        const pos = gridToScreen(x, y, camera, width, height);
+        if (pos.sx >= -cullPad && pos.sx <= width + cullPad && pos.sy >= -cullPad && pos.sy <= height + cullPad) {
+          // Subtle timber corner posts for strategic bridges
+          ctx.fillStyle = '#4A321F';
+          ctx.fillRect(pos.sx - 12 * z, pos.sy - 8 * z, 2.4 * z, 6 * z);
+          ctx.fillRect(pos.sx + 10 * z, pos.sy - 6 * z, 2.4 * z, 6 * z);
+          ctx.fillStyle = '#D97706';
+          ctx.fillRect(pos.sx - 12 * z, pos.sy - 9 * z, 2.4 * z, 1.5 * z);
+          ctx.fillRect(pos.sx + 10 * z, pos.sy - 7 * z, 2.4 * z, 1.5 * z);
+        }
+        continue;
+      }
       if (
         terrain !== 'forest' &&
         terrain !== 'quarry' &&

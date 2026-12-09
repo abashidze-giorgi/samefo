@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Coins,
   Crosshair,
+  Eraser,
   Flag,
   FlaskConical,
   Hammer,
@@ -16,6 +17,7 @@ import {
   Pickaxe,
   Repeat,
   RotateCcw,
+  Route,
   Scale,
   ScrollText,
   Shield,
@@ -64,6 +66,7 @@ import {
   getTechBonusTotal,
   hasNonZeroResources,
   MARKET_TRADE_QUANTITIES,
+  ROAD_BUILD_COSTS,
   resolveDiplomaticRelation,
   UNIT_STANCE_LABELS,
 } from '../core/parameters.ts';
@@ -89,9 +92,11 @@ interface BottomRtsHudProps {
   currentPlayer: PlayerState | undefined;
   selectedEntities: EntityInstance[];
   pendingBuildModuleId: string | null;
+  pendingRoadAction: 'build_or_upgrade' | 'delete' | null;
   pendingRallyBuildingId: string | null;
   pendingPatrolMode: boolean;
   onStartBuildPlacement: (buildingModuleId: string | null) => void;
+  onStartRoadAction: (action: 'build_or_upgrade' | 'delete' | null) => void;
   onStartRallyPlacement: (buildingEntityId: string | null) => void;
   onStartPatrolPlacement: (active: boolean) => void;
   onResetRallyPoint: (buildingEntityId: string) => void;
@@ -459,9 +464,11 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   currentPlayer,
   selectedEntities,
   pendingBuildModuleId,
+  pendingRoadAction,
   pendingRallyBuildingId,
   pendingPatrolMode,
   onStartBuildPlacement,
+  onStartRoadAction,
   onStartRallyPlacement,
   onStartPatrolPlacement,
   onResetRallyPoint,
@@ -1038,6 +1045,27 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
           </button>
         </div>
       )}
+      {pendingRoadAction && !activeBuildParam && !pendingRallyBuildingId && (
+        <div className="pointer-events-auto flex items-center gap-2 px-3 py-1 bg-[#282012]/95 border border-[#E5C169] text-[11px] text-[#F7DC8C] shadow">
+          {pendingRoadAction === 'delete' ? (
+            <Eraser className="w-3.5 h-3.5 shrink-0 text-[#FCA5A5]" />
+          ) : (
+            <Route className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span>
+            {pendingRoadAction === 'delete'
+              ? 'დააწკაპუნეთ მოთამაშის გაყვანილ გზაზე წასაშლელად (საწყისი გზა დაცულია)'
+              : 'დააწკაპუნეთ რუკაზე გზის დაგებისთვის / გასაუმჯობესებლად'}
+          </span>
+          <button
+            type="button"
+            onClick={() => onStartRoadAction(null)}
+            className="ml-1 px-1.5 py-0.5 bg-black/50 hover:bg-black/80 border border-[#C89B3C]/60 text-[#F4E9D2] cursor-pointer"
+          >
+            გაუქმება
+          </button>
+        </div>
+      )}
       {pendingRallyBuildingId && !activeBuildParam && (
         <div className="pointer-events-auto flex items-center gap-2 px-3 py-1 bg-[#282012]/95 border border-[#F2C94C] text-[11px] text-[#F7DC8C] shadow">
           <Flag className="w-3.5 h-3.5 shrink-0" />
@@ -1368,8 +1396,53 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                   })}
                 </div>
 
-                {/* Row 3 utility actions for peasants (Return Cargo + Stop + 2-step Kill) */}
+                {/* Row 3 utility actions for peasants (Roads + Return Cargo + Stop + 2-step Kill) */}
                 <div className="flex items-center justify-end gap-1.5">
+                  <CossacksIconTile
+                    ariaLabel="გზის დაგება და გაუმჯობესება"
+                    active={pendingRoadAction === 'build_or_upgrade'}
+                    tooltip={{
+                      id: 'worker_road_build',
+                      title: 'გზის დაგება / გაუმჯობესება',
+                      subtitle: '3 დონე (+25% → +50% → +80%)',
+                      description:
+                        'დააწკაპუნეთ უჯრაზე გრუნტის გზის (+25%) დასაგებად ან არსებული გზის ქვაფენილად (+50%) და სამეფო შარაგზად (+80%) გასაუმჯობესებლად.',
+                      costs: formatResourceCost(ROAD_BUILD_COSTS.road_dirt, params),
+                      stats: [
+                        { label: 'გრუნტი', value: '5 ხე · 10 ქვა' },
+                        { label: 'ქვაფენილი', value: '10 ხე · 20 ქვა' },
+                        { label: 'სამეფო', value: '35 ქვა · 15 ოქრო' },
+                      ],
+                    }}
+                    onHoverTooltip={handleHoverTooltip}
+                    onExecute={() =>
+                      onStartRoadAction(
+                        pendingRoadAction === 'build_or_upgrade'
+                          ? null
+                          : 'build_or_upgrade',
+                      )
+                    }
+                  >
+                    <Route className="w-5 h-5 text-[#E5C169]" />
+                  </CossacksIconTile>
+                  <CossacksIconTile
+                    ariaLabel="გზის წაშლა"
+                    active={pendingRoadAction === 'delete'}
+                    tooltip={{
+                      id: 'worker_road_delete',
+                      title: 'გზის წაშლა',
+                      description:
+                        'შლის მხოლოდ მოთამაშის გაყვანილ გზებს (რესურსი არ ბრუნდება). რუკაზე თავიდანვე არსებული გზები დაცულია.',
+                    }}
+                    onHoverTooltip={handleHoverTooltip}
+                    onExecute={() =>
+                      onStartRoadAction(
+                        pendingRoadAction === 'delete' ? null : 'delete',
+                      )
+                    }
+                  >
+                    <Eraser className="w-5 h-5 text-[#FCA5A5]" />
+                  </CossacksIconTile>
                   {workersWithCargo.length > 0 && (
                     <CossacksIconTile
                       ariaLabel="ტვირთის ჩაბარება"

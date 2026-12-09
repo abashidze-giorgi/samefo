@@ -1,5 +1,5 @@
 {
-  "version": 12,
+  "version": 13,
   "general": {
     "gameTitle": "სამეფო",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
@@ -223,6 +223,56 @@
       "speedModifierPercent": -10,
       "attackModifierPercent": 0,
       "defenseModifierPercent": 10,
+      "buildable": false,
+      "gatherResource": null,
+      "gatherAmount": 0
+    },
+    "road_dirt": {
+      "id": "road_dirt",
+      "name": "გრუნტის ვიწრო გზა",
+      "speedModifierPercent": 25,
+      "attackModifierPercent": 0,
+      "defenseModifierPercent": -5,
+      "buildable": false,
+      "gatherResource": null,
+      "gatherAmount": 0
+    },
+    "road_cobble": {
+      "id": "road_cobble",
+      "name": "ქვაფენილის გზა",
+      "speedModifierPercent": 50,
+      "attackModifierPercent": 0,
+      "defenseModifierPercent": 0,
+      "buildable": false,
+      "gatherResource": null,
+      "gatherAmount": 0
+    },
+    "road_royal": {
+      "id": "road_royal",
+      "name": "სამეფო გზა",
+      "speedModifierPercent": 80,
+      "attackModifierPercent": 5,
+      "defenseModifierPercent": 0,
+      "buildable": false,
+      "gatherResource": null,
+      "gatherAmount": 0
+    },
+    "river": {
+      "id": "river",
+      "name": "მდინარე",
+      "speedModifierPercent": -100,
+      "attackModifierPercent": -20,
+      "defenseModifierPercent": -20,
+      "buildable": false,
+      "gatherResource": null,
+      "gatherAmount": 0
+    },
+    "bridge": {
+      "id": "bridge",
+      "name": "ხიდი",
+      "speedModifierPercent": 15,
+      "attackModifierPercent": 0,
+      "defenseModifierPercent": 5,
       "buildable": false,
       "gatherResource": null,
       "gatherAmount": 0

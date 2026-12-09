@@ -49,6 +49,9 @@ import {
   getSpawnCenter,
   isDepletableTerrain,
   isOreDepositTerrain,
+  isPreBuiltRoadTile,
+  isRiverTerrain,
+  isRoadTerrain,
   normalizeTerrainType,
   tileKey,
 } from '../core/map/defaultTerrain.ts';
@@ -57,6 +60,9 @@ import {
   DEFAULT_SECTOR_ID,
   getSectorById,
 } from '../core/map/georgiaGlobalMap.ts';
+import { resolveHierarchyContextForSector } from '../core/map/georgiaHierarchy.ts';
+import { normalizePrincipalityId } from '../game/spritePathResolver.ts';
+import { ROAD_BUILD_COSTS } from '../core/parameters.ts';
 import { calculateCost } from '../core/actions/cost.action.ts';
 import { calculateBuildDuration } from '../core/actions/build.action.ts';
 import { calculateSpeed } from '../core/actions/speed.action.ts';
@@ -85,6 +91,7 @@ export class WorldSimulationEngine {
   private paused = false;
   private speed = 1;
   private sectorId: string;
+  private sectorName: string;
   private regionId: GlobalRegionId;
   private estateOwnerUid: string | null = null;
   private estateOwnerName: string | null = null;
@@ -97,6 +104,7 @@ export class WorldSimulationEngine {
   private activeRaid: ActiveRaidInfo | null = null;
   private bootstrapped = false;
   private hydratedFromSave = false;
+  private pathFlowCache = new Map<string, Int16Array>();
 
   constructor(
     initialParams?: GameParameters,
@@ -105,8 +113,10 @@ export class WorldSimulationEngine {
   ) {
     this.parameters = sanitizeParameters(initialParams ?? getDefaultParameters());
     this.sectorId = sectorId;
-    this.regionId = regionId;
+    const hCtx = resolveHierarchyContextForSector(sectorId);
+    this.regionId = regionId ?? hCtx.region.id ?? DEFAULT_REGION_ID;
     const secDef = getSectorById(sectorId);
+    this.sectorName = secDef.name || sectorId;
     this.mapSeed = secDef.defaultSeed || this.parameters.mapGeneration.seed || 1011;
   }
 
@@ -132,6 +142,7 @@ export class WorldSimulationEngine {
       this.mapSeed,
       this.parameters.mapGeneration,
       this.regionId,
+      this.sectorId,
     );
   }
 
@@ -141,6 +152,7 @@ export class WorldSimulationEngine {
       paused: this.paused,
       speed: this.speed,
       sectorId: this.sectorId,
+      sectorName: this.sectorName,
       regionId: this.regionId,
       estateOwnerUid: this.estateOwnerUid,
       estateOwnerName: this.estateOwnerName,
@@ -169,6 +181,7 @@ export class WorldSimulationEngine {
 
     this.sectorId = saved.sectorId || this.sectorId;
     this.regionId = saved.regionId || this.regionId;
+    this.sectorName = saved.sectorName || this.sectorName;
     this.estateOwnerUid = saved.ownerUid;
     this.estateOwnerName = saved.ownerName || 'ფეოდალი';
     if (Number.isFinite(saved.mapSeed) && saved.mapSeed > 0) {
@@ -180,6 +193,7 @@ export class WorldSimulationEngine {
       cleanOverrides[k] = normalizeTerrainType(v);
     }
     this.terrainOverrides = cleanOverrides;
+    this.pathFlowCache.clear();
 
     const cleanReserves: Record<string, number> = {};
     for (const [k, v] of Object.entries(saved.tileReserves ?? {})) {
@@ -193,14 +207,16 @@ export class WorldSimulationEngine {
       this.parameters.general.mapWidth,
       this.parameters.general.mapHeight,
     );
+    const hCtx = resolveHierarchyContextForSector(this.sectorId);
     this.players[saved.ownerUid] = {
       uid: saved.ownerUid,
       displayName: saved.ownerName || 'ფეოდალი',
+      kingdomName: saved.kingdomName || undefined,
+      allianceId: saved.allianceId ?? null,
+      allianceName: saved.allianceName ?? null,
+      allianceKingdomName: saved.allianceKingdomName ?? null,
       color: saved.houseColor || this.parameters.factions.playerHouseColors[0] || '#9E2A2B',
-      regionalStyle:
-        this.regionId ??
-        this.parameters.general.defaultRegionalStyle ??
-        'adjara',
+      regionalStyle: normalizePrincipalityId(hCtx.village.styleId || this.regionId),
       isAdmin: false,
       connected: false,
       resources: {
@@ -256,6 +272,12 @@ export class WorldSimulationEngine {
     displayName: string,
     email: string,
     emailVerified: boolean,
+    identity?: {
+      kingdomName?: string;
+      allianceId?: string | null;
+      allianceName?: string | null;
+      allianceKingdomName?: string | null;
+    },
   ): { player: PlayerState; isNew: boolean } {
     const isAdmin = this.isAdminCredentials(email, emailVerified);
     if (!this.estateOwnerUid) {
@@ -267,6 +289,12 @@ export class WorldSimulationEngine {
     if (existing) {
       existing.connected = true;
       existing.displayName = displayName || existing.displayName;
+      if (identity?.kingdomName !== undefined) existing.kingdomName = identity.kingdomName;
+      if (identity?.allianceId !== undefined) existing.allianceId = identity.allianceId;
+      if (identity?.allianceName !== undefined) existing.allianceName = identity.allianceName;
+      if (identity?.allianceKingdomName !== undefined) {
+        existing.allianceKingdomName = identity.allianceKingdomName;
+      }
       existing.isAdmin = isAdmin;
       if (this.estateOwnerUid === uid) {
         this.estateOwnerName = existing.displayName;
@@ -278,15 +306,17 @@ export class WorldSimulationEngine {
     const colors = this.parameters.factions.playerHouseColors;
     const color = colors[playerIndex % colors.length] || '#9E2A2B';
     const spawn = this.pickSpawnPoint(playerIndex);
+    const hCtx = resolveHierarchyContextForSector(this.sectorId);
 
     const player: PlayerState = {
       uid,
       displayName: displayName || 'ფეოდალი',
+      kingdomName: identity?.kingdomName || undefined,
+      allianceId: identity?.allianceId ?? null,
+      allianceName: identity?.allianceName ?? null,
+      allianceKingdomName: identity?.allianceKingdomName ?? null,
       color,
-      regionalStyle:
-        this.regionId ??
-        this.parameters.general.defaultRegionalStyle ??
-        'adjara',
+      regionalStyle: normalizePrincipalityId(hCtx.village.styleId || this.regionId),
       isAdmin,
       connected: true,
       resources: createStartingResources(this.parameters),
@@ -316,6 +346,7 @@ export class WorldSimulationEngine {
       this.parameters.general.mapWidth,
       this.parameters.general.mapHeight,
     );
+    const hCtx = resolveHierarchyContextForSector(this.sectorId);
 
     const existing = this.players[attackerUid];
     if (existing) {
@@ -329,10 +360,7 @@ export class WorldSimulationEngine {
         uid: attackerUid,
         displayName: attackerName || 'ლაშქარი',
         color: this.parameters.factions.enemyColor || '#DC2626',
-        regionalStyle:
-          this.regionId ??
-          this.parameters.general.defaultRegionalStyle ??
-          'adjara',
+        regionalStyle: normalizePrincipalityId(hCtx.village.styleId || this.regionId),
         isAdmin,
         connected: true,
         resources: createStartingResources(this.parameters),
@@ -483,6 +511,7 @@ export class WorldSimulationEngine {
       params: this.parameters,
       mapSeed: this.mapSeed,
       regionId: this.regionId,
+      sectorId: this.sectorId,
     });
   }
 
@@ -681,6 +710,7 @@ export class WorldSimulationEngine {
 
     const isClear = (cx: number, cy: number): boolean => {
       if (cx < 0.15 || cy < 0.15 || cx > maxW - 0.15 || cy > maxH - 0.15) return false;
+      if (isRiverTerrain(this.terrainAt(Math.round(cx), Math.round(cy)))) return false;
       if (this.findBlockingBuilding(cx, cy)) return false;
       for (const other of Object.values(this.entities)) {
         if (
@@ -919,10 +949,10 @@ export class WorldSimulationEngine {
       ownerUid: element.faction === 'admin' ? element.createdBy : element.faction,
       ownerName,
       faction,
-      regionalStyle:
-        this.regionId ??
-        this.parameters.general.defaultRegionalStyle ??
-        'adjara',
+      regionalStyle: normalizePrincipalityId(
+        resolveHierarchyContextForSector(this.sectorId).village.styleId ||
+          this.regionId,
+      ),
       color,
       gender:
         element.gender === 'male' || element.gender === 'female'
@@ -956,6 +986,7 @@ export class WorldSimulationEngine {
       this.parameters = sanitizeParameters(parameters);
     }
     this.terrainOverrides = { ...terrainOverrides };
+    this.pathFlowCache.clear();
 
     // Remove stale permanent elements not in the incoming Firestore list
     const incomingIds = new Set(elements.map((e) => `perm_${e.id}`));
@@ -999,9 +1030,42 @@ export class WorldSimulationEngine {
     }
 
     switch (cmd.type) {
+      case 'player:update_identity': {
+        const cleanName = (cmd.displayName ?? '').trim().slice(0, 48);
+        const cleanKingdom = (cmd.kingdomName ?? '').trim().slice(0, 64);
+        if (cleanName) {
+          player.displayName = cleanName;
+        }
+        if (cleanKingdom) {
+          player.kingdomName = cleanKingdom;
+        }
+        if (cmd.allianceId !== undefined) player.allianceId = cmd.allianceId;
+        if (cmd.allianceName !== undefined) player.allianceName = cmd.allianceName;
+        if (cmd.allianceKingdomName !== undefined) {
+          player.allianceKingdomName = cmd.allianceKingdomName;
+        }
+        if (this.estateOwnerUid === senderUid) {
+          this.estateOwnerName = player.displayName;
+        }
+        for (const ent of Object.values(this.entities)) {
+          if (ent.ownerUid === senderUid) {
+            ent.ownerName = player.displayName;
+          }
+        }
+        return { ok: true, notice: 'მმართველისა და სამეფოს სახელი განახლდა.' };
+      }
+
       case 'command:move': {
-        const tx = clamp(cmd.targetX, 0, this.parameters.general.mapWidth - 1);
-        const ty = clamp(cmd.targetY, 0, this.parameters.general.mapHeight - 1);
+        const rawTx = clamp(cmd.targetX, 0, this.parameters.general.mapWidth - 1);
+        const rawTy = clamp(cmd.targetY, 0, this.parameters.general.mapHeight - 1);
+        const passable = this.findNearestPassableTile(Math.round(rawTx), Math.round(rawTy));
+        const tx = isRiverTerrain(this.terrainAt(Math.round(rawTx), Math.round(rawTy)))
+          ? passable.x
+          : rawTx;
+        const ty = isRiverTerrain(this.terrainAt(Math.round(rawTx), Math.round(rawTy)))
+          ? passable.y
+          : rawTy;
+
         const validUnits = cmd.unitIds
           .map((id) => this.entities[id])
           .filter(
@@ -1016,8 +1080,13 @@ export class WorldSimulationEngine {
           const row = Math.floor(idx / cols);
           const ox = validUnits.length > 1 ? (col - (cols - 1) / 2) * formationStep : 0;
           const oy = validUnits.length > 1 ? (row - Math.floor((validUnits.length - 1) / cols) / 2) * formationStep : 0;
-          const destX = clamp(tx + ox, 0.2, this.parameters.general.mapWidth - 1.2);
-          const destY = clamp(ty + oy, 0.2, this.parameters.general.mapHeight - 1.2);
+          let destX = clamp(tx + ox, 0.2, this.parameters.general.mapWidth - 1.2);
+          let destY = clamp(ty + oy, 0.2, this.parameters.general.mapHeight - 1.2);
+          if (isRiverTerrain(this.terrainAt(Math.round(destX), Math.round(destY)))) {
+            const snapped = this.findNearestPassableTile(Math.round(destX), Math.round(destY));
+            destX = snapped.x;
+            destY = snapped.y;
+          }
           unit.targetX = destX;
           unit.targetY = destY;
           unit.stanceAnchor = { x: destX, y: destY };
@@ -1025,6 +1094,86 @@ export class WorldSimulationEngine {
         return validUnits.length > 0
           ? { ok: true }
           : { ok: false, error: 'აირჩიეთ თქვენი იუნიტი გადასაადგილებლად.' };
+      }
+
+      case 'command:manage_road': {
+        const w = this.parameters.general.mapWidth;
+        const h = this.parameters.general.mapHeight;
+        const gx = Math.round(clamp(cmd.gridX, 0, w - 1));
+        const gy = Math.round(clamp(cmd.gridY, 0, h - 1));
+        const key = tileKey(gx, gy);
+        const curTerrain = this.terrainAt(gx, gy);
+
+        if (cmd.action === 'delete') {
+          if (
+            isPreBuiltRoadTile(
+              gx,
+              gy,
+              w,
+              h,
+              this.mapSeed,
+              this.parameters.mapGeneration,
+              this.regionId,
+              this.sectorId,
+            )
+          ) {
+            return {
+              ok: false,
+              error: 'საწყისი გზის წაშლა შეუძლებელია — შეგიძლიათ მხოლოდ გააუმჯობესოთ.',
+            };
+          }
+          if (!isRoadTerrain(curTerrain) || !this.terrainOverrides[key]) {
+            return { ok: false, error: 'ამ უჯრაზე მოთამაშის დაგებული გზა არ არის.' };
+          }
+          delete this.terrainOverrides[key];
+          this.pathFlowCache.clear();
+          return {
+            ok: true,
+            notice: 'გზა დაშლილია (რესურსების დაბრუნების გარეშე).',
+          };
+        }
+
+        // build_or_upgrade
+        if (this.findBlockingBuilding(gx, gy)) {
+          return { ok: false, error: 'შენობაზე გზის დაგება შეუძლებელია.' };
+        }
+
+        let nextRoad: 'road_dirt' | 'road_cobble' | 'road_royal' | null = null;
+        if (curTerrain === 'plain' || curTerrain === 'hill') {
+          nextRoad = 'road_dirt';
+        } else if (curTerrain === 'road_dirt') {
+          nextRoad = 'road_cobble';
+        } else if (curTerrain === 'road_cobble') {
+          nextRoad = 'road_royal';
+        } else if (curTerrain === 'road_royal') {
+          return { ok: false, error: 'გზა უკვე მაქსიმალურ (სამეფო) დონეზეა.' };
+        } else {
+          return {
+            ok: false,
+            error: 'ამ რელიეფზე გზის დაგება ან გაუმჯობესება შეუძლებელია.',
+          };
+        }
+
+        const cost = ROAD_BUILD_COSTS[nextRoad];
+        if (!canAfford(player.resources, cost)) {
+          return { ok: false, error: 'არასაკმარისი რესურსები გზისთვის.' };
+        }
+        player.resources = subtractResources(player.resources, cost);
+        this.terrainOverrides[key] = nextRoad;
+        this.pathFlowCache.clear();
+        this.pushEffect({
+          fromX: gx,
+          fromY: gy,
+          toX: gx,
+          toY: gy,
+          damage: 0,
+          kind: 'build',
+          label: this.parameters.terrain[nextRoad]?.name,
+        });
+        return {
+          ok: true,
+          notice: `${this.parameters.terrain[nextRoad]?.name ?? nextRoad} დაგებულია.`,
+        };
       }
 
       case 'command:stop': {
@@ -2174,6 +2323,7 @@ export class WorldSimulationEngine {
           normalized[k] = normalizeTerrainType(v);
         }
         this.terrainOverrides = normalized;
+        this.pathFlowCache.clear();
         return { ok: true };
       }
 
@@ -2216,6 +2366,7 @@ export class WorldSimulationEngine {
         this.parameters.mapGeneration.seed = nextSeed;
         this.terrainOverrides = {};
         this.tileReserves = {};
+        this.pathFlowCache.clear();
         // Re-center owner spawn inside new clearing if map size changed
         const spawn = getSpawnCenter(
           this.parameters.general.mapWidth,
@@ -3410,11 +3561,17 @@ export class WorldSimulationEngine {
           const bx = clamp(b.x + nx * push, 0.15, maxW - 0.15);
           const by = clamp(b.y + ny * push, 0.15, maxH - 0.15);
 
-          if (!this.findBlockingBuilding(ax, ay)) {
+          if (
+            !this.findBlockingBuilding(ax, ay) &&
+            !isRiverTerrain(this.terrainAt(Math.round(ax), Math.round(ay)))
+          ) {
             a.x = ax;
             a.y = ay;
           }
-          if (!this.findBlockingBuilding(bx, by)) {
+          if (
+            !this.findBlockingBuilding(bx, by) &&
+            !isRiverTerrain(this.terrainAt(Math.round(bx), Math.round(by)))
+          ) {
             b.x = bx;
             b.y = by;
           }
@@ -3433,6 +3590,111 @@ export class WorldSimulationEngine {
     return null;
   }
 
+  private findNearestPassableTile(tx: number, ty: number): { x: number; y: number } {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    const cx = Math.max(0, Math.min(w - 1, tx));
+    const cy = Math.max(0, Math.min(h - 1, ty));
+    if (!isRiverTerrain(this.terrainAt(cx, cy))) {
+      return { x: cx, y: cy };
+    }
+    for (let r = 1; r <= 10; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          if (!isRiverTerrain(this.terrainAt(nx, ny))) {
+            return { x: nx, y: ny };
+          }
+        }
+      }
+    }
+    return { x: cx, y: cy };
+  }
+
+  private segmentCrossesRiver(x0: number, y0: number, x1: number, y1: number): boolean {
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    const steps = Math.max(1, Math.ceil(dist * 2.2));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const sx = Math.round(x0 + (x1 - x0) * t);
+      const sy = Math.round(y0 + (y1 - y0) * t);
+      if (isRiverTerrain(this.terrainAt(sx, sy))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private getFlowFieldTo(goalX: number, goalY: number): Int16Array {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    const gx = Math.max(0, Math.min(w - 1, goalX));
+    const gy = Math.max(0, Math.min(h - 1, goalY));
+    const cacheKey = `${gx},${gy}`;
+    const existing = this.pathFlowCache.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+
+    const distField = new Int16Array(w * h);
+    distField.fill(-1);
+    const queue = new Uint16Array(w * h);
+    let head = 0;
+    let tail = 0;
+
+    const startIdx = gy * w + gx;
+    distField[startIdx] = 0;
+    queue[tail++] = startIdx;
+
+    const dirs: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [1, 1],
+      [1, -1],
+      [-1, 1],
+      [-1, -1],
+    ];
+
+    while (head < tail) {
+      const curIdx = queue[head++];
+      const cx = curIdx % w;
+      const cy = Math.floor(curIdx / w);
+      const nextDist = distField[curIdx] + 1;
+
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const nIdx = ny * w + nx;
+        if (distField[nIdx] !== -1) continue;
+        if (isRiverTerrain(this.terrainAt(nx, ny))) continue;
+        if (dx !== 0 && dy !== 0) {
+          // Prevent diagonal corner-cutting across river tiles
+          if (
+            isRiverTerrain(this.terrainAt(cx + dx, cy)) ||
+            isRiverTerrain(this.terrainAt(cx, cy + dy))
+          ) {
+            continue;
+          }
+        }
+        distField[nIdx] = nextDist;
+        queue[tail++] = nIdx;
+      }
+    }
+
+    if (this.pathFlowCache.size >= 24) {
+      const oldest = this.pathFlowCache.keys().next().value;
+      if (oldest) this.pathFlowCache.delete(oldest);
+    }
+    this.pathFlowCache.set(cacheKey, distField);
+    return distField;
+  }
+
   private moveUnitToward(
     unit: EntityInstance,
     destX: number,
@@ -3440,7 +3702,6 @@ export class WorldSimulationEngine {
     terrain: TerrainType,
     dt: number,
   ): boolean {
-    // If the destination itself is inside a building's tight walls, clamp it cleanly outside
     const destBlocker = this.findBlockingBuilding(destX, destY);
     if (destBlocker) {
       const stand = this.getExteriorStandPoint(unit.x, unit.y, destBlocker, 0.18, unit.id);
@@ -3448,19 +3709,70 @@ export class WorldSimulationEngine {
       destY = stand.y;
     }
 
-    const dx = destX - unit.x;
-    const dy = destY - unit.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist <= 0.14) {
-      if (!this.findBlockingBuilding(destX, destY)) {
+    if (isRiverTerrain(this.terrainAt(Math.round(destX), Math.round(destY)))) {
+      const snapped = this.findNearestPassableTile(Math.round(destX), Math.round(destY));
+      destX = snapped.x;
+      destY = snapped.y;
+    }
+
+    let stepTargetX = destX;
+    let stepTargetY = destY;
+
+    // If a river blocks straight-line movement, follow cached bridge flow-field waypoint
+    if (this.segmentCrossesRiver(unit.x, unit.y, destX, destY)) {
+      const w = this.parameters.general.mapWidth;
+      const h = this.parameters.general.mapHeight;
+      const field = this.getFlowFieldTo(Math.round(destX), Math.round(destY));
+      const ux = Math.max(0, Math.min(w - 1, Math.round(unit.x)));
+      const uy = Math.max(0, Math.min(h - 1, Math.round(unit.y)));
+      let bestX = ux;
+      let bestY = uy;
+      let bestDist = field[uy * w + ux];
+      if (bestDist < 0) bestDist = 30000;
+
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = ux + dx;
+          const ny = uy + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const d = field[ny * w + nx];
+          if (d >= 0 && d < bestDist) {
+            if (dx !== 0 && dy !== 0) {
+              if (
+                isRiverTerrain(this.terrainAt(ux + dx, uy)) ||
+                isRiverTerrain(this.terrainAt(ux, uy + dy))
+              ) {
+                continue;
+              }
+            }
+            bestDist = d;
+            bestX = nx;
+            bestY = ny;
+          }
+        }
+      }
+      if (bestX !== ux || bestY !== uy) {
+        stepTargetX = bestX;
+        stepTargetY = bestY;
+      }
+    }
+
+    const finalDx = destX - unit.x;
+    const finalDy = destY - unit.y;
+    const finalDist = Math.hypot(finalDx, finalDy);
+    if (finalDist <= 0.14) {
+      if (
+        !this.findBlockingBuilding(destX, destY) &&
+        !isRiverTerrain(this.terrainAt(Math.round(destX), Math.round(destY)))
+      ) {
         unit.x = destX;
         unit.y = destY;
       }
       return true;
     }
 
-    // If destination is already occupied by a stationary unit and we're right beside it, settle cleanly without oscillating
-    if (dist <= this.getUnitSpacingRadius(unit.moduleId) * 1.15) {
+    if (finalDist <= this.getUnitSpacingRadius(unit.moduleId) * 1.15) {
       const destOccupied = Object.values(this.entities).some(
         (other) =>
           other.id !== unit.id &&
@@ -3476,9 +3788,16 @@ export class WorldSimulationEngine {
       }
     }
 
+    const dx = stepTargetX - unit.x;
+    const dy = stepTargetY - unit.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= 0.01) {
+      return false;
+    }
+
     const speedRes = calculateSpeed({
       unit,
-      terrain,
+      terrain: isRiverTerrain(terrain) ? 'bridge' : terrain,
       researchedTechs: this.players[unit.ownerUid]?.researchedTechs ?? [],
       params: this.parameters,
     });
@@ -3487,35 +3806,45 @@ export class WorldSimulationEngine {
     const maxH = this.parameters.general.mapHeight - 1;
 
     const candX = clamp(
-      stepDist >= dist ? destX : unit.x + (dx / dist) * stepDist,
+      stepDist >= dist ? stepTargetX : unit.x + (dx / dist) * stepDist,
       0,
       maxW,
     );
     const candY = clamp(
-      stepDist >= dist ? destY : unit.y + (dy / dist) * stepDist,
+      stepDist >= dist ? stepTargetY : unit.y + (dy / dist) * stepDist,
       0,
       maxH,
     );
 
+    const candRiver = isRiverTerrain(this.terrainAt(Math.round(candX), Math.round(candY)));
     const blocker = this.findBlockingBuilding(candX, candY);
-    if (!blocker) {
+    if (!blocker && !candRiver) {
       unit.x = candX;
       unit.y = candY;
-      return stepDist >= dist;
+      return stepTargetX === destX && stepTargetY === destY && stepDist >= finalDist;
     }
 
-    // Slide smoothly around building exterior walls (try X-axis only, then Y-axis only, else eject)
-    if (!this.findBlockingBuilding(candX, unit.y) && Math.abs(candX - unit.x) > 0.005) {
+    // Slide smoothly around building exterior walls or riverbanks
+    if (
+      !this.findBlockingBuilding(candX, unit.y) &&
+      !isRiverTerrain(this.terrainAt(Math.round(candX), Math.round(unit.y))) &&
+      Math.abs(candX - unit.x) > 0.005
+    ) {
       unit.x = candX;
       return false;
     }
-    if (!this.findBlockingBuilding(unit.x, candY) && Math.abs(candY - unit.y) > 0.005) {
+    if (
+      !this.findBlockingBuilding(unit.x, candY) &&
+      !isRiverTerrain(this.terrainAt(Math.round(unit.x), Math.round(candY))) &&
+      Math.abs(candY - unit.y) > 0.005
+    ) {
       unit.y = candY;
       return false;
     }
 
-    // Push cleanly outside if overlapping
-    this.pushUnitOutsideBuilding(unit, blocker, 0.18);
+    if (blocker) {
+      this.pushUnitOutsideBuilding(unit, blocker, 0.18);
+    }
     return false;
   }
 

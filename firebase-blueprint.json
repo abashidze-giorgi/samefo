@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Basic profile for an authenticated Feodalebi player (non-PII public profile).",
+      "description": "Profile and one-time identity state for an authenticated Feodalebi player (non-PII).",
       "type": "object",
       "properties": {
         "uid": {
@@ -15,10 +15,33 @@
           "minLength": 1,
           "maxLength": 80
         },
+        "playerNameChanged": {
+          "type": "boolean"
+        },
+        "kingdomName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "kingdomNameChanged": {
+          "type": "boolean"
+        },
         "houseColor": {
           "type": "string",
           "maxLength": 16,
           "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "allianceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "allianceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "allianceKingdomName": {
+          "type": "string",
+          "maxLength": 80
         },
         "createdAt": {
           "type": "string",
@@ -29,7 +52,191 @@
           "format": "date-time"
         }
       },
-      "required": ["uid", "displayName", "houseColor", "createdAt", "updatedAt"]
+      "required": [
+        "uid",
+        "displayName",
+        "playerNameChanged",
+        "kingdomName",
+        "kingdomNameChanged",
+        "houseColor",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Alliance": {
+      "title": "Alliance",
+      "description": "Feudal alliance (ალიანსი) with shared kingdom title and banner color.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "kingdomName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "leaderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leaderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "memberCount": {
+          "type": "number"
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kingdomName",
+        "leaderUid",
+        "leaderName",
+        "color",
+        "memberCount",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AllianceMember": {
+      "title": "AllianceMember",
+      "description": "Membership record within an alliance subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "kingdomName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["leader", "member"]
+        },
+        "joinedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "kingdomName", "role", "joinedAtMs", "createdAt", "updatedAt"]
+    },
+    "VillageRegistry": {
+      "title": "VillageRegistry",
+      "description": "100-slot registry and global road tier state for a Georgian village.",
+      "type": "object",
+      "properties": {
+        "villageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "regionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "municipalityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "villageName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "occupiedCount": {
+          "type": "number"
+        },
+        "roadTier": {
+          "type": "number"
+        },
+        "slots": {
+          "type": "object"
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "villageId",
+        "regionId",
+        "municipalityId",
+        "unitId",
+        "villageName",
+        "occupiedCount",
+        "roadTier",
+        "slots",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "WorldMapMeta": {
       "title": "WorldMapMeta",
@@ -172,13 +379,13 @@
     },
     "GlobalSector": {
       "title": "GlobalSector",
-      "description": "Public ownership summary of a Georgian global map sector (non-PII).",
+      "description": "Public ownership summary of a village plot on the Global Map of Georgia (non-PII).",
       "type": "object",
       "properties": {
         "sectorId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 80,
+          "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "regionId": {
@@ -187,6 +394,13 @@
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "villageId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "slotIndex": {
+          "type": "number"
+        },
         "ownerUid": {
           "type": "string",
           "maxLength": 128
@@ -194,6 +408,22 @@
         "ownerName": {
           "type": "string",
           "minLength": 1,
+          "maxLength": 80
+        },
+        "kingdomName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "allianceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "allianceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "allianceKingdomName": {
+          "type": "string",
           "maxLength": 80
         },
         "ownerColor": {
@@ -226,13 +456,13 @@
     },
     "PlayerEstate": {
       "title": "PlayerEstate",
-      "description": "Serialized individual 128x128 local estate snapshot stored per sector for owner persistence and live raid hydration.",
+      "description": "Serialized individual 128x128 local estate snapshot stored per village plot for owner persistence and live raid hydration.",
       "type": "object",
       "properties": {
         "sectorId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 80,
+          "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "regionId": {
@@ -282,7 +512,19 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Non-PII player profile documents scoped strictly to the owner."
+      "description": "Player profile and one-time name/kingdom rename locks scoped strictly to the owner."
+    },
+    "/alliances/{allianceId}": {
+      "schema": { "$ref": "#/entities/Alliance" },
+      "description": "Feudal alliances with shared kingdom name; readable by signed-in players, writable by leader/admin."
+    },
+    "/alliances/{allianceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/AllianceMember" },
+      "description": "Members belonging to an alliance; validated against parent alliance document."
+    },
+    "/villages/{villageId}": {
+      "schema": { "$ref": "#/entities/VillageRegistry" },
+      "description": "100-slot settlement registries and road upgrade state for all Georgian villages."
     },
     "/worldMaps/{mapId}": {
       "schema": { "$ref": "#/entities/WorldMapMeta" },
@@ -298,7 +540,7 @@
     },
     "/globalSectors/{sectorId}": {
       "schema": { "$ref": "#/entities/GlobalSector" },
-      "description": "Global Map of Georgia estate sector ownership registry; readable by signed-in players, claimable/updatable by sector owner or admin."
+      "description": "Global Map of Georgia plot ownership registry; readable by signed-in players, claimable/updatable by sector owner or admin."
     },
     "/estates/{sectorId}": {
       "schema": { "$ref": "#/entities/PlayerEstate" },

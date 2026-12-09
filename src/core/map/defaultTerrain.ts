@@ -5,6 +5,7 @@ import type {
   TerrainType,
 } from '../types.ts';
 import { getRegionById } from './georgiaGlobalMap.ts';
+import { resolveHierarchyContextForSector } from './georgiaHierarchy.ts';
 
 export function tileKey(x: number, y: number): string {
   return `${x},${y}`;
@@ -23,6 +24,25 @@ export function isDepletableTerrain(t: TerrainType | string): boolean {
   return t === 'forest' || t === 'quarry';
 }
 
+export function isRoadTerrain(t: TerrainType | string): boolean {
+  return t === 'road_dirt' || t === 'road_cobble' || t === 'road_royal';
+}
+
+export function isRiverTerrain(t: TerrainType | string): boolean {
+  return t === 'river';
+}
+
+export function isBridgeTerrain(t: TerrainType | string): boolean {
+  return t === 'bridge';
+}
+
+export function getRoadTier(t: TerrainType | string): 0 | 1 | 2 | 3 {
+  if (t === 'road_dirt') return 1;
+  if (t === 'road_cobble') return 2;
+  if (t === 'road_royal') return 3;
+  return 0;
+}
+
 export function normalizeTerrainType(t: string | undefined): TerrainType {
   if (
     t === 'plain' ||
@@ -31,7 +51,12 @@ export function normalizeTerrainType(t: string | undefined): TerrainType {
     t === 'quarry' ||
     t === 'gold_deposit' ||
     t === 'coal_deposit' ||
-    t === 'iron_deposit'
+    t === 'iron_deposit' ||
+    t === 'road_dirt' ||
+    t === 'road_cobble' ||
+    t === 'road_royal' ||
+    t === 'river' ||
+    t === 'bridge'
   ) {
     return t;
   }
@@ -41,7 +66,7 @@ export function normalizeTerrainType(t: string | undefined): TerrainType {
   return 'plain';
 }
 
-const CODE_TO_TERRAIN: TerrainType[] = [
+export const CODE_TO_TERRAIN: TerrainType[] = [
   'plain',
   'forest',
   'hill',
@@ -49,9 +74,14 @@ const CODE_TO_TERRAIN: TerrainType[] = [
   'gold_deposit',
   'coal_deposit',
   'iron_deposit',
+  'road_dirt',
+  'road_cobble',
+  'road_royal',
+  'river',
+  'bridge',
 ];
 
-const TERRAIN_TO_CODE: Record<TerrainType, number> = {
+export const TERRAIN_TO_CODE: Record<TerrainType, number> = {
   plain: 0,
   forest: 1,
   hill: 2,
@@ -59,6 +89,11 @@ const TERRAIN_TO_CODE: Record<TerrainType, number> = {
   gold_deposit: 4,
   coal_deposit: 5,
   iron_deposit: 6,
+  road_dirt: 7,
+  road_cobble: 8,
+  road_royal: 9,
+  river: 10,
+  bridge: 11,
 };
 
 export function hash2D(ix: number, iy: number, seed: number): number {
@@ -142,10 +177,32 @@ interface CachedTerrainGrid {
   width: number;
   height: number;
   grid: Uint8Array;
+  preBuiltRoadMask: Uint8Array;
 }
 
 const gridCache = new Map<string, CachedTerrainGrid>();
 const MAX_CACHED_GRIDS = 12;
+
+function hasMajorRiverForLocation(
+  regionId?: GlobalRegionId,
+  sectorId?: string,
+): boolean {
+  if (sectorId) {
+    const ctx = resolveHierarchyContextForSector(sectorId);
+    if (ctx.village) return ctx.village.hasMajorRiver;
+  }
+  if (!regionId) return false;
+  return (
+    regionId === 'tbilisi' ||
+    regionId === 'shida_kartli' ||
+    regionId === 'kvemo_kartli' ||
+    regionId === 'samegrelo_zemo_svaneti' ||
+    regionId === 'samegrelo' ||
+    regionId === 'imereti' ||
+    regionId === 'kakheti' ||
+    regionId === 'mtskheta_mtianeti'
+  );
+}
 
 function buildGenSignature(
   width: number,
@@ -153,12 +210,15 @@ function buildGenSignature(
   seed: number,
   gen: MapGenerationConfig,
   regionId?: GlobalRegionId,
+  sectorId?: string,
 ): string {
+  const hasRiver = hasMajorRiverForLocation(regionId, sectorId) ? 'r1' : 'r0';
   return [
     width,
     height,
     seed,
     regionId ?? 'adjara',
+    hasRiver,
     gen.starterClearingRadius,
     gen.forestClusters.minCount,
     gen.forestClusters.maxCount,
@@ -182,41 +242,37 @@ function buildGenSignature(
 }
 
 export function getSpawnCenter(width: number, height: number): { x: number; y: number } {
-  // Primary estate owner spawns in a spacious, scenic clearing near NW-center
   const margin = Math.max(8, Math.min(20, Math.floor(Math.min(width, height) * 0.18)));
   return { x: margin, y: margin };
 }
 
 export function getRaidEntryPoint(width: number, height: number): { x: number; y: number } {
-  // Attacking raid armies enter near the opposite SE frontier
   const margin = Math.max(6, Math.min(14, Math.floor(Math.min(width, height) * 0.12)));
   return { x: width - margin - 1, y: height - margin - 1 };
 }
 
-/**
- * Generates (and caches) a balanced, uncrowded Cossacks-style Georgian estate map
- * using configurable Min-Max cluster counts and sizes.
- * Supports 128x128 (16,384 tiles) in ~1-2ms with O(1) subsequent lookups.
- */
-export function getBaseTerrainGrid(
+function buildOrGetCachedEntry(
   width: number,
   height: number,
   seed?: number,
   genConfig?: MapGenerationConfig,
   regionId?: GlobalRegionId,
-): Uint8Array {
+  sectorId?: string,
+): CachedTerrainGrid {
   const cfg = genConfig ?? DEFAULT_MAP_GENERATION;
   const effectiveSeed = seed ?? cfg.seed ?? 1011;
-  const sig = buildGenSignature(width, height, effectiveSeed, cfg, regionId);
+  const sig = buildGenSignature(width, height, effectiveSeed, cfg, regionId, sectorId);
   const existing = gridCache.get(sig);
   if (existing) {
-    return existing.grid;
+    return existing;
   }
 
   const grid = new Uint8Array(width * height); // 0 = plain
+  const preBuiltRoadMask = new Uint8Array(width * height); // 1 = initial pre-built dirt road
   const rng = createRng(effectiveSeed);
   const region = getRegionById(regionId);
   const bias = region.biomeBias;
+  const hasRiver = hasMajorRiverForLocation(regionId, sectorId);
 
   const setTile = (x: number, y: number, code: number) => {
     if (x < 0 || y < 0 || x >= width || y >= height) return;
@@ -238,7 +294,6 @@ export function getBaseTerrainGrid(
     return false;
   };
 
-  // Helper: organic random-walk cluster grower (produces natural groves, hills, quarries)
   const growCluster = (
     startX: number,
     startY: number,
@@ -278,7 +333,6 @@ export function getBaseTerrainGrid(
     }
   };
 
-  // Helper: place clean 2x2 ore deposit vein with breathing room around it
   const place2x2Deposit = (px: number, py: number, code: number): boolean => {
     if (px < 3 || py < 3 || px >= width - 4 || py >= height - 4) return false;
     for (let dy = -2; dy <= 3; dy++) {
@@ -287,7 +341,7 @@ export function getBaseTerrainGrid(
         const cy = py + dy;
         if (isInProtectedClearing(cx, cy)) return false;
         const existingCode = getTile(cx, cy);
-        if (existingCode >= 3) return false; // keep deposits & quarries separated
+        if (existingCode >= 3) return false;
       }
     }
     setTile(px, py, code);
@@ -297,15 +351,13 @@ export function getBaseTerrainGrid(
     return true;
   };
 
-  // Scale cluster count softly if admin picked a smaller map (e.g., 48x48 vs 128x128)
   const areaScale = Math.max(0.25, Math.min(2.5, (width * height) / (128 * 128)));
-
   const scaledCount = (minC: number, maxC: number, biomeMult: number): number => {
     const raw = randInt(rng, minC, maxC);
     return Math.max(1, Math.round(raw * biomeMult * Math.sqrt(areaScale)));
   };
 
-  // 1. Hills (smooth scenic elevation)
+  // 1. Hills
   const hillCount = scaledCount(
     cfg.hillClusters.minCount,
     cfg.hillClusters.maxCount,
@@ -318,7 +370,7 @@ export function getBaseTerrainGrid(
     growCluster(cx, cy, sz, TERRAIN_TO_CODE.hill, false);
   }
 
-  // 2. Forests (distinct Cossacks-style groves leaving generous sunlit meadows between them)
+  // 2. Forests
   const forestCount = scaledCount(
     cfg.forestClusters.minCount,
     cfg.forestClusters.maxCount,
@@ -331,7 +383,7 @@ export function getBaseTerrainGrid(
     growCluster(cx, cy, sz, TERRAIN_TO_CODE.forest, true);
   }
 
-  // 3. Stone Quarries (compact limestone pockets)
+  // 3. Stone Quarries
   const quarryCount = scaledCount(
     cfg.quarryClusters.minCount,
     cfg.quarryClusters.maxCount,
@@ -344,7 +396,7 @@ export function getBaseTerrainGrid(
     growCluster(cx, cy, sz, TERRAIN_TO_CODE.quarry, true);
   }
 
-  // 4. Ore Deposits (scarce strategic 2x2 veins for gold, iron, coal)
+  // 4. Ore Deposits
   const placeOreGroup = (minC: number, maxC: number, code: number) => {
     const target = scaledCount(minC, maxC, bias.oreBias);
     let placed = 0;
@@ -360,12 +412,11 @@ export function getBaseTerrainGrid(
   placeOreGroup(cfg.ironDeposits.minCount, cfg.ironDeposits.maxCount, TERRAIN_TO_CODE.iron_deposit);
   placeOreGroup(cfg.coalDeposits.minCount, cfg.coalDeposits.maxCount, TERRAIN_TO_CODE.coal_deposit);
 
-  // 5. Guaranteed balanced starter cluster right outside the owner's spawn clearing
+  // 5. Guaranteed balanced starter cluster right outside owner's spawn clearing
   const sx = spawn.x;
   const sy = spawn.y;
   const ring = clearingR + 2;
 
-  // Nearby starter grove (north-east of spawn)
   growCluster(
     Math.min(width - 5, sx + ring),
     Math.max(3, sy - Math.floor(clearingR * 0.45)),
@@ -373,7 +424,6 @@ export function getBaseTerrainGrid(
     TERRAIN_TO_CODE.forest,
     false,
   );
-  // Nearby starter quarry (south-west of spawn)
   growCluster(
     Math.max(3, sx - Math.floor(clearingR * 0.45)),
     Math.min(height - 5, sy + ring),
@@ -382,7 +432,6 @@ export function getBaseTerrainGrid(
     false,
   );
 
-  // Guaranteed 1 coal, 1 iron, 1 gold 2x2 vein at comfortable mid-range distance from spawn
   const force2x2 = (px: number, py: number, code: number) => {
     const cx = Math.max(3, Math.min(width - 5, px));
     const cy = Math.max(3, Math.min(height - 5, py));
@@ -395,36 +444,140 @@ export function getBaseTerrainGrid(
   force2x2(sx + 3, sy + ring + 1, TERRAIN_TO_CODE.iron_deposit);
   force2x2(sx + ring + 3, sy + ring + 2, TERRAIN_TO_CODE.gold_deposit);
 
-  // Ensure immediate spawn clearing & raid entry clearing stay 100% open flat plain
-  for (let y = Math.max(0, sy - clearingR); y <= Math.min(height - 1, sy + clearingR); y++) {
-    for (let x = Math.max(0, sx - clearingR); x <= Math.min(width - 1, sx + clearingR); x++) {
-      if (Math.hypot(x - sx, y - sy) <= clearingR - 0.5) {
+  // 6. Major Georgian River (if river-adjacent municipality/region) — completely divides the valley edge-to-edge
+  const riverTiles = new Uint8Array(width * height);
+  if (hasRiver && width >= 40 && height >= 40) {
+    let prevCenterX = Math.round(width * 0.72);
+    for (let y = 0; y < height; y++) {
+      const wave = Math.sin(y * 0.085 + (effectiveSeed % 9)) * 4.2;
+      const cx = Math.max(
+        Math.round(width * 0.16),
+        Math.min(Math.round(width * 0.86), Math.round(width * 0.74 - y * 0.44 + wave)),
+      );
+      const minX = Math.min(prevCenterX, cx) - 1;
+      const maxX = Math.max(prevCenterX, cx) + 1;
+      for (let x = Math.max(0, minX); x <= Math.min(width - 1, maxX); x++) {
+        // Keep river outside immediate spawn & raid clearing
+        if (Math.hypot(x - sx, y - sy) > clearingR + 2 && Math.hypot(x - raidEntry.x, y - raidEntry.y) > 7) {
+          riverTiles[y * width + x] = 1;
+          setTile(x, y, TERRAIN_TO_CODE.river);
+        }
+      }
+      prevCenterX = cx;
+    }
+  }
+
+  // 7. Pre-Built Initial Narrow Dirt Roads ('road_dirt') + Strategic Bridges across River
+  const paintRoadLine = (x0: number, y0: number, x1: number, y1: number) => {
+    const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1) * 2;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const px = Math.round(x0 + (x1 - x0) * t);
+      const py = Math.round(y0 + (y1 - y0) * t);
+      // 2-tile wide road track with slight natural curve
+      for (let dy = 0; dy <= 1; dy++) {
+        for (let dx = 0; dx <= 1; dx++) {
+          const rx = px + dx;
+          const ry = py + dy;
+          if (rx < 0 || ry < 0 || rx >= width || ry >= height) continue;
+          // Preserve inner spawn center so Darbazi & starter houses have unobstructed meadow
+          if (Math.hypot(rx - sx, ry - sy) < Math.max(4, clearingR - 3)) continue;
+          if (riverTiles[ry * width + rx] === 1) {
+            // Convert river intersection + 1-tile neighbors into a crisp 3-tile strategic bridge deck
+            for (let by = ry - 1; by <= ry + 1; by++) {
+              for (let bx = rx - 1; bx <= rx + 1; bx++) {
+                if (bx >= 0 && by >= 0 && bx < width && by < height && riverTiles[by * width + bx] === 1) {
+                  setTile(bx, by, TERRAIN_TO_CODE.bridge);
+                }
+              }
+            }
+          } else {
+            const cur = getTile(rx, ry);
+            // Don't overwrite ore deposits or bridges
+            if (
+              cur !== TERRAIN_TO_CODE.bridge &&
+              cur !== TERRAIN_TO_CODE.gold_deposit &&
+              cur !== TERRAIN_TO_CODE.iron_deposit &&
+              cur !== TERRAIN_TO_CODE.coal_deposit
+            ) {
+              setTile(rx, ry, TERRAIN_TO_CODE.road_dirt);
+              preBuiltRoadMask[ry * width + rx] = 1;
+            }
+          }
+        }
+      }
+    }
+  };
+
+  // Main arterial road skirting right past starter clearing -> crossing center -> raid frontier
+  const way1X = Math.min(width - 6, sx + clearingR - 1);
+  const way1Y = Math.min(height - 6, sy + clearingR - 1);
+  const midX = Math.round(width * 0.52);
+  const midY = Math.round(height * 0.52);
+  const endX = Math.max(6, raidEntry.x - 4);
+  const endY = Math.max(6, raidEntry.y - 4);
+
+  paintRoadLine(0, way1Y, way1X, way1Y);
+  paintRoadLine(way1X, way1Y, midX, midY);
+  paintRoadLine(midX, midY, endX, endY);
+  paintRoadLine(endX, endY, width - 1, endY);
+
+  // Secondary cross-trade road (SW <-> NE)
+  paintRoadLine(Math.round(width * 0.18), height - 1, midX, midY);
+  paintRoadLine(midX, midY, Math.round(width * 0.86), 0);
+
+  // Clear inner spawn & raid clearings (leaving prebuilt road along outer clearing ring intact)
+  for (let y = Math.max(0, sy - (clearingR - 3)); y <= Math.min(height - 1, sy + (clearingR - 3)); y++) {
+    for (let x = Math.max(0, sx - (clearingR - 3)); x <= Math.min(width - 1, sx + (clearingR - 3)); x++) {
+      if (Math.hypot(x - sx, y - sy) <= clearingR - 3.5) {
         setTile(x, y, 0);
+        preBuiltRoadMask[y * width + x] = 0;
       }
     }
   }
-  for (
-    let y = Math.max(0, raidEntry.y - 6);
-    y <= Math.min(height - 1, raidEntry.y + 6);
-    y++
-  ) {
-    for (
-      let x = Math.max(0, raidEntry.x - 6);
-      x <= Math.min(width - 1, raidEntry.x + 6);
-      x++
-    ) {
-      if (Math.hypot(x - raidEntry.x, y - raidEntry.y) <= 5.5) {
-        setTile(x, y, 0);
+  for (let y = Math.max(0, raidEntry.y - 4); y <= Math.min(height - 1, raidEntry.y + 4); y++) {
+    for (let x = Math.max(0, raidEntry.x - 4); x <= Math.min(width - 1, raidEntry.x + 4); x++) {
+      if (Math.hypot(x - raidEntry.x, y - raidEntry.y) <= 3.8) {
+        if (getTile(x, y) !== TERRAIN_TO_CODE.road_dirt && getTile(x, y) !== TERRAIN_TO_CODE.bridge) {
+          setTile(x, y, 0);
+        }
       }
     }
   }
 
+  const entry: CachedTerrainGrid = { sig, width, height, grid, preBuiltRoadMask };
   if (gridCache.size >= MAX_CACHED_GRIDS) {
     const oldestKey = gridCache.keys().next().value;
     if (oldestKey) gridCache.delete(oldestKey);
   }
-  gridCache.set(sig, { sig, width, height, grid });
-  return grid;
+  gridCache.set(sig, entry);
+  return entry;
+}
+
+export function getBaseTerrainGrid(
+  width: number,
+  height: number,
+  seed?: number,
+  genConfig?: MapGenerationConfig,
+  regionId?: GlobalRegionId,
+  sectorId?: string,
+): Uint8Array {
+  return buildOrGetCachedEntry(width, height, seed, genConfig, regionId, sectorId).grid;
+}
+
+export function isPreBuiltRoadTile(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  seed?: number,
+  genConfig?: MapGenerationConfig,
+  regionId?: GlobalRegionId,
+  sectorId?: string,
+): boolean {
+  if (x < 0 || y < 0 || x >= width || y >= height) return false;
+  const entry = buildOrGetCachedEntry(width, height, seed, genConfig, regionId, sectorId);
+  return entry.preBuiltRoadMask[y * width + x] === 1;
 }
 
 export function getBaseTerrainAt(
@@ -435,9 +588,10 @@ export function getBaseTerrainAt(
   seed?: number,
   genConfig?: MapGenerationConfig,
   regionId?: GlobalRegionId,
+  sectorId?: string,
 ): TerrainType {
   if (x < 0 || y < 0 || x >= width || y >= height) return 'plain';
-  const grid = getBaseTerrainGrid(width, height, seed, genConfig, regionId);
+  const grid = getBaseTerrainGrid(width, height, seed, genConfig, regionId, sectorId);
   const code = grid[y * width + x] ?? 0;
   return CODE_TO_TERRAIN[code] ?? 'plain';
 }
@@ -451,19 +605,16 @@ export function getEffectiveTerrainAt(
   seed?: number,
   genConfig?: MapGenerationConfig,
   regionId?: GlobalRegionId,
+  sectorId?: string,
 ): TerrainType {
   const key = tileKey(x, y);
   const raw = overrides[key];
   if (raw !== undefined) {
     return normalizeTerrainType(raw);
   }
-  return getBaseTerrainAt(x, y, width, height, seed, genConfig, regionId);
+  return getBaseTerrainAt(x, y, width, height, seed, genConfig, regionId, sectorId);
 }
 
-/**
- * Deterministic initial reserve for a depletable forest or quarry tile,
- * drawn cleanly inside the admin-configured [min..max] range.
- */
 export function getInitialTileReserve(
   x: number,
   y: number,
@@ -486,9 +637,6 @@ export function getInitialTileReserve(
   return 0;
 }
 
-/**
- * Returns remaining reserve on a tile (checks delta map first, else deterministic initial reserve).
- */
 export function getRemainingTileReserve(
   x: number,
   y: number,
