@@ -99,6 +99,13 @@ interface BottomRtsHudProps {
   onUpgradeBuilding: (buildingEntityId: string) => void;
   onReseedFarm: (buildingEntityId: string) => void;
   onResearchTech: (buildingEntityId: string, techId: string) => void;
+  onCancelBuildingAction: (args: {
+    buildingEntityId: string;
+    action: 'train' | 'upgrade' | 'research' | 'reseed';
+    unitModuleId?: string;
+    techId?: string;
+    count?: number;
+  }) => void;
   onMarketTrade: (
     buildingEntityId: string,
     sellResourceId: ResourceId,
@@ -248,6 +255,7 @@ interface CossacksIconTileProps {
   tooltip: ActionTooltipData;
   onHoverTooltip: (tip: ActionTooltipData | null, pinned?: boolean) => void;
   onExecute: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onCancel?: (shiftKey: boolean) => void;
   disabled?: boolean;
   locked?: boolean;
   active?: boolean;
@@ -263,13 +271,14 @@ interface CossacksIconTileProps {
 
 /**
  * Cossacks-authentic square icon button (>=48x48px touch target) supporting:
- * - Desktop: Hover shows rich tooltip banner immediately; Left click executes.
- * - Touch: Quick tap executes; Long-press (~280ms) opens rich tooltip banner without firing click.
+ * - Desktop: Hover shows rich tooltip banner; Left click executes/queues; Right click cancels active progress/queue (Shift+Right cancels 5).
+ * - Touch: Quick tap executes/queues; Long-press cancels active progress/queue (without tooltip), or opens tooltip when idle.
  */
 const CossacksIconTile: React.FC<CossacksIconTileProps> = ({
   tooltip,
   onHoverTooltip,
   onExecute,
+  onCancel,
   disabled = false,
   locked = false,
   active = false,
@@ -284,6 +293,8 @@ const CossacksIconTile: React.FC<CossacksIconTileProps> = ({
 }) => {
   const longPressTimerRef = useRef<number | null>(null);
   const longPressFiredRef = useRef(false);
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
 
   const clearLongPress = useCallback(() => {
     if (longPressTimerRef.current != null) {
@@ -298,10 +309,17 @@ const CossacksIconTile: React.FC<CossacksIconTileProps> = ({
     longPressFiredRef.current = false;
     if (e.pointerType === 'touch' || e.pointerType === 'pen') {
       clearLongPress();
-      longPressTimerRef.current = window.setTimeout(() => {
-        longPressFiredRef.current = true;
-        onHoverTooltip(tooltip, true);
-      }, 280);
+      if (onCancel) {
+        longPressTimerRef.current = window.setTimeout(() => {
+          longPressFiredRef.current = true;
+          onCancelRef.current?.(false);
+        }, 420);
+      } else {
+        longPressTimerRef.current = window.setTimeout(() => {
+          longPressFiredRef.current = true;
+          onHoverTooltip(tooltip, true);
+        }, 280);
+      }
     }
   };
 
@@ -335,6 +353,15 @@ const CossacksIconTile: React.FC<CossacksIconTileProps> = ({
       onPointerLeave={handlePointerUpOrCancel}
       onContextMenu={(e) => {
         e.preventDefault();
+        e.stopPropagation();
+        if (longPressFiredRef.current) {
+          longPressFiredRef.current = false;
+          return;
+        }
+        if (onCancelRef.current) {
+          onCancelRef.current(e.shiftKey);
+          return;
+        }
         onHoverTooltip(tooltip, true);
       }}
       onClick={handleClick}
@@ -431,6 +458,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   onUpgradeBuilding,
   onReseedFarm,
   onResearchTech,
+  onCancelBuildingAction,
   onMarketTrade,
   onStopUnits,
   onSetUnitsStance,
@@ -1726,9 +1754,9 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                             ? `საჭიროა შენობის დონე ${romanNumeral(reqLvl)}`
                             : blockedByOtherAction
                               ? busyActionText
-                              : !isThisUnitTraining && !limitCheck.allowed
+                              : !limitCheck.allowed
                                 ? limitCheck.reason
-                                : !isThisUnitTraining && !affordable
+                                : !affordable
                                   ? 'არასაკმარისი რესურსები'
                                   : null;
 
@@ -1739,11 +1767,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                               active={isThisUnitTraining}
                               locked={levelLocked}
                               disabled={
-                                !isThisUnitTraining &&
-                                (levelLocked ||
-                                  blockedByOtherAction ||
-                                  !limitCheck.allowed ||
-                                  !affordable)
+                                levelLocked ||
+                                blockedByOtherAction ||
+                                !limitCheck.allowed ||
+                                !affordable
                               }
                               progress={trainProgress}
                               topLeftBadge={queuedCount > 0 ? `×${queuedCount}` : null}
@@ -1759,7 +1786,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                     : unitId === 'worker'
                                       ? '· ქალი / კაცი (შემთხვევით)'
                                       : undefined,
-                                description: `${uParams.description} (Shift + კლიკი: ×5 რიგში)`,
+                                description: `${uParams.description} (Shift + კლიკი: ×5 რიგში · მარჯვენა კლიკი / დაჭერა: გაუქმება)`,
                                 costs: costItems,
                                 stats: [
                                   { label: 'შეტევა', value: String(uParams.baseAttack) },
@@ -1773,7 +1800,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                 ],
                                 statusTag:
                                   isThisUnitTraining && activeFront
-                                    ? `იწვრთნება ×${queuedCount} (${Math.max(0, activeFront.remainingSec).toFixed(0)}წმ) — დააჭირე გასაუქმებლად`
+                                    ? `იწვრთნება ×${queuedCount} (${Math.max(0, activeFront.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით -1 (Shift: -5)`
                                     : null,
                                 warning,
                               }}
@@ -1785,6 +1812,17 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                   undefined,
                                   e.shiftKey ? 5 : 1,
                                 )
+                              }
+                              onCancel={
+                                queuedCount > 0
+                                  ? (shiftKey) =>
+                                      onCancelBuildingAction({
+                                        buildingEntityId: primary.id,
+                                        action: 'train',
+                                        unitModuleId: unitId,
+                                        count: shiftKey ? 5 : 1,
+                                      })
+                                  : undefined
                               }
                             >
                               {portraitUrl ? (
@@ -1914,8 +1952,9 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                               ariaLabel={`შენობის დონე ${curLevel + 1}`}
                               active={isUpgrading}
                               disabled={
+                                isUpgrading ||
                                 blockedByOtherAction ||
-                                (!isUpgrading && !canAffordUpgrade)
+                                !canAffordUpgrade
                               }
                               progress={upgradeProgress}
                               bottomRightBadge={romanNumeral(curLevel + 1)}
@@ -1953,7 +1992,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                   costs: upgradeCostItems,
                                   stats: upgStats,
                                   statusTag: primary.upgrading
-                                    ? `მიმდინარეობს (${Math.max(0, primary.upgrading.remainingSec).toFixed(0)}წმ) — დააჭირე გასაუქმებლად`
+                                    ? `მიმდინარეობს (${Math.max(0, primary.upgrading.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით / დაჭერით გაუქმება`
                                     : null,
                                   warning: blockedByOtherAction
                                     ? busyActionText
@@ -1964,6 +2003,15 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                               })()}
                               onHoverTooltip={handleHoverTooltip}
                               onExecute={() => onUpgradeBuilding(primary.id)}
+                              onCancel={
+                                isUpgrading
+                                  ? () =>
+                                      onCancelBuildingAction({
+                                        buildingEntityId: primary.id,
+                                        action: 'upgrade',
+                                      })
+                                  : undefined
+                              }
                             >
                               <ArrowUpCircle className="w-6 h-6 text-[#60A5FA]" />
                             </CossacksIconTile>
@@ -2016,8 +2064,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                               ariaLabel="ფერმის ხელახლა დათესვა"
                               active={Boolean(isReseeding || primary.farmDepleted)}
                               disabled={
+                                isReseeding ||
                                 blockedByOtherAction ||
-                                (!isReseeding && (isFull || !canAffordReseed))
+                                isFull ||
+                                !canAffordReseed
                               }
                               progress={reseedProgress}
                               bottomRightBadge={
@@ -2038,7 +2088,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                   },
                                 ],
                                 statusTag: primary.reseeding
-                                  ? `ითესება (${Math.max(0, primary.reseeding.remainingSec).toFixed(0)}წმ) — დააჭირე გასაუქმებლად`
+                                  ? `ითესება (${Math.max(0, primary.reseeding.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით / დაჭერით გაუქმება`
                                   : primary.farmDepleted
                                     ? 'გამოფიტულია — დათესე!'
                                     : isFull
@@ -2052,6 +2102,15 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                               }}
                               onHoverTooltip={handleHoverTooltip}
                               onExecute={() => onReseedFarm(primary.id)}
+                              onCancel={
+                                isReseeding
+                                  ? () =>
+                                      onCancelBuildingAction({
+                                        buildingEntityId: primary.id,
+                                        action: 'reseed',
+                                      })
+                                  : undefined
+                              }
                             >
                               <Wheat
                                 className={`w-6 h-6 ${
@@ -2097,8 +2156,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                               active={researchingHere}
                               locked={!researchingHere && levelLocked}
                               disabled={
-                                !researchingHere &&
-                                (levelLocked || blockedByOtherAction || !affordable)
+                                researchingHere ||
+                                levelLocked ||
+                                blockedByOtherAction ||
+                                !affordable
                               }
                               progress={techProgress}
                               bottomRightBadge={romanNumeral(tech.requiredBuildingLevel)}
@@ -2123,12 +2184,22 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                 ],
                                 statusTag:
                                   researchingHere && primary.researching
-                                    ? `მიმდინარეობს (${Math.max(0, primary.researching.remainingSec).toFixed(0)}წმ) — დააჭირე გასაუქმებლად`
+                                    ? `მიმდინარეობს (${Math.max(0, primary.researching.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით / დაჭერით გაუქმება`
                                     : null,
                                 warning,
                               }}
                               onHoverTooltip={handleHoverTooltip}
                               onExecute={() => onResearchTech(primary.id, tech.id)}
+                              onCancel={
+                                researchingHere
+                                  ? () =>
+                                      onCancelBuildingAction({
+                                        buildingEntityId: primary.id,
+                                        action: 'research',
+                                        techId: tech.id,
+                                      })
+                                  : undefined
+                              }
                             >
                               <TechEmblem effectKind={tech.effectKind} />
                             </CossacksIconTile>

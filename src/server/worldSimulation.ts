@@ -1243,14 +1243,9 @@ export class WorldSimulationEngine {
         const econ = this.parameters.mapGeneration.farmEconomy;
         const woodCost = Math.max(0, econ.reseedWoodCost || 0);
 
-        // Clicking an in-progress reseed cancels it and refunds 100% of the wood cost
+        // Already reseeding -> do not cancel on left-click
         if (farm.reseeding) {
-          farm.reseeding = null;
-          player.resources.wood = (player.resources.wood ?? 0) + woodCost;
-          return {
-            ok: true,
-            notice: `ფერმის დათესვა გაუქმდა (+${woodCost} ხე დაბრუნდა).`,
-          };
+          return { ok: false, error: 'ფერმის ხელახლა დათესვა უკვე მიმდინარეობს.' };
         }
 
         // Mutual exclusion: block if another operation is running on this building
@@ -1583,29 +1578,6 @@ export class WorldSimulationEngine {
           Math.max(1, Math.floor(cmd.count ?? 1)),
         );
 
-        // Clicking an in-progress unit training tile again (without Shift+Click batch) cancels the active training and refunds 100%
-        if (
-          building.trainingQueue.length > 0 &&
-          building.trainingQueue[0].unitModuleId === cmd.unitModuleId &&
-          requestedCount <= 1
-        ) {
-          const refundCount = building.trainingQueue.length;
-          for (const queuedItem of building.trainingQueue) {
-            const refundRes = calculateCost({
-              moduleId: queuedItem.unitModuleId,
-              entityType: 'unit',
-              existingSameTypeCount: 0,
-              params: this.parameters,
-            });
-            player.resources = addResources(player.resources, refundRes.cost);
-          }
-          building.trainingQueue = [];
-          return {
-            ok: true,
-            notice: `წვრთნა გაუქმდა: ${uParams.name} (×${refundCount}, რესურსები დაბრუნდა).`,
-          };
-        }
-
         let queuedNow = 0;
         let lastFailReason: string | null = null;
         let singleGenderLabel = '';
@@ -1684,14 +1656,9 @@ export class WorldSimulationEngine {
         const curLevel = Math.max(1, building.level || 1);
         const cost = getBuildingUpgradeCost(bParams, curLevel);
 
-        // Clicking an in-progress upgrade cancels it and refunds 100% of resources
+        // Already upgrading -> do not cancel on left-click
         if (building.upgrading) {
-          building.upgrading = null;
-          player.resources = addResources(player.resources, cost);
-          return {
-            ok: true,
-            notice: `განვითარება გაუქმდა: ${bParams.shortName} (რესურსები დაბრუნდა).`,
-          };
+          return { ok: false, error: 'შენობის განვითარება უკვე მიმდინარეობს.' };
         }
 
         if (curLevel >= bParams.maxLevel) {
@@ -1751,14 +1718,9 @@ export class WorldSimulationEngine {
           return { ok: false, error: 'ეს გამოგონება სხვა შენობაში იკვლევა.' };
         }
 
-        // Clicking an in-progress technology research button again cancels it and refunds 100% of resources
+        // Already researching this tech -> do not cancel on left-click
         if (building.researching?.techId === tech.id) {
-          building.researching = null;
-          player.resources = addResources(player.resources, tech.cost);
-          return {
-            ok: true,
-            notice: `კვლევა გაუქმდა: ${tech.name} (რესურსები დაბრუნდა).`,
-          };
+          return { ok: false, error: 'ამ გამოგონების კვლევა უკვე მიმდინარეობს.' };
         }
 
         if ((building.level || 1) < tech.requiredBuildingLevel) {
@@ -1816,6 +1778,118 @@ export class WorldSimulationEngine {
           ok: true,
           notice: `დაიწყო გამოგონება: ${tech.name}`,
         };
+      }
+
+      case 'command:cancel_building_action': {
+        const building = this.entities[cmd.buildingEntityId];
+        if (
+          !building ||
+          building.entityType !== 'building' ||
+          building.ownerUid !== senderUid ||
+          !building.completed
+        ) {
+          return { ok: false, error: 'დასრულებული საკუთარი შენობა ვერ მოიძებნა.' };
+        }
+        const bParams = this.parameters.buildings[building.moduleId];
+        if (!bParams) {
+          return { ok: false, error: 'უცნობი შენობა.' };
+        }
+
+        switch (cmd.action) {
+          case 'upgrade': {
+            if (!building.upgrading) {
+              return { ok: false, error: 'განვითარება არ მიმდინარეობს.' };
+            }
+            const curLevel = Math.max(1, building.level || 1);
+            const cost = getBuildingUpgradeCost(bParams, curLevel);
+            building.upgrading = null;
+            player.resources = addResources(player.resources, cost);
+            return {
+              ok: true,
+              notice: `განვითარება გაუქმდა: ${bParams.shortName} (რესურსები დაბრუნდა).`,
+            };
+          }
+
+          case 'research': {
+            if (!building.researching) {
+              return { ok: false, error: 'გამოგონების კვლევა არ მიმდინარეობს.' };
+            }
+            if (cmd.techId && building.researching.techId !== cmd.techId) {
+              return { ok: false, error: 'ეს გამოგონება არ იკვლევა.' };
+            }
+            const tech = this.parameters.technologies?.[building.researching.techId];
+            building.researching = null;
+            if (tech) {
+              player.resources = addResources(player.resources, tech.cost);
+            }
+            return {
+              ok: true,
+              notice: `კვლევა გაუქმდა: ${tech?.name ?? ''} (რესურსები დაბრუნდა).`,
+            };
+          }
+
+          case 'reseed': {
+            if (building.moduleId !== 'farm' || !building.reseeding) {
+              return { ok: false, error: 'ფერმის დათესვა არ მიმდინარეობს.' };
+            }
+            const woodCost = Math.max(
+              0,
+              this.parameters.mapGeneration.farmEconomy.reseedWoodCost || 0,
+            );
+            building.reseeding = null;
+            player.resources.wood = (player.resources.wood ?? 0) + woodCost;
+            return {
+              ok: true,
+              notice: `ფერმის დათესვა გაუქმდა (+${woodCost} ხე დაბრუნდა).`,
+            };
+          }
+
+          case 'train': {
+            if (building.trainingQueue.length === 0) {
+              return { ok: false, error: 'წვრთნის რიგი ცარიელია.' };
+            }
+            const cancelCount = Math.max(
+              1,
+              Math.min(5, Math.floor(cmd.count ?? 1)),
+            );
+            const targetUnitId =
+              cmd.unitModuleId ?? building.trainingQueue[0].unitModuleId;
+            let removedCount = 0;
+
+            // Remove matching units from the back of the queue first so active training continues smoothly unless removed
+            for (
+              let i = building.trainingQueue.length - 1;
+              i >= 0 && removedCount < cancelCount;
+              i--
+            ) {
+              if (building.trainingQueue[i].unitModuleId !== targetUnitId) {
+                continue;
+              }
+              const [removedItem] = building.trainingQueue.splice(i, 1);
+              const refundRes = calculateCost({
+                moduleId: removedItem.unitModuleId,
+                entityType: 'unit',
+                existingSameTypeCount: 0,
+                params: this.parameters,
+              });
+              player.resources = addResources(player.resources, refundRes.cost);
+              removedCount += 1;
+            }
+
+            if (removedCount === 0) {
+              return { ok: false, error: 'ეს იუნიტი წვრთნის რიგში არ არის.' };
+            }
+            const uName =
+              this.parameters.units[targetUnitId]?.name ?? targetUnitId;
+            return {
+              ok: true,
+              notice:
+                removedCount > 1
+                  ? `წვრთნა გაუქმდა: ${uName} (×${removedCount}, რესურსები დაბრუნდა).`
+                  : `წვრთნა გაუქმდა: ${uName} (რესურსები დაბრუნდა).`,
+            };
+          }
+        }
       }
 
       case 'command:market_trade': {

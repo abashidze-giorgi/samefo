@@ -646,6 +646,14 @@ export type ClientCommand =
       techId: string;
     }
   | {
+      type: 'command:cancel_building_action';
+      buildingEntityId: string;
+      action: 'train' | 'upgrade' | 'research' | 'reseed';
+      unitModuleId?: string;
+      techId?: string;
+      count?: number;
+    }
+  | {
       type: 'command:market_trade';
       buildingEntityId: string;
       sellResourceId: ResourceId;
