@@ -666,6 +666,14 @@ export type WorldDeltaSnapshot = Omit<
   tileReserves?: Record<string, number>;
 };
 
+export interface EstateSaveProof {
+  v: 1;
+  sig: string;
+  nonceTick: number;
+  issuedAtMs: number;
+  saveSeq: number;
+}
+
 export interface SavedEstateSnapshot {
   sectorId: string;
   regionId: GlobalRegionId;
@@ -688,6 +696,7 @@ export interface SavedEstateSnapshot {
   spawnY: number;
   entities: EntityInstance[];
   savedAtMs: number;
+  proof?: EstateSaveProof;
 }
 
 export interface PermanentMapElement {
@@ -772,14 +781,15 @@ export interface CouncilEvaluationResult {
 export type ClientCommand =
   | {
       type: 'player:join';
-      uid: string;
+      idToken: string;
+      uid?: string;
       displayName: string;
       kingdomName?: string;
       allianceId?: string | null;
       allianceName?: string | null;
       allianceKingdomName?: string | null;
-      email: string;
-      emailVerified: boolean;
+      email?: string;
+      emailVerified?: boolean;
       sectorId?: string;
       regionId?: GlobalRegionId;
       savedEstate?: SavedEstateSnapshot | null;
@@ -812,6 +822,10 @@ export type ClientCommand =
       homeSectorId: string;
       homeRegionId: GlobalRegionId;
       homeEstate?: SavedEstateSnapshot | null;
+    }
+  | {
+      type: 'estate:request_save';
+      requestId: string;
     }
   | {
       type: 'command:move';
@@ -984,4 +998,9 @@ export type ServerMessage =
   | {
       type: 'config:updated';
       parameters: GameParameters;
+    }
+  | {
+      type: 'estate:signed_snapshot';
+      requestId: string;
+      savedEstate: SavedEstateSnapshot;
     };

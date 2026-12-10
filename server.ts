@@ -8,6 +8,7 @@ import type {
   ClientCommand,
   GameParameters,
   GlobalRegionId,
+  SavedEstateSnapshot,
   ServerMessage,
   WorldDeltaSnapshot,
   WorldSnapshot,
@@ -24,13 +25,43 @@ import {
   evaluateEstateWithDecisionsApi,
   type EvaluateEstatePayload,
 } from './src/server/decisionsModule.ts';
+import {
+  buildSignedSavedEstateFromSnapshot,
+  isPersistentSigningSecretConfigured,
+  isValidSectorId,
+  resolveAuthoritativeRaidForce,
+  verifyFirebaseIdToken,
+  verifySignedEstateSnapshot,
+} from './src/server/estateSecurity.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
+if (!isPersistentSigningSecretConfigured()) {
+  console.warn(
+    '[Feodalebi] ESTATE_SIGNING_SECRET is not set; using ephemeral runtime signing key (signed saves remain valid until server restart).',
+  );
+}
+
 let sharedParameters: GameParameters = sanitizeParameters(getDefaultParameters());
 const rooms = new Map<string, WorldSimulationEngine>();
+const highestSaveSeqBySector = new Map<string, number>();
+
+function allocateSaveSeq(sectorId: string, existingSeq = 0): number {
+  const prev = highestSaveSeqBySector.get(sectorId) ?? 0;
+  const next = Math.max(prev, Math.round(existingSeq || 0)) + 1;
+  highestSaveSeqBySector.set(sectorId, next);
+  return next;
+}
+
+function recordVerifiedSaveSeq(sectorId: string, saveSeq: number | undefined): void {
+  if (!saveSeq || !Number.isFinite(saveSeq)) return;
+  const prev = highestSaveSeqBySector.get(sectorId) ?? 0;
+  if (saveSeq > prev) {
+    highestSaveSeqBySector.set(sectorId, Math.round(saveSeq));
+  }
+}
 
 function getOrCreateRoom(
   sectorId: string,
@@ -118,9 +149,25 @@ app.get('/api/sectors/live', (_req, res) => {
   res.json({ sectors: summary });
 });
 
-// REST API: Gemini Decision 1 Strategic Council Evaluator
+// REST API: Gemini Decision 1 Strategic Council Evaluator (requires verified Firebase ID token)
 app.post('/api/decisions/evaluate', async (req, res) => {
   try {
+    const authHeader = req.headers.authorization;
+    const token =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+    if (!token) {
+      res.status(401).json({ error: 'ავტორიზაცია საჭიროა.' });
+      return;
+    }
+    try {
+      await verifyFirebaseIdToken(token);
+    } catch {
+      res.status(401).json({ error: 'ავტორიზაციის ტოკენი არასწორია ან ვადაგასულია.' });
+      return;
+    }
+
     const body = req.body as Partial<EvaluateEstatePayload>;
     if (!body || typeof body !== 'object' || !body.resources || !body.buildings || !body.units) {
       res.status(400).json({ error: 'არასწორი ან არასრული სამფლობელოს მონაცემები.' });
@@ -133,10 +180,10 @@ app.post('/api/decisions/evaluate', async (req, res) => {
       resources: body.resources,
       buildings: body.buildings,
       units: body.units,
-      enemyUnitsCount: Number(body.enemyUnitsCount ?? 0),
-      enemyBuildingsCount: Number(body.enemyBuildingsCount ?? 0),
-      onlinePlayersCount: Number(body.onlinePlayersCount ?? 1),
-      mapPermanentElementsCount: Number(body.mapPermanentElementsCount ?? 0),
+      enemyUnitsCount: Math.max(0, Math.min(2000, Number(body.enemyUnitsCount ?? 0) || 0)),
+      enemyBuildingsCount: Math.max(0, Math.min(2000, Number(body.enemyBuildingsCount ?? 0) || 0)),
+      onlinePlayersCount: Math.max(1, Math.min(1000, Number(body.onlinePlayersCount ?? 1) || 1)),
+      mapPermanentElementsCount: Math.max(0, Math.min(2000, Number(body.mapPermanentElementsCount ?? 0) || 0)),
     });
 
     res.json(evaluation);
@@ -159,6 +206,7 @@ interface ClientSocketMeta {
   email: string;
   emailVerified: boolean;
   roomId: string | null;
+  homeSectorId: string | null;
 }
 
 // Serve raw game-parameters.json for hybrid local disk sync (Cache Storage / IndexedDB),
@@ -181,12 +229,20 @@ app.get('/config/game-parameters.json', (req, res, next) => {
   res.json(sharedParameters);
 });
 
+// Health check endpoint for Cloud Run / container liveness probes
+app.get('/healthz', (_req, res) => {
+  res.status(200).send('ok');
+});
+
 // Mount Vite middleware in dev or static dist in production
 async function startServer() {
   const distPath = path.resolve(process.cwd(), 'dist');
   const distIndexPath = path.join(distPath, 'index.html');
-  const isProd =
-    process.env.NODE_ENV !== 'development' && fs.existsSync(distIndexPath);
+  const distExists = fs.existsSync(distIndexPath);
+  const isProd = process.env.NODE_ENV !== 'development' && distExists;
+  console.log(
+    `[Feodalebi] Booting server (NODE_ENV=${process.env.NODE_ENV ?? 'unset'}, isProd=${isProd}, distExists=${distExists}, port=${PORT})`,
+  );
   let vite: { middlewares: express.RequestHandler; close: () => Promise<void> } | null = null;
 
   if (!isProd) {
@@ -391,13 +447,14 @@ async function startServer() {
       email: '',
       emailVerified: false,
       roomId: null,
+      homeSectorId: null,
     });
 
     ws.on('error', (err) => {
       console.warn('WebSocket client error:', err.message);
     });
 
-    ws.on('message', (raw) => {
+    ws.on('message', async (raw) => {
       let cmd: ClientCommand;
       try {
         cmd = JSON.parse(String(raw)) as ClientCommand;
@@ -409,31 +466,88 @@ async function startServer() {
       const meta = clientSockets.get(ws);
       if (!meta) return;
 
+      const tryHydrateVerifiedEstate = (
+        targetRoom: WorldSimulationEngine,
+        candidate: SavedEstateSnapshot | null | undefined,
+        expectedSectorId: string,
+        expectedOwnerUid?: string,
+      ) => {
+        if (!candidate || targetRoom.isHydrated()) return;
+        const check = verifySignedEstateSnapshot(candidate, {
+          expectedSectorId,
+          expectedOwnerUid,
+          minSaveSeq: highestSaveSeqBySector.get(expectedSectorId),
+        });
+        if (!check.ok) {
+          sendTo(ws, {
+            type: check.reason === 'bad_signature' || check.reason === 'rollback'
+              ? 'command:error'
+              : 'command:notice',
+            message: check.message,
+          });
+          return;
+        }
+        const hydrated = targetRoom.hydrateFromSavedEstate(candidate);
+        if (hydrated) {
+          recordVerifiedSaveSeq(expectedSectorId, candidate.proof?.saveSeq);
+        }
+      };
+
       try {
         if (cmd.type === 'player:join') {
-          if (!cmd.uid || typeof cmd.uid !== 'string') {
-            sendTo(ws, { type: 'command:error', message: 'ავტორიზაცია საჭიროა.' });
+          let verifiedIdentity;
+          try {
+            verifiedIdentity = await verifyFirebaseIdToken(cmd.idToken);
+          } catch (authErr) {
+            if (ws.readyState === WebSocket.OPEN) {
+              sendTo(ws, {
+                type: 'command:error',
+                message:
+                  authErr instanceof Error
+                    ? authErr.message
+                    : 'ავტორიზაცია ვერ დადასტურდა.',
+              });
+            }
             return;
           }
-          meta.uid = cmd.uid;
-          meta.displayName = cmd.displayName || 'ფეოდალი';
-          meta.kingdomName = cmd.kingdomName;
-          meta.allianceId = cmd.allianceId;
-          meta.allianceName = cmd.allianceName;
-          meta.allianceKingdomName = cmd.allianceKingdomName;
-          meta.email = cmd.email || '';
-          meta.emailVerified = Boolean(cmd.emailVerified);
 
-          const sectorId = cmd.sectorId || `estate_${cmd.uid.slice(0, 12)}`;
+          if (ws.readyState !== WebSocket.OPEN || !clientSockets.has(ws)) return;
+
+          meta.uid = verifiedIdentity.uid;
+          meta.displayName = String(cmd.displayName || verifiedIdentity.name || 'ფეოდალი').slice(0, 80);
+          meta.kingdomName = cmd.kingdomName ? String(cmd.kingdomName).slice(0, 80) : undefined;
+          meta.allianceId = cmd.allianceId ?? null;
+          meta.allianceName = cmd.allianceName ? String(cmd.allianceName).slice(0, 80) : null;
+          meta.allianceKingdomName = cmd.allianceKingdomName
+            ? String(cmd.allianceKingdomName).slice(0, 80)
+            : null;
+          meta.email = verifiedIdentity.email;
+          meta.emailVerified = verifiedIdentity.emailVerified;
+
+          const sectorId = isValidSectorId(cmd.sectorId)
+            ? cmd.sectorId
+            : `estate_${meta.uid.slice(0, 12)}`;
           const hCtx = resolveHierarchyContextForSector(sectorId);
           const regionId = cmd.regionId ?? hCtx.region.id ?? DEFAULT_REGION_ID;
           const room = getOrCreateRoom(sectorId, regionId);
 
+          if (
+            room.getEstateOwnerUid() &&
+            room.getEstateOwnerUid() !== meta.uid
+          ) {
+            sendTo(ws, {
+              type: 'command:error',
+              message: 'არჩეული სექტორი სხვა ფეოდალს ეკუთვნის.',
+            });
+            return;
+          }
+
           if (cmd.savedEstate) {
-            room.hydrateFromSavedEstate(cmd.savedEstate);
+            tryHydrateVerifiedEstate(room, cmd.savedEstate, room.getSectorId(), meta.uid);
           }
 
           meta.roomId = room.getSectorId();
+          meta.homeSectorId = room.getSectorId();
           room.handlePlayerJoin(
             meta.uid,
             meta.displayName,
@@ -459,7 +573,58 @@ async function startServer() {
           return;
         }
 
+        if (cmd.type === 'estate:request_save') {
+          if (!meta.roomId) {
+            sendTo(ws, { type: 'command:error', message: 'სამფლობელო არ არის არჩეული.' });
+            return;
+          }
+          const activeRoom = rooms.get(meta.roomId);
+          if (!activeRoom) {
+            sendTo(ws, { type: 'command:error', message: 'სამფლობელოს სესია ვერ მოიძებნა.' });
+            return;
+          }
+          const ownerUid = activeRoom.getEstateOwnerUid();
+          if (ownerUid && ownerUid !== meta.uid) {
+            sendTo(ws, {
+              type: 'command:error',
+              message: 'სხვისი სამფლობელოს შენახვა დაუშვებელია.',
+            });
+            return;
+          }
+          const snap = activeRoom.getSnapshot();
+          const saveSeq = allocateSaveSeq(meta.roomId);
+          const signedEstate = buildSignedSavedEstateFromSnapshot(
+            snap,
+            meta.uid,
+            meta.displayName,
+            saveSeq,
+          );
+          sendTo(ws, {
+            type: 'estate:signed_snapshot',
+            requestId: String(cmd.requestId ?? ''),
+            savedEstate: signedEstate,
+          });
+          return;
+        }
+
         if (cmd.type === 'estate:enter') {
+          if (!isValidSectorId(cmd.sectorId)) {
+            sendTo(ws, { type: 'command:error', message: 'არასწორი სექტორის იდენტიფიკატორი.' });
+            return;
+          }
+          const existingTarget = rooms.get(cmd.sectorId);
+          if (
+            existingTarget &&
+            existingTarget.getEstateOwnerUid() &&
+            existingTarget.getEstateOwnerUid() !== meta.uid
+          ) {
+            sendTo(ws, {
+              type: 'command:error',
+              message: 'ეს სამფლობელო სხვა ფეოდალს ეკუთვნის.',
+            });
+            return;
+          }
+
           const prevRoomId = meta.roomId;
           if (prevRoomId && prevRoomId !== cmd.sectorId) {
             const prevRoom = rooms.get(prevRoomId);
@@ -487,22 +652,20 @@ async function startServer() {
             }
           }
 
-          if (cmd.freshStart) {
-            const existingTarget = rooms.get(cmd.sectorId);
-            if (existingTarget) {
-              const targetOwner = existingTarget.getEstateOwnerUid();
-              if (!targetOwner || targetOwner === meta.uid) {
-                rooms.delete(cmd.sectorId);
-                roomBroadcastMeta.delete(cmd.sectorId);
-              }
+          if (cmd.freshStart && existingTarget) {
+            const targetOwner = existingTarget.getEstateOwnerUid();
+            if (!targetOwner || targetOwner === meta.uid) {
+              rooms.delete(cmd.sectorId);
+              roomBroadcastMeta.delete(cmd.sectorId);
             }
           }
 
           const room = getOrCreateRoom(cmd.sectorId, cmd.regionId);
           if (cmd.savedEstate && !cmd.freshStart) {
-            room.hydrateFromSavedEstate(cmd.savedEstate);
+            tryHydrateVerifiedEstate(room, cmd.savedEstate, room.getSectorId(), meta.uid);
           }
           meta.roomId = room.getSectorId();
+          meta.homeSectorId = room.getSectorId();
           room.handlePlayerJoin(
             meta.uid,
             meta.displayName,
@@ -524,6 +687,43 @@ async function startServer() {
         }
 
         if (cmd.type === 'estate:raid') {
+          if (!isValidSectorId(cmd.targetSectorId)) {
+            sendTo(ws, { type: 'command:error', message: 'არასწორი სამიზნე სექტორი.' });
+            return;
+          }
+          const targetRoom = getOrCreateRoom(cmd.targetSectorId, cmd.targetRegionId);
+          const targetOwner =
+            targetRoom.getEstateOwnerUid() ?? cmd.targetEstate?.ownerUid ?? null;
+          if (
+            cmd.targetSectorId === meta.homeSectorId ||
+            (targetOwner && targetOwner === meta.uid)
+          ) {
+            sendTo(ws, {
+              type: 'command:error',
+              message: 'საკუთარ სამფლობელოზე თავდასხმა შეუძლებელია.',
+            });
+            return;
+          }
+
+          // Resolve attacker's home room before switching rooms to validate real trained army counts
+          let homeRoom: WorldSimulationEngine | null = null;
+          if (meta.homeSectorId && rooms.get(meta.homeSectorId)?.getEstateOwnerUid() === meta.uid) {
+            homeRoom = rooms.get(meta.homeSectorId) ?? null;
+          } else {
+            for (const candidateRoom of rooms.values()) {
+              if (candidateRoom.getEstateOwnerUid() === meta.uid) {
+                homeRoom = candidateRoom;
+                break;
+              }
+            }
+          }
+
+          const authoritativeRaidForce = resolveAuthoritativeRaidForce({
+            requestedForce: cmd.raidForce,
+            homeMilitaryCounts: homeRoom ? homeRoom.getMilitaryUnitCountsForPlayer(meta.uid) : {},
+            parameters: sharedParameters,
+          });
+
           const prevRoomId = meta.roomId;
           if (prevRoomId && prevRoomId !== cmd.targetSectorId) {
             const prevRoom = rooms.get(prevRoomId);
@@ -536,9 +736,8 @@ async function startServer() {
             }
           }
 
-          const targetRoom = getOrCreateRoom(cmd.targetSectorId, cmd.targetRegionId);
           if (cmd.targetEstate) {
-            targetRoom.hydrateFromSavedEstate(cmd.targetEstate);
+            tryHydrateVerifiedEstate(targetRoom, cmd.targetEstate, targetRoom.getSectorId());
           }
           meta.roomId = targetRoom.getSectorId();
           targetRoom.enterAsRaider(
@@ -546,7 +745,7 @@ async function startServer() {
             meta.displayName,
             meta.email,
             meta.emailVerified,
-            cmd.raidForce,
+            authoritativeRaidForce,
           );
 
           const snap = targetRoom.getSnapshot();
@@ -569,6 +768,10 @@ async function startServer() {
         }
 
         if (cmd.type === 'estate:retreat') {
+          if (!isValidSectorId(cmd.homeSectorId)) {
+            sendTo(ws, { type: 'command:error', message: 'არასწორი საშინაო სექტორი.' });
+            return;
+          }
           const raidedRoomId = meta.roomId;
           if (raidedRoomId) {
             const raidedRoom = rooms.get(raidedRoomId);
@@ -583,9 +786,10 @@ async function startServer() {
 
           const homeRoom = getOrCreateRoom(cmd.homeSectorId, cmd.homeRegionId);
           if (cmd.homeEstate) {
-            homeRoom.hydrateFromSavedEstate(cmd.homeEstate);
+            tryHydrateVerifiedEstate(homeRoom, cmd.homeEstate, homeRoom.getSectorId(), meta.uid);
           }
           meta.roomId = homeRoom.getSectorId();
+          meta.homeSectorId = homeRoom.getSectorId();
           homeRoom.handlePlayerJoin(
             meta.uid,
             meta.displayName,
@@ -607,13 +811,34 @@ async function startServer() {
         }
 
         if (cmd.type === 'player:update_identity') {
-          if (cmd.displayName) meta.displayName = cmd.displayName;
-          if (cmd.kingdomName) meta.kingdomName = cmd.kingdomName;
+          if (cmd.displayName) meta.displayName = String(cmd.displayName).slice(0, 80);
+          if (cmd.kingdomName) meta.kingdomName = String(cmd.kingdomName).slice(0, 80);
           if (cmd.allianceId !== undefined) meta.allianceId = cmd.allianceId;
-          if (cmd.allianceName !== undefined) meta.allianceName = cmd.allianceName;
-          if (cmd.allianceKingdomName !== undefined) {
-            meta.allianceKingdomName = cmd.allianceKingdomName;
+          if (cmd.allianceName !== undefined) {
+            meta.allianceName = cmd.allianceName ? String(cmd.allianceName).slice(0, 80) : null;
           }
+          if (cmd.allianceKingdomName !== undefined) {
+            meta.allianceKingdomName = cmd.allianceKingdomName
+              ? String(cmd.allianceKingdomName).slice(0, 80)
+              : null;
+          }
+          if (meta.roomId) {
+            const currentRoom = rooms.get(meta.roomId);
+            if (currentRoom) {
+              currentRoom.updatePlayerIdentity(meta.uid, {
+                displayName: meta.displayName,
+                kingdomName: meta.kingdomName,
+                allianceId: meta.allianceId,
+                allianceName: meta.allianceName,
+                allianceKingdomName: meta.allianceKingdomName,
+              });
+              broadcastToRoom(meta.roomId, {
+                type: 'world:delta',
+                snapshot: currentRoom.getSnapshot(),
+              });
+            }
+          }
+          return;
         }
 
         if (!meta.roomId) {

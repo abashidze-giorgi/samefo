@@ -7,7 +7,7 @@ import {
   initializeFirestore,
   setLogLevel,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 
 // Silence verbose internal @firebase/firestore WebChannel retry logs when free-tier daily quota is reached
 setLogLevel('silent');

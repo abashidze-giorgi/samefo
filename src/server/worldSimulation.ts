@@ -128,6 +128,49 @@ export class WorldSimulationEngine {
     return this.estateOwnerUid;
   }
 
+  public isHydrated(): boolean {
+    return this.hydratedFromSave || Object.keys(this.entities).length > 0;
+  }
+
+  public getMilitaryUnitCountsForPlayer(uid: string): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const ent of Object.values(this.entities)) {
+      if (ent.ownerUid !== uid || ent.entityType !== 'unit' || ent.hp <= 0) continue;
+      const uParam = this.parameters.units[ent.moduleId];
+      if (!uParam || uParam.branch === 'civilian') continue;
+      counts[ent.moduleId] = (counts[ent.moduleId] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  public updatePlayerIdentity(
+    uid: string,
+    identity: {
+      displayName?: string;
+      kingdomName?: string;
+      allianceId?: string | null;
+      allianceName?: string | null;
+      allianceKingdomName?: string | null;
+    },
+  ): void {
+    const p = this.players[uid];
+    if (!p) return;
+    if (identity.displayName) {
+      p.displayName = identity.displayName.slice(0, 80);
+      if (this.estateOwnerUid === uid) {
+        this.estateOwnerName = p.displayName;
+      }
+    }
+    if (identity.kingdomName !== undefined) {
+      p.kingdomName = identity.kingdomName.slice(0, 80);
+    }
+    if (identity.allianceId !== undefined) p.allianceId = identity.allianceId;
+    if (identity.allianceName !== undefined) p.allianceName = identity.allianceName;
+    if (identity.allianceKingdomName !== undefined) {
+      p.allianceKingdomName = identity.allianceKingdomName;
+    }
+  }
+
   public getParameters(): GameParameters {
     return this.parameters;
   }
@@ -208,10 +251,19 @@ export class WorldSimulationEngine {
       this.parameters.general.mapHeight,
     );
     const hCtx = resolveHierarchyContextForSector(this.sectorId);
+    const baseStart = createStartingResources(this.parameters);
+    const rawRes = saved.resources ?? ({} as Partial<Record<(typeof RESOURCE_IDS)[number], number>>);
+    const sanitizedResources = { ...baseStart };
+    for (const rId of RESOURCE_IDS) {
+      const val = Number(rawRes[rId]);
+      sanitizedResources[rId] =
+        Number.isFinite(val) && val >= 0 ? Math.floor(val) : baseStart[rId];
+    }
+
     this.players[saved.ownerUid] = {
       uid: saved.ownerUid,
-      displayName: saved.ownerName || 'ფეოდალი',
-      kingdomName: saved.kingdomName || undefined,
+      displayName: (saved.ownerName || 'ფეოდალი').slice(0, 80),
+      kingdomName: saved.kingdomName ? saved.kingdomName.slice(0, 80) : undefined,
       allianceId: saved.allianceId ?? null,
       allianceName: saved.allianceName ?? null,
       allianceKingdomName: saved.allianceKingdomName ?? null,
@@ -219,10 +271,7 @@ export class WorldSimulationEngine {
       regionalStyle: normalizePrincipalityId(hCtx.village.styleId || this.regionId),
       isAdmin: false,
       connected: false,
-      resources: {
-        ...createStartingResources(this.parameters),
-        ...(saved.resources ?? {}),
-      },
+      resources: sanitizedResources,
       marketRates: createDefaultMarketRates(),
       researchedTechs: Array.isArray(saved.researchedTechs) ? [...saved.researchedTechs] : [],
       alliedUids: [],
@@ -236,9 +285,21 @@ export class WorldSimulationEngine {
     const farmMax = this.parameters.mapGeneration.farmEconomy.initialFoodReserve;
     for (const rawEnt of saved.entities ?? []) {
       if (!rawEnt || !rawEnt.id || !rawEnt.moduleId) continue;
-      const isFarm = rawEnt.entityType === 'building' && rawEnt.moduleId === 'farm';
-      const uParams =
-        rawEnt.entityType === 'unit' ? this.parameters.units[rawEnt.moduleId] : undefined;
+      if (
+        (rawEnt.isPermanentEditorElement ||
+          String(rawEnt.id).startsWith('perm_')) &&
+        rawEnt.faction === 'enemy'
+      ) {
+        continue;
+      }
+      const isBuilding = rawEnt.entityType === 'building';
+      const isValidModule = isBuilding
+        ? Boolean(this.parameters.buildings[rawEnt.moduleId])
+        : Boolean(this.parameters.units[rawEnt.moduleId]);
+      if (!isValidModule) continue;
+
+      const isFarm = isBuilding && rawEnt.moduleId === 'farm';
+      const uParams = !isBuilding ? this.parameters.units[rawEnt.moduleId] : undefined;
       const clampedX = clamp(rawEnt.x, 0, maxW);
       const clampedY = clamp(rawEnt.y, 0, maxH);
       this.entities[rawEnt.id] = {
@@ -341,6 +402,13 @@ export class WorldSimulationEngine {
     emailVerified: boolean,
     raidForce?: Array<{ moduleId: string; count: number }>,
   ): { entryX: number; entryY: number } {
+    if (this.estateOwnerUid && attackerUid === this.estateOwnerUid) {
+      const ownSpawn = getSpawnCenter(
+        this.parameters.general.mapWidth,
+        this.parameters.general.mapHeight,
+      );
+      return { entryX: ownSpawn.x, entryY: ownSpawn.y };
+    }
     const isAdmin = this.isAdminCredentials(email, emailVerified);
     const entry = getRaidEntryPoint(
       this.parameters.general.mapWidth,
@@ -985,19 +1053,35 @@ export class WorldSimulationEngine {
     if (parameters) {
       this.parameters = sanitizeParameters(parameters);
     }
-    this.terrainOverrides = { ...terrainOverrides };
-    this.pathFlowCache.clear();
+    if (
+      !this.hydratedFromSave &&
+      terrainOverrides &&
+      Object.keys(terrainOverrides).length > 0
+    ) {
+      this.terrainOverrides = { ...terrainOverrides };
+      this.pathFlowCache.clear();
+    }
 
-    // Remove stale permanent elements not in the incoming Firestore list
-    const incomingIds = new Set(elements.map((e) => `perm_${e.id}`));
+    // Remove stale permanent elements (and all legacy permanent enemy units)
+    const incomingIds = new Set(
+      elements.filter((e) => e.faction !== 'enemy').map((e) => `perm_${e.id}`),
+    );
     for (const [id, ent] of Object.entries(this.entities)) {
-      if (ent.isPermanentEditorElement && !incomingIds.has(id)) {
+      if (
+        ent.isPermanentEditorElement &&
+        (ent.faction === 'enemy' || !incomingIds.has(id))
+      ) {
         delete this.entities[id];
       }
     }
-    for (const el of elements) {
-      if (!this.entities[`perm_${el.id}`] || !this.bootstrapped) {
-        this.applyPermanentElement('upsert', el);
+    // Only apply non-enemy permanent elements on initial un-hydrated room bootstrap
+    // so killed or cleared entities never respawn on reconnect or relocation.
+    if (!this.bootstrapped && !this.hydratedFromSave) {
+      for (const el of elements) {
+        if (el.faction === 'enemy') continue;
+        if (!this.entities[`perm_${el.id}`]) {
+          this.applyPermanentElement('upsert', el);
+        }
       }
     }
     this.bootstrapped = true;

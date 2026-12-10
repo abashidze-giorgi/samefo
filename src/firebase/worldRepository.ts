@@ -59,9 +59,57 @@ const LOCAL_LIVE_CONFIG_KEY = 'samefo_live_config_v13';
 const LOCAL_PROFILE_PREFIX = 'samefo_profile_v1_';
 
 const profileCache = new Map<string, UserProfileDoc>();
+const profileSyncedAtMs = new Map<string, number>();
 const lastSectorWriteSignature = new Map<string, string>();
 const lastEstateWriteSignature = new Map<string, string>();
+const knownExistingEstates = new Set<string>();
+const knownExistingGlobalSectors = new Set<string>();
 let liveConfigExistsInCloud: boolean | null = null;
+
+const GLOBAL_SECTORS_TTL_MS = 120_000;
+const VILLAGES_TTL_MS = 120_000;
+const ALLIANCES_TTL_MS = 120_000;
+const PERMANENT_WORLD_TTL_MS = 300_000;
+const LIVE_CONFIG_TTL_MS = 300_000;
+const PROFILE_TTL_MS = 300_000;
+
+let cachedGlobalSectors: {
+  data: Record<string, GlobalSectorRecord>;
+  fetchedAtMs: number;
+} | null = null;
+let cachedVillages: {
+  data: Record<string, VillageRegistryDoc>;
+  fetchedAtMs: number;
+} | null = null;
+let cachedAlliances: {
+  data: AllianceRecord[];
+  fetchedAtMs: number;
+} | null = null;
+let cachedPermanentWorld: {
+  data: { meta: WorldMapMeta | null; elements: PermanentMapElement[] };
+  fetchedAtMs: number;
+} | null = null;
+let cachedLiveConfig: {
+  data: GameParameters | null;
+  fetchedAtMs: number;
+} | null = null;
+
+function isFirestoreNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code ?? '').toLowerCase();
+  const msg = String((err as { message?: unknown }).message ?? '').toLowerCase();
+  return (
+    code === 'not-found' ||
+    msg.includes('no document to update') ||
+    msg.includes('not-found')
+  );
+}
+
+export function invalidateGlobalMapCaches(): void {
+  cachedGlobalSectors = null;
+  cachedVillages = null;
+  cachedAlliances = null;
+}
 
 function defaultKingdomNameFor(displayName: string): string {
   const clean = displayName.trim() || 'ფეოდალი';
@@ -131,11 +179,17 @@ function docToUserProfile(uid: string, d: Record<string, unknown>, fallbackName:
 export async function syncUserProfile(
   user: User,
   houseColor: string,
+  forceRefresh = false,
 ): Promise<UserProfileDoc> {
   const safeName = (user.displayName || 'ფეოდალი').trim().slice(0, 80) || 'ფეოდალი';
   const safeColor = /^#[0-9a-fA-F]{6}$/.test(houseColor) ? houseColor : '#9E2A2B';
   const cached = loadLocalUserProfile(user.uid);
-  if (cached && isFirestoreWriteQuotaExhausted()) {
+  const lastSync = profileSyncedAtMs.get(user.uid) ?? 0;
+  if (
+    cached &&
+    (isFirestoreWriteQuotaExhausted() ||
+      (!forceRefresh && Date.now() - lastSync < PROFILE_TTL_MS))
+  ) {
     return cached;
   }
 
@@ -178,6 +232,7 @@ export async function syncUserProfile(
           }),
         );
       }
+      profileSyncedAtMs.set(user.uid, Date.now());
       return fresh;
     }
 
@@ -185,6 +240,7 @@ export async function syncUserProfile(
     const profile = docToUserProfile(user.uid, existingData, safeName, safeColor);
     profile.email = user.email ?? undefined;
     saveLocalUserProfile(profile);
+    profileSyncedAtMs.set(user.uid, Date.now());
 
     // Backfill legacy user docs without overwriting displayName or flags
     const needsBackfill =
@@ -371,7 +427,16 @@ export async function updatePlayerIdentityOneTime(params: {
  * Alliances CRUD
  * ============================================================================ */
 
-export async function loadAllAlliancesFromFirestore(): Promise<AllianceRecord[]> {
+export async function loadAllAlliancesFromFirestore(
+  forceRefresh = false,
+): Promise<AllianceRecord[]> {
+  if (
+    !forceRefresh &&
+    cachedAlliances &&
+    Date.now() - cachedAlliances.fetchedAtMs < ALLIANCES_TTL_MS
+  ) {
+    return cachedAlliances.data;
+  }
   const result: AllianceRecord[] = [];
   try {
     const q = query(
@@ -394,6 +459,9 @@ export async function loadAllAlliancesFromFirestore(): Promise<AllianceRecord[]>
         updatedAtMs: Number(d.updatedAtMs ?? 0),
       });
     });
+    const sorted = result.sort((a, b) => b.memberCount - a.memberCount);
+    cachedAlliances = { data: sorted, fetchedAtMs: Date.now() };
+    return sorted;
   } catch (err) {
     console.warn('Alliances load warning:', err);
   }
@@ -481,6 +549,8 @@ export async function createAllianceInFirestore(params: {
     }
   }
 
+  cachedAlliances = null;
+  cachedVillages = null;
   return { alliance, updatedProfile };
 }
 
@@ -544,6 +614,8 @@ export async function joinAllianceInFirestore(params: {
     }
   }
 
+  cachedAlliances = null;
+  cachedVillages = null;
   return {
     alliance: { ...alliance, memberCount: nextCount, updatedAtMs: now },
     updatedProfile,
@@ -606,6 +678,8 @@ export async function leaveAllianceInFirestore(params: {
     }
   }
 
+  cachedAlliances = null;
+  cachedVillages = null;
   return updatedProfile;
 }
 
@@ -661,6 +735,8 @@ export async function updateAllianceKingdomInFirestore(params: {
     }
   }
 
+  cachedAlliances = null;
+  cachedVillages = null;
   return {
     alliance: {
       ...alliance,
@@ -696,9 +772,16 @@ function docToVillageRegistry(id: string, d: Record<string, unknown>): VillageRe
   };
 }
 
-export async function loadOccupiedVillagesFromFirestore(): Promise<
-  Record<string, VillageRegistryDoc>
-> {
+export async function loadOccupiedVillagesFromFirestore(
+  forceRefresh = false,
+): Promise<Record<string, VillageRegistryDoc>> {
+  if (
+    !forceRefresh &&
+    cachedVillages &&
+    Date.now() - cachedVillages.fetchedAtMs < VILLAGES_TTL_MS
+  ) {
+    return cachedVillages.data;
+  }
   const result: Record<string, VillageRegistryDoc> = {};
   try {
     const q = query(
@@ -711,6 +794,7 @@ export async function loadOccupiedVillagesFromFirestore(): Promise<
       const vId = String(docSnap.data().villageId ?? docSnap.id);
       result[vId] = docToVillageRegistry(vId, docSnap.data() as Record<string, unknown>);
     });
+    cachedVillages = { data: result, fetchedAtMs: Date.now() };
   } catch (err) {
     console.warn('Villages registry load warning:', err);
   }
@@ -810,6 +894,8 @@ export async function claimVillagePlotInFirestore(params: {
     CLOUD_WRITE_TIMEOUT_MS,
   );
 
+  cachedVillages = null;
+  cachedGlobalSectors = null;
   return { registry, sectorId };
 }
 
@@ -885,6 +971,7 @@ export async function upgradeVillageGlobalRoadTier(
         updatedAt: serverTimestamp(),
       }),
     );
+    cachedVillages = null;
     return { ...current, roadTier: nextTier, updatedAtMs: now };
   } catch (err) {
     console.warn('Global village road upgrade warning:', err);
@@ -938,9 +1025,10 @@ export function extractSavedEstateFromSnapshot(
   const ownerPlayer = snapshot.players[ownerUid];
   const entities = Object.values(snapshot.entities).filter(
     (ent) =>
-      ent.ownerUid === ownerUid ||
-      ent.ownerUid === 'neutral' ||
-      ent.isPermanentEditorElement,
+      (ent.ownerUid === ownerUid ||
+        ent.ownerUid === 'neutral' ||
+        (ent.isPermanentEditorElement && ent.faction !== 'enemy')) &&
+      !(ent.isPermanentEditorElement && ent.faction === 'enemy'),
   );
   const sectorId = snapshot.sectorId || DEFAULT_SECTOR_ID;
   const secDef = getSectorById(sectorId);
@@ -1048,6 +1136,8 @@ export function deleteEstateFromBrowser(sectorId: string): void {
   const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   lastEstateWriteSignature.delete(safeId);
   lastSectorWriteSignature.delete(safeId);
+  knownExistingEstates.delete(safeId);
+  knownExistingGlobalSectors.delete(safeId);
   try {
     window.localStorage.removeItem(`${LOCAL_ESTATE_PREFIX}${sectorId}`);
     if (safeId !== sectorId) {
@@ -1211,6 +1301,7 @@ export async function releasePlayerOldLocationsInFirestore(params: {
     }),
   );
 
+  invalidateGlobalMapCaches();
   return {
     releasedSectorIds: releasedList,
     updatedVillages,
@@ -1225,8 +1316,19 @@ export function loadEstateFromBrowser(sectorId: string): SavedEstateSnapshot | n
     if (!parsed || typeof parsed !== 'object' || parsed.sectorId !== sectorId) {
       return null;
     }
+    const cleanedEntities = Array.isArray(parsed.entities)
+      ? parsed.entities.filter(
+          (ent) =>
+            !(
+              (ent?.isPermanentEditorElement ||
+                String(ent?.id ?? '').startsWith('perm_')) &&
+              ent?.faction === 'enemy'
+            ),
+        )
+      : [];
     return {
       ...parsed,
+      entities: cleanedEntities,
       regionId: normalizeSavedRegionId(parsed.regionId, sectorId),
     };
   } catch {
@@ -1234,9 +1336,16 @@ export function loadEstateFromBrowser(sectorId: string): SavedEstateSnapshot | n
   }
 }
 
-export async function loadAllGlobalSectorsFromFirestore(): Promise<
-  Record<string, GlobalSectorRecord>
-> {
+export async function loadAllGlobalSectorsFromFirestore(
+  forceRefresh = false,
+): Promise<Record<string, GlobalSectorRecord>> {
+  if (
+    !forceRefresh &&
+    cachedGlobalSectors &&
+    Date.now() - cachedGlobalSectors.fetchedAtMs < GLOBAL_SECTORS_TTL_MS
+  ) {
+    return cachedGlobalSectors.data;
+  }
   const path = 'globalSectors';
   const result: Record<string, GlobalSectorRecord> = {};
   try {
@@ -1245,6 +1354,7 @@ export async function loadAllGlobalSectorsFromFirestore(): Promise<
     snap.forEach((docSnap) => {
       const d = docSnap.data();
       const sectorId = String(d.sectorId ?? docSnap.id);
+      knownExistingGlobalSectors.add(docSnap.id);
       const secDef = getSectorById(sectorId);
       const ctx = resolveHierarchyContextForSector(sectorId);
       const bCount = Number(d.buildingsCount ?? 0);
@@ -1270,6 +1380,7 @@ export async function loadAllGlobalSectorsFromFirestore(): Promise<
         updatedAtMs: Number(d.updatedAtMs ?? 0),
       };
     });
+    cachedGlobalSectors = { data: result, fetchedAtMs: Date.now() };
   } catch (error) {
     console.warn('Global sectors read warning:', error);
     try {
@@ -1325,9 +1436,7 @@ export async function claimOrUpdateGlobalSectorInFirestore(
   };
 
   try {
-    const existing = await withCloudTimeout(getDoc(ref));
-    if (isFirestoreWriteQuotaExhausted()) return;
-    if (!existing.exists()) {
+    const writeNewSector = async () => {
       await withCloudTimeout(
         setDoc(ref, {
           ...payload,
@@ -1336,7 +1445,10 @@ export async function claimOrUpdateGlobalSectorInFirestore(
         }),
         CLOUD_WRITE_TIMEOUT_MS,
       );
-    } else {
+      knownExistingGlobalSectors.add(safeId);
+    };
+
+    const updateExistingSector = async () => {
       await withCloudTimeout(
         updateDoc(ref, {
           ...payload,
@@ -1344,8 +1456,46 @@ export async function claimOrUpdateGlobalSectorInFirestore(
         }),
         CLOUD_WRITE_TIMEOUT_MS,
       );
+      knownExistingGlobalSectors.add(safeId);
+    };
+
+    if (knownExistingGlobalSectors.has(safeId)) {
+      try {
+        await updateExistingSector();
+      } catch (updateErr) {
+        if (isFirestoreNotFoundError(updateErr)) {
+          knownExistingGlobalSectors.delete(safeId);
+          await writeNewSector();
+        } else {
+          throw updateErr;
+        }
+      }
+    } else {
+      const existing = await withCloudTimeout(getDoc(ref));
+      if (isFirestoreWriteQuotaExhausted()) return;
+      if (!existing.exists()) {
+        await writeNewSector();
+      } else {
+        await updateExistingSector();
+      }
     }
+
     lastSectorWriteSignature.set(safeId, writeSig);
+    if (cachedGlobalSectors) {
+      cachedGlobalSectors.data[safeId] = {
+        ...record,
+        sectorId: safeId,
+        regionId: normalizedRegion,
+        ownerName: safeName,
+        kingdomName: safeKingdom ?? undefined,
+        houseColor: safeColor,
+        buildingsCount: bCount,
+        unitsCount: uCount,
+        defensePower: bCount * 10 + uCount * 5,
+        underRaid: raidFlag,
+        updatedAtMs: payload.updatedAtMs,
+      };
+    }
   } catch (error) {
     try {
       handleFirestoreError(error, OperationType.WRITE, path);
@@ -1363,30 +1513,47 @@ export async function saveEstateToFirestore(
   const path = `estates/${safeId}`;
   const ref = doc(db, 'estates', safeId);
 
-  const compactEntities = (estate.entities ?? []).map((ent) => ({
-    id: ent.id,
-    moduleId: ent.moduleId,
-    entityType: ent.entityType,
-    ownerUid: ent.ownerUid,
-    ownerName: ent.ownerName,
-    faction: ent.faction,
-    regionalStyle: ent.regionalStyle,
-    color: ent.color,
-    gender: ent.gender,
-    x: Math.round(ent.x * 100) / 100,
-    y: Math.round(ent.y * 100) / 100,
-    hp: Math.round(ent.hp),
-    maxHp: Math.round(ent.maxHp),
-    level: ent.level,
-    completed: ent.completed,
-    buildProgress: Math.round(ent.buildProgress * 100) / 100,
-    stance: ent.stance,
-    attackCooldown: 0,
-    productionTimer: 0,
-    gatherTimer: 0,
-    trainingQueue: ent.trainingQueue ?? [],
-    isPermanentEditorElement: ent.isPermanentEditorElement,
-  }));
+  const compactEntities = (estate.entities ?? []).map((ent) => {
+    const roundedHp = Math.round(ent.hp);
+    const roundedMaxHp = Math.round(ent.maxHp);
+    const compact: Record<string, unknown> = {
+      id: ent.id,
+      moduleId: ent.moduleId,
+      entityType: ent.entityType,
+      ownerUid: ent.ownerUid,
+      ownerName: ent.ownerName,
+      faction: ent.faction,
+      color: ent.color,
+      x: Math.round(ent.x * 100) / 100,
+      y: Math.round(ent.y * 100) / 100,
+      maxHp: roundedMaxHp,
+      completed: ent.completed,
+    };
+    if (roundedHp !== roundedMaxHp) compact.hp = roundedHp;
+    if (ent.level && ent.level !== 1) compact.level = ent.level;
+    if (!ent.completed) {
+      compact.buildProgress = Math.round(ent.buildProgress * 100) / 100;
+    }
+    if (ent.regionalStyle) compact.regionalStyle = ent.regionalStyle;
+    if (ent.gender) compact.gender = ent.gender;
+    if (ent.stance) compact.stance = ent.stance;
+    if (typeof ent.farmFoodMax === 'number') {
+      compact.farmFoodMax = Math.round(ent.farmFoodMax);
+    }
+    if (typeof ent.farmFoodRemaining === 'number') {
+      compact.farmFoodRemaining = Math.round(ent.farmFoodRemaining);
+    }
+    if (ent.farmDepleted) {
+      compact.farmDepleted = true;
+    }
+    if (ent.trainingQueue && ent.trainingQueue.length > 0) {
+      compact.trainingQueue = ent.trainingQueue;
+    }
+    if (ent.isPermanentEditorElement) {
+      compact.isPermanentEditorElement = true;
+    }
+    return compact;
+  });
 
   const roundedResources = {
     food: Math.floor(estate.resources?.food ?? 0),
@@ -1397,21 +1564,42 @@ export async function saveEstateToFirestore(
     coal: Math.floor(estate.resources?.coal ?? 0),
   };
 
-  const compactPayload = JSON.stringify({
+  const compactObj: Record<string, unknown> = {
     houseColor: estate.houseColor,
-    kingdomName: estate.kingdomName,
-    allianceId: estate.allianceId ?? null,
-    allianceName: estate.allianceName ?? null,
-    allianceKingdomName: estate.allianceKingdomName ?? null,
-    terrainOverrides: estate.terrainOverrides,
     entities: compactEntities,
     resources: roundedResources,
-    researchedTechs: estate.researchedTechs,
     spawnX: estate.spawnX,
     spawnY: estate.spawnY,
-  });
+  };
+  if (estate.kingdomName) compactObj.kingdomName = estate.kingdomName;
+  if (estate.allianceId) compactObj.allianceId = estate.allianceId;
+  if (estate.allianceName) compactObj.allianceName = estate.allianceName;
+  if (estate.allianceKingdomName) {
+    compactObj.allianceKingdomName = estate.allianceKingdomName;
+  }
+  if (
+    estate.terrainOverrides &&
+    Object.keys(estate.terrainOverrides).length > 0
+  ) {
+    compactObj.terrainOverrides = estate.terrainOverrides;
+  }
+  if (
+    estate.tileReserves &&
+    Object.keys(estate.tileReserves).length > 0
+  ) {
+    compactObj.tileReserves = estate.tileReserves;
+  }
+  if (estate.researchedTechs && estate.researchedTechs.length > 0) {
+    compactObj.researchedTechs = estate.researchedTechs;
+  }
 
-  if (lastEstateWriteSignature.get(safeId) === compactPayload) {
+  const contentSig = JSON.stringify(compactObj);
+  if (estate.proof) {
+    compactObj.proof = estate.proof;
+  }
+  const compactPayload = JSON.stringify(compactObj);
+
+  if (lastEstateWriteSignature.get(safeId) === contentSig) {
     return;
   }
 
@@ -1433,9 +1621,7 @@ export async function saveEstateToFirestore(
   };
 
   try {
-    const existing = await withCloudTimeout(getDoc(ref));
-    if (isFirestoreWriteQuotaExhausted()) return;
-    if (!existing.exists()) {
+    const writeNewEstate = async () => {
       await withCloudTimeout(
         setDoc(ref, {
           ...baseFields,
@@ -1444,7 +1630,10 @@ export async function saveEstateToFirestore(
         }),
         CLOUD_WRITE_TIMEOUT_MS,
       );
-    } else {
+      knownExistingEstates.add(safeId);
+    };
+
+    const updateExistingEstate = async () => {
       await withCloudTimeout(
         updateDoc(ref, {
           ...baseFields,
@@ -1452,8 +1641,30 @@ export async function saveEstateToFirestore(
         }),
         CLOUD_WRITE_TIMEOUT_MS,
       );
+      knownExistingEstates.add(safeId);
+    };
+
+    if (knownExistingEstates.has(safeId)) {
+      try {
+        await updateExistingEstate();
+      } catch (updateErr) {
+        if (isFirestoreNotFoundError(updateErr)) {
+          knownExistingEstates.delete(safeId);
+          await writeNewEstate();
+        } else {
+          throw updateErr;
+        }
+      }
+    } else {
+      const existing = await withCloudTimeout(getDoc(ref));
+      if (isFirestoreWriteQuotaExhausted()) return;
+      if (!existing.exists()) {
+        await writeNewEstate();
+      } else {
+        await updateExistingEstate();
+      }
     }
-    lastEstateWriteSignature.set(safeId, compactPayload);
+    lastEstateWriteSignature.set(safeId, contentSig);
   } catch (error) {
     try {
       handleFirestoreError(error, OperationType.WRITE, path);
@@ -1471,6 +1682,7 @@ export async function loadEstateFromFirestore(
   try {
     const snap = await withCloudTimeout(getDoc(doc(db, 'estates', safeId)), 2400);
     if (!snap.exists()) return null;
+    knownExistingEstates.add(safeId);
     const d = snap.data();
     const parsed =
       typeof d.payloadJson === 'string' ? JSON.parse(d.payloadJson) : {};
@@ -1479,11 +1691,66 @@ export async function loadEstateFromFirestore(
     const ctx = resolveHierarchyContextForSector(resolvedId);
     const mapW = Number(d.mapWidth ?? 128);
     const mapH = Number(d.mapHeight ?? 128);
-    const entitiesList = Array.isArray(parsed.entities)
+    const rawEntitiesList = Array.isArray(parsed.entities)
       ? parsed.entities
       : parsed.entities && typeof parsed.entities === 'object'
         ? Object.values(parsed.entities)
         : [];
+    const entitiesList = rawEntitiesList
+      .filter((raw: Record<string, unknown>) => {
+        const isLegacyPerm =
+          Boolean(raw.isPermanentEditorElement) ||
+          String(raw.id ?? '').startsWith('perm_');
+        return !(isLegacyPerm && raw.faction === 'enemy');
+      })
+      .map((raw: Record<string, unknown>) => {
+        const maxHp = Number(raw.maxHp ?? raw.hp ?? 100);
+        const completed = Boolean(raw.completed);
+        return {
+          ...raw,
+          hp: raw.hp !== undefined ? Number(raw.hp) : maxHp,
+          maxHp,
+          level: raw.level !== undefined ? Number(raw.level) : 1,
+          completed,
+          buildProgress:
+            raw.buildProgress !== undefined
+              ? Number(raw.buildProgress)
+              : completed
+                ? 1
+                : 0,
+          ...(typeof raw.farmFoodMax === 'number' ? { farmFoodMax: raw.farmFoodMax } : {}),
+          ...(typeof raw.farmFoodRemaining === 'number'
+            ? { farmFoodRemaining: raw.farmFoodRemaining }
+            : {}),
+          ...(raw.farmDepleted !== undefined
+            ? { farmDepleted: Boolean(raw.farmDepleted) }
+            : {}),
+          attackCooldown: 0,
+          productionTimer: 0,
+          gatherTimer: 0,
+          trainingQueue: Array.isArray(raw.trainingQueue) ? raw.trainingQueue : [],
+          isPermanentEditorElement: Boolean(raw.isPermanentEditorElement),
+        };
+      });
+
+    const rawProof = parsed.proof;
+    const validProof =
+      rawProof &&
+      typeof rawProof === 'object' &&
+      rawProof.v === 1 &&
+      typeof rawProof.sig === 'string' &&
+      typeof rawProof.nonceTick === 'number' &&
+      typeof rawProof.issuedAtMs === 'number' &&
+      typeof rawProof.saveSeq === 'number'
+        ? {
+            v: 1 as const,
+            sig: rawProof.sig,
+            nonceTick: rawProof.nonceTick,
+            issuedAtMs: rawProof.issuedAtMs,
+            saveSeq: rawProof.saveSeq,
+          }
+        : undefined;
+
     return {
       sectorId: resolvedId,
       regionId: normalizeSavedRegionId(d.regionId, resolvedId),
@@ -1516,6 +1783,7 @@ export async function loadEstateFromFirestore(
       spawnX: Number(parsed.spawnX ?? Math.floor(mapW / 2)),
       spawnY: Number(parsed.spawnY ?? Math.floor(mapH / 2)),
       savedAtMs: Number(d.savedAtMs ?? 0),
+      proof: validProof,
     };
   } catch (error) {
     console.warn('Estate cloud read warning:', error);
@@ -1532,10 +1800,19 @@ export async function loadEstateFromFirestore(
  * Permanent Admin Map & Live Game Config
  * ============================================================================ */
 
-export async function loadPermanentWorldFromFirestore(): Promise<{
+export async function loadPermanentWorldFromFirestore(
+  forceRefresh = false,
+): Promise<{
   meta: WorldMapMeta | null;
   elements: PermanentMapElement[];
 }> {
+  if (
+    !forceRefresh &&
+    cachedPermanentWorld &&
+    Date.now() - cachedPermanentWorld.fetchedAtMs < PERMANENT_WORLD_TTL_MS
+  ) {
+    return cachedPermanentWorld.data;
+  }
   const mapPath = `worldMaps/${MAIN_MAP_ID}`;
   let meta: WorldMapMeta | null = null;
   try {
@@ -1584,7 +1861,9 @@ export async function loadPermanentWorldFromFirestore(): Promise<{
     handleFirestoreError(error, OperationType.LIST, elementsPath);
   }
 
-  return { meta, elements };
+  const data = { meta, elements };
+  cachedPermanentWorld = { data, fetchedAtMs: Date.now() };
+  return data;
 }
 
 export async function ensureWorldMapExists(
@@ -1676,6 +1955,7 @@ export async function savePermanentElementToFirestore(
         CLOUD_WRITE_TIMEOUT_MS,
       );
     }
+    cachedPermanentWorld = null;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1692,9 +1972,34 @@ export async function deletePermanentElementFromFirestore(
       deleteDoc(doc(db, 'worldMaps', MAIN_MAP_ID, 'elements', safeId)),
       CLOUD_WRITE_TIMEOUT_MS,
     );
+    cachedPermanentWorld = null;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function purgeLegacyEnemyElementsFromFirestore(
+  elements: PermanentMapElement[],
+): Promise<PermanentMapElement[]> {
+  const legacyEnemies = elements.filter((el) => el.faction === 'enemy');
+  if (legacyEnemies.length === 0) return elements;
+
+  if (!isFirestoreWriteQuotaExhausted()) {
+    await Promise.all(
+      legacyEnemies.map((el) => {
+        const safeId = el.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+        if (!safeId) return Promise.resolve();
+        return withCloudTimeout(
+          deleteDoc(doc(db, 'worldMaps', MAIN_MAP_ID, 'elements', safeId)),
+          CLOUD_WRITE_TIMEOUT_MS,
+        ).catch(() => {});
+      }),
+    );
+  }
+
+  const remaining = elements.filter((el) => el.faction !== 'enemy');
+  cachedPermanentWorld = null;
+  return remaining;
 }
 
 export function saveLocalLiveGameConfig(params: GameParameters): void {
@@ -1716,14 +2021,27 @@ export function loadLocalLiveGameConfig(): GameParameters | null {
   }
 }
 
-export async function loadLiveGameConfigFromFirestore(): Promise<GameParameters | null> {
+export async function loadLiveGameConfigFromFirestore(
+  forceRefresh = false,
+): Promise<GameParameters | null> {
+  if (
+    !forceRefresh &&
+    cachedLiveConfig &&
+    Date.now() - cachedLiveConfig.fetchedAtMs < LIVE_CONFIG_TTL_MS
+  ) {
+    return cachedLiveConfig.data;
+  }
   const path = `gameConfig/${LIVE_CONFIG_ID}`;
   try {
     const snap = await withCloudTimeout(getDoc(doc(db, 'gameConfig', LIVE_CONFIG_ID)));
     liveConfigExistsInCloud = snap.exists();
-    if (!snap.exists()) return null;
+    if (!snap.exists()) {
+      cachedLiveConfig = { data: null, fetchedAtMs: Date.now() };
+      return null;
+    }
     const clean = sanitizeParameters(snap.data() as Partial<GameParameters>);
     saveLocalLiveGameConfig(clean);
+    cachedLiveConfig = { data: clean, fetchedAtMs: Date.now() };
     return clean;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -1736,6 +2054,7 @@ export async function saveLiveGameConfigToFirestore(
 ): Promise<void> {
   const clean = sanitizeParameters(params);
   saveLocalLiveGameConfig(clean);
+  cachedLiveConfig = { data: clean, fetchedAtMs: Date.now() };
   if (isFirestoreWriteQuotaExhausted()) return;
   const path = `gameConfig/${LIVE_CONFIG_ID}`;
   const ref = doc(db, 'gameConfig', LIVE_CONFIG_ID);

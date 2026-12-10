@@ -1,4 +1,4 @@
-import rawHierarchy from '../../data/georgia_admin_hierarchy.json' with { type: 'json' };
+import { RAW_GEORGIA_HIERARCHY as rawHierarchy } from '../../data/georgiaHierarchyData.ts';
 import type {
   GeorgiaHierarchyAdminUnit,
   GeorgiaHierarchyMunicipality,

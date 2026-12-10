@@ -18,7 +18,6 @@ import {
   deleteEstateFromBrowser,
   deletePermanentElementFromFirestore,
   ensureWorldMapExists,
-  extractSavedEstateFromSnapshot,
   joinAllianceInFirestore,
   leaveAllianceInFirestore,
   loadAllAlliancesFromFirestore,
@@ -32,6 +31,7 @@ import {
   loadOccupiedVillagesFromFirestore,
   loadPermanentWorldFromFirestore,
   pickRandomAvailableVillageAndPlot,
+  purgeLegacyEnemyElementsFromFirestore,
   releasePlayerOldLocationsInFirestore,
   saveEstateToBrowser,
   saveEstateToFirestore,
@@ -283,6 +283,11 @@ export default function App() {
   snapshotRef.current = snapshot;
   const lastCloudSaveMsRef = useRef<number>(0);
   const wasPausedBeforeEditorRef = useRef<boolean>(false);
+  const latestSignedEstateRef = useRef<SavedEstateSnapshot | null>(null);
+  const pendingSaveResolversRef = useRef<
+    Map<string, (saved: SavedEstateSnapshot | null) => void>
+  >(new Map());
+  const saveRequestSeqRef = useRef<number>(0);
 
   const admin = isAdminUser(user);
 
@@ -355,17 +360,17 @@ export default function App() {
   );
 
   // Merge Firestore globalSectors + live server rooms status (/api/sectors/live) + 100-slot villages & alliances
-  const refreshGlobalSectors = useCallback(async () => {
+  const refreshGlobalSectors = useCallback(async (forceRefresh = false) => {
     setGlobalMapBusy(true);
     try {
       const [cloudSectors, liveResp, villagesMap, alliancesList] =
         await Promise.all([
-          loadAllGlobalSectorsFromFirestore(),
+          loadAllGlobalSectorsFromFirestore(forceRefresh),
           fetch('/api/sectors/live')
             .then((r) => (r.ok ? r.json() : { sectors: [] }))
             .catch(() => ({ sectors: [] })),
-          loadOccupiedVillagesFromFirestore(),
-          loadAllAlliancesFromFirestore(),
+          loadOccupiedVillagesFromFirestore(forceRefresh),
+          loadAllAlliancesFromFirestore(forceRefresh),
         ]);
 
       setVillageRegistries(villagesMap);
@@ -412,12 +417,17 @@ export default function App() {
     }
   }, []);
 
-  // Pick newest estate between Browser localStorage & Firestore
+  // Pick newest server-signed estate between Browser localStorage & Firestore
   const loadBestSavedEstate = useCallback(
     async (sectorId: string): Promise<SavedEstateSnapshot | null> => {
       const local = loadEstateFromBrowser(sectorId);
       const cloud = await loadEstateFromFirestore(sectorId);
       if (local && cloud) {
+        const localSigned = Boolean(local.proof?.sig);
+        const cloudSigned = Boolean(cloud.proof?.sig);
+        if (localSigned !== cloudSigned) {
+          return cloudSigned ? cloud : local;
+        }
         return local.savedAtMs >= cloud.savedAtMs ? local : cloud;
       }
       return local ?? cloud ?? null;
@@ -425,27 +435,101 @@ export default function App() {
     [],
   );
 
-  // Persist current own estate to Browser localStorage + Firestore
+  const getMatchingCachedSignedEstate = useCallback(
+    (sectorId: string, ownerUid: string): SavedEstateSnapshot | null => {
+      const cached = latestSignedEstateRef.current;
+      if (
+        cached &&
+        cached.proof?.sig &&
+        cached.sectorId === sectorId &&
+        cached.ownerUid === ownerUid
+      ) {
+        return cached;
+      }
+      return null;
+    },
+    [],
+  );
+
+  const requestSignedEstateFromServer = useCallback(
+    (timeoutMs = 1800): Promise<SavedEstateSnapshot | null> => {
+      if (!user || isRaiding) return Promise.resolve(null);
+      const snap = snapshotRef.current;
+      if (!snap.sectorId || snap.tick <= 0) return Promise.resolve(null);
+      if (mySectorId && snap.sectorId !== mySectorId) return Promise.resolve(null);
+      if (snap.estateOwnerUid && snap.estateOwnerUid !== user.uid) {
+        return Promise.resolve(null);
+      }
+
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        return Promise.resolve(getMatchingCachedSignedEstate(snap.sectorId, user.uid));
+      }
+
+      const reqId = `save_${Date.now().toString(36)}_${++saveRequestSeqRef.current}`;
+      return new Promise<SavedEstateSnapshot | null>((resolve) => {
+        const timer = window.setTimeout(() => {
+          pendingSaveResolversRef.current.delete(reqId);
+          resolve(getMatchingCachedSignedEstate(snap.sectorId, user.uid));
+        }, timeoutMs);
+
+        pendingSaveResolversRef.current.set(reqId, (signed) => {
+          window.clearTimeout(timer);
+          resolve(signed ?? getMatchingCachedSignedEstate(snap.sectorId, user.uid));
+        });
+
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'estate:request_save',
+              requestId: reqId,
+            } satisfies ClientCommand),
+          );
+        } catch {
+          window.clearTimeout(timer);
+          pendingSaveResolversRef.current.delete(reqId);
+          resolve(getMatchingCachedSignedEstate(snap.sectorId, user.uid));
+        }
+      });
+    },
+    [user, isRaiding, mySectorId, getMatchingCachedSignedEstate],
+  );
+
+  // Persist server-signed estate to Browser localStorage + Firestore
   const persistOwnEstate = useCallback(
-    async (opts?: { toCloud?: boolean; notify?: boolean }) => {
+    async (opts?: { toCloud?: boolean; notify?: boolean; synchronous?: boolean }) => {
       if (!user || isRaiding) return;
       const snap = snapshotRef.current;
       if (!snap.sectorId || snap.tick <= 0) return;
       if (mySectorId && snap.sectorId !== mySectorId) return;
       if (snap.estateOwnerUid && snap.estateOwnerUid !== user.uid) return;
 
-      const me = snap.players[user.uid];
-      const ownerName =
-        userProfile?.displayName ||
-        me?.displayName ||
-        user.displayName ||
-        'ფეოდალი';
-      const saved = extractSavedEstateFromSnapshot(snap, user.uid, ownerName);
+      const saved = opts?.synchronous
+        ? getMatchingCachedSignedEstate(snap.sectorId, user.uid)
+        : await requestSignedEstateFromServer();
+
+      if (!saved) {
+        if (opts?.notify) {
+          showToast(
+            'სერვერული ხელმოწერის მიღება ვერ მოხერხდა — სცადეთ თავიდან.',
+            'error',
+          );
+        }
+        return;
+      }
+
       saveEstateToBrowser(saved);
 
       if (opts?.toCloud) {
         setSavingEstate(true);
         try {
+          const me = snap.players[user.uid];
+          const ownerName =
+            userProfile?.displayName ||
+            me?.displayName ||
+            saved.ownerName ||
+            user.displayName ||
+            'ფეოდალი';
           let bCount = 0;
           let uCount = 0;
           for (const ent of Object.values(saved.entities)) {
@@ -481,7 +565,7 @@ export default function App() {
           lastCloudSaveMsRef.current = Date.now();
           if (opts.notify) {
             tacticalAudio.play('save');
-            showToast('სამფლობელო შენახულია ბრაუზერში და ღრუბელში.');
+            showToast('სამფლობელო შენახულია და ხელმოწერილია ღრუბელში.');
           }
         } catch (err) {
           if (opts.notify) {
@@ -497,7 +581,15 @@ export default function App() {
         }
       }
     },
-    [user, isRaiding, mySectorId, userProfile, showToast],
+    [
+      user,
+      isRaiding,
+      mySectorId,
+      userProfile,
+      showToast,
+      getMatchingCachedSignedEstate,
+      requestSignedEstateFromServer,
+    ],
   );
 
   // Auth listener
@@ -516,23 +608,58 @@ export default function App() {
         setMySectorId(null);
         setIsRaiding(false);
         setRaidAlert(null);
+        latestSignedEstateRef.current = null;
         centeredOnceRef.current = false;
       }
     });
     return unsub;
   }, []);
 
-  // Periodic auto-save to Browser localStorage every 8s (cloud sync is triggered on explicit save, sector switch, or >= 5 min interval to preserve Firestore daily write quota)
+  // Periodic auto-save to Browser localStorage every 8s (cloud sync runs every 15 min, on explicit save,
+  // sector switch, or when hiding/leaving the app with a 60s cooldown to minimize Firestore write units)
   useEffect(() => {
     if (!user || screen !== 'world' || isRaiding) return;
-    const localTimer = window.setInterval(() => {
+    const CLOUD_AUTOSAVE_INTERVAL_MS = 900_000;
+    const EXIT_SAVE_COOLDOWN_MS = 60_000;
+
+    // Warm up an initial server-signed snapshot quickly so abrupt tab close also has a valid signed cache
+    const warmupTimer = window.setTimeout(() => {
       void persistOwnEstate({ toCloud: false, notify: false });
+    }, 2_000);
+
+    const localTimer = window.setInterval(() => {
       const now = Date.now();
-      if (now - lastCloudSaveMsRef.current >= 300_000) {
-        void persistOwnEstate({ toCloud: true, notify: false });
-      }
+      const shouldSyncCloud =
+        now - lastCloudSaveMsRef.current >= CLOUD_AUTOSAVE_INTERVAL_MS;
+      void persistOwnEstate({ toCloud: shouldSyncCloud, notify: false });
     }, 8_000);
-    return () => window.clearInterval(localTimer);
+
+    const flushOnLeave = () => {
+      const now = Date.now();
+      const shouldSyncCloud =
+        now - lastCloudSaveMsRef.current >= EXIT_SAVE_COOLDOWN_MS;
+      void persistOwnEstate({
+        toCloud: shouldSyncCloud,
+        notify: false,
+        synchronous: true,
+      });
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushOnLeave();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', flushOnLeave);
+
+    return () => {
+      window.clearTimeout(warmupTimer);
+      window.clearInterval(localTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', flushOnLeave);
+    };
   }, [user, screen, isRaiding, persistOwnEstate]);
 
   // Real-time Multiplayer WebSocket + Dual Persistence Bootstrap on Auth
@@ -572,7 +699,16 @@ export default function App() {
 
             const sectorsMap = refreshRes.merged;
             const villagesMap = refreshRes.villagesMap;
-            setPermanentElements(worldData.elements);
+            let cleanPermanentElements = worldData.elements;
+            if (
+              isAdminUser(user) &&
+              worldData.elements.some((el) => el.faction === 'enemy')
+            ) {
+              cleanPermanentElements = await purgeLegacyEnemyElementsFromFirestore(
+                worldData.elements,
+              ).catch(() => worldData.elements.filter((el) => el.faction !== 'enemy'));
+            }
+            setPermanentElements(cleanPermanentElements);
             if (syncedProfile) {
               setUserProfile(syncedProfile);
             }
@@ -657,53 +793,53 @@ export default function App() {
 
             const ctx = resolveHierarchyContextForSector(resolvedSectorId);
             const secDef = getSectorById(resolvedSectorId);
-            const savedEstate = await loadBestSavedEstate(resolvedSectorId);
+            const [savedEstate, idToken] = await Promise.all([
+              loadBestSavedEstate(resolvedSectorId),
+              user.getIdToken(),
+            ]);
             if (cancelled || ws.readyState !== WebSocket.OPEN) return;
 
             ws.send(
               JSON.stringify({
                 type: 'player:join',
-                uid: user.uid,
+                idToken,
                 displayName:
                   syncedProfile?.displayName || user.displayName || 'ფეოდალი',
                 kingdomName: syncedProfile?.kingdomName,
                 allianceId: syncedProfile?.allianceId ?? null,
                 allianceName: syncedProfile?.allianceName ?? null,
                 allianceKingdomName: syncedProfile?.allianceKingdomName ?? null,
-                email: user.email || '',
-                emailVerified: user.emailVerified,
                 sectorId: resolvedSectorId,
                 regionId: secDef?.regionId ?? ctx.region.id ?? DEFAULT_REGION_ID,
                 savedEstate: savedEstate ?? undefined,
               } satisfies ClientCommand),
             );
 
-            if (isAdminUser(user)) {
+            if (isAdminUser(user) && liveConfig) {
               ws.send(
                 JSON.stringify({
                   type: 'admin:bootstrap_world',
-                  terrainOverrides: worldData.meta?.terrainOverrides ?? {},
-                  elements: worldData.elements,
-                  parameters: liveConfig ?? undefined,
+                  terrainOverrides: {},
+                  elements: [],
+                  parameters: liveConfig,
                 } satisfies ClientCommand),
               );
             }
           } catch (err) {
             console.warn('World bootstrap fallback join:', err);
             const localProf = loadLocalUserProfile(user.uid);
-            if (ws.readyState === WebSocket.OPEN) {
+            const fallbackToken = await user.getIdToken().catch(() => '');
+            if (ws.readyState === WebSocket.OPEN && fallbackToken) {
               ws.send(
                 JSON.stringify({
                   type: 'player:join',
-                  uid: user.uid,
+                  idToken: fallbackToken,
                   displayName:
                     localProf?.displayName || user.displayName || 'ფეოდალი',
                   kingdomName: localProf?.kingdomName,
                   allianceId: localProf?.allianceId ?? null,
                   allianceName: localProf?.allianceName ?? null,
                   allianceKingdomName: localProf?.allianceKingdomName ?? null,
-                  email: user.email || '',
-                  emailVerified: user.emailVerified,
                   sectorId: DEFAULT_SECTOR_ID,
                   regionId: DEFAULT_REGION_ID,
                 } satisfies ClientCommand),
@@ -716,6 +852,16 @@ export default function App() {
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(String(event.data)) as ServerMessage;
+          if (msg.type === 'estate:signed_snapshot') {
+            latestSignedEstateRef.current = msg.savedEstate;
+            saveEstateToBrowser(msg.savedEstate);
+            const resolver = pendingSaveResolversRef.current.get(msg.requestId);
+            if (resolver) {
+              pendingSaveResolversRef.current.delete(msg.requestId);
+              resolver(msg.savedEstate);
+            }
+            return;
+          }
           if (msg.type === 'world:init' || msg.type === 'world:delta') {
             const incoming = msg.snapshot;
             const incomingParams = incoming.parameters;
@@ -747,6 +893,12 @@ export default function App() {
 
             if (incoming.sectorId) {
               setActiveSectorId(incoming.sectorId);
+              if (
+                msg.type === 'world:init' &&
+                latestSignedEstateRef.current?.sectorId !== incoming.sectorId
+              ) {
+                latestSignedEstateRef.current = null;
+              }
             }
             const me = incoming.players[user.uid];
             if (msg.type === 'world:init' && me) {
@@ -786,6 +938,10 @@ export default function App() {
       };
 
       ws.onclose = () => {
+        for (const [reqId, resolver] of pendingSaveResolversRef.current.entries()) {
+          pendingSaveResolversRef.current.delete(reqId);
+          resolver(null);
+        }
         if (!cancelled) {
           reconnectTimerRef.current = window.setTimeout(connectSocket, 1800);
         }
@@ -796,6 +952,10 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      for (const [reqId, resolver] of pendingSaveResolversRef.current.entries()) {
+        pendingSaveResolversRef.current.delete(reqId);
+        resolver(null);
+      }
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
       }
@@ -1242,7 +1402,7 @@ export default function App() {
     setGlobalMapBusy(true);
     try {
       if (!isRaiding) {
-        void persistOwnEstate({ toCloud: true, notify: false });
+        await persistOwnEstate({ toCloud: true, notify: false });
       }
       // Pull target player's saved estate from Firestore (bounded by timeout) so raid happens on their real built base
       const targetEstate = await loadEstateFromFirestore(targetSector.id).catch(
@@ -1459,6 +1619,17 @@ export default function App() {
         gridY: gy,
         createdBy: user.uid,
       };
+
+      if (element.faction === 'enemy') {
+        sendCommand({
+          type: 'admin:sync_editor_element',
+          action: 'upsert',
+          element,
+        });
+        tacticalAudio.play('save');
+        showToast('მტრის ელემენტი ჩაისვა მიმდინარე სესიაში (მუდმივად არ ინახება).');
+        return;
+      }
 
       setSavingBusy(true);
       try {
@@ -1919,9 +2090,13 @@ export default function App() {
         }
       }
 
+      const idToken = await user.getIdToken();
       const resp = await fetch('/api/decisions/evaluate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           mode,
           playerName: currentPlayer.displayName,
@@ -2023,7 +2198,7 @@ export default function App() {
           villageRegistries={villageRegistries}
           raidAlert={raidAlert}
           busy={globalMapBusy}
-          onRefreshSectors={() => void refreshGlobalSectors()}
+          onRefreshSectors={() => void refreshGlobalSectors(true)}
           onOpenIdentityModal={handleOpenIdentityModal}
           onRandomStart={() => void handleRandomStart()}
           onUpgradeVillageRoad={(vId, nextTier) =>

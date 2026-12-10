@@ -33,6 +33,10 @@ export interface BuildingSpriteSpec {
 
 export interface UnitSpriteSpec {
   url: string;
+  /** True when the resolved sprite already depicts a specific 8-way direction (skip horizontal mirroring) */
+  isDirectional?: boolean;
+  /** Horizontal sprite-sheet frame count (1 = static image, >1 = horizontal frame strip) */
+  frameCount?: number;
   /** Height multiplier relative to HUMAN_REF_HEIGHT_PX on the isometric map */
   heightMultiplier: number;
   /** Vertical baseline (0..1) where unit feet align with ground tile center */
@@ -407,16 +411,22 @@ export function getUnitSpriteSpec(
   const uDefaults = UNIT_DEFAULT_SPECS[elId];
 
   if (uDefaults && (subState || direction)) {
+    const url = resolveElementSpritePath({
+      principality: p,
+      category: 'units',
+      elementId: elId,
+      state,
+      subState,
+      direction,
+    });
+    const cleanDir = direction?.trim().toLowerCase();
+    const isDirectional = Boolean(cleanDir && url.includes(`/${cleanDir}/`));
+    const isWalkStrip = url.includes('/walk/') && url.endsWith('.png');
     return {
       ...uDefaults,
-      url: resolveElementSpritePath({
-        principality: p,
-        category: 'units',
-        elementId: elId,
-        state,
-        subState,
-        direction,
-      }),
+      url,
+      isDirectional,
+      frameCount: isWalkStrip ? 4 : 1,
     };
   }
 

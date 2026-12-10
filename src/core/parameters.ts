@@ -1,4 +1,4 @@
-import rawParameters from '../../config/game-parameters.json' with { type: 'json' };
+import { RAW_GAME_PARAMETERS as rawParameters } from './defaultParametersData.ts';
 import {
   type BuildingParam,
   type BuildingUpgradeLevelParam,

@@ -306,20 +306,41 @@ async function openAssetResponseHybrid(
   const cleanPath = asset.githubPath.replace(/^\/+/, '');
   const ghUrl = `${cleanBase}/${cleanPath}?v=${asset.hash}`;
 
-  // Media assets (sprites, images, audio, video) ALWAYS load exclusively from GitHub Raw
-  // to keep app-server bandwidth near zero.
+  // Media assets load from GitHub Raw in production to keep app-server bandwidth near zero,
+  // with an automatic local same-origin fallback during dev preview before assets are pushed.
   if (asset.category !== 'config') {
-    const ghRes = await fetchWithHeaderTimeout(ghUrl, 18000);
-    if (!ghRes.ok) {
-      throw new Error(`GitHub Raw HTTP ${ghRes.status} (${asset.githubPath})`);
+    try {
+      const ghRes = await fetchWithHeaderTimeout(ghUrl, 18000);
+      if (ghRes.ok) {
+        return {
+          response: ghRes,
+          contentType: guessContentType(
+            asset.url,
+            ghRes.headers.get('content-type') || '',
+          ),
+          source: 'github',
+        };
+      }
+      if (!import.meta.env?.DEV) {
+        throw new Error(`GitHub Raw HTTP ${ghRes.status} (${asset.githubPath})`);
+      }
+    } catch (ghErr) {
+      if (!import.meta.env?.DEV) {
+        throw ghErr;
+      }
+    }
+
+    const localRes = await fetchWithHeaderTimeout(`${asset.url}?v=${asset.hash}`, 10000);
+    if (!localRes.ok) {
+      throw new Error(`HTTP ${localRes.status} (${asset.url})`);
     }
     return {
-      response: ghRes,
+      response: localRes,
       contentType: guessContentType(
         asset.url,
-        ghRes.headers.get('content-type') || '',
+        localRes.headers.get('content-type') || '',
       ),
-      source: 'github',
+      source: 'server',
     };
   }
 

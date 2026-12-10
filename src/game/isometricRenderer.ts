@@ -23,6 +23,7 @@ import {
   resolveEntityDirection8,
   resolveUnitActionSubState,
   resolveUnitSpriteState,
+  type SpriteDirection8,
 } from './spritePathResolver.ts';
 
 export const ISO_TILE_W = 64;
@@ -1218,9 +1219,33 @@ function drawWavingDiplomaticFlag(
   ctx.restore();
 }
 
+interface UnitMotionSample {
+  lastX: number;
+  lastY: number;
+  lastMoveMs: number;
+  vx: number;
+  vy: number;
+}
+
+const unitMotionCache = new Map<string, UnitMotionSample>();
+
+function vectorToDirection8(gx: number, gy: number): SpriteDirection8 {
+  const sx = gx - gy;
+  const sy = (gx + gy) * 0.5;
+  const deg = (Math.atan2(sy, sx) * 180) / Math.PI;
+  if (deg >= -22.5 && deg < 22.5) return 'e';
+  if (deg >= 22.5 && deg < 67.5) return 'se';
+  if (deg >= 67.5 && deg < 112.5) return 's';
+  if (deg >= 112.5 && deg < 157.5) return 'sw';
+  if (deg >= 157.5 || deg < -157.5) return 'w';
+  if (deg >= -157.5 && deg < -112.5) return 'nw';
+  if (deg >= -112.5 && deg < -67.5) return 'n';
+  return 'ne';
+}
+
 /**
  * Cossacks-scale 2.5D Georgian Units rendered from high-detail transparent sprites
- * with diplomatic team identification rings/pennants, walk/work animation, and Tier-2 accents!
+ * with diplomatic team identification rings/pennants, 8-way walk animation, and Tier-2 accents!
  */
 function drawGeorgianUnit(
   ctx: CanvasRenderingContext2D,
@@ -1236,15 +1261,33 @@ function drawGeorgianUnit(
 ): void {
   const isCavalry =
     ent.moduleId === 'cavalry' || ent.moduleId === 'heavy_cavalry';
+  const nowMs = nowSec * 1000;
+  let motion = unitMotionCache.get(ent.id);
+  if (!motion) {
+    motion = { lastX: ent.x, lastY: ent.y, lastMoveMs: -10000, vx: 0, vy: 0 };
+    unitMotionCache.set(ent.id, motion);
+  } else {
+    const dx = ent.x - motion.lastX;
+    const dy = ent.y - motion.lastY;
+    if (Math.hypot(dx, dy) > 0.002) {
+      motion.vx = dx;
+      motion.vy = dy;
+      motion.lastMoveMs = nowMs;
+      motion.lastX = ent.x;
+      motion.lastY = ent.y;
+    }
+  }
+  const isPhysicallyMoving = nowMs - motion.lastMoveMs < 240;
+
   const isWorking =
-    ent.buildTargetId != null ||
-    ent.repairTargetId != null ||
-    ent.gatherTile != null ||
-    ent.gatherFarmId != null;
+    !isPhysicallyMoving &&
+    (ent.buildTargetId != null ||
+      ent.repairTargetId != null ||
+      ent.gatherTile != null ||
+      ent.gatherFarmId != null);
   const isMoving =
+    isPhysicallyMoving ||
     ent.targetX != null ||
-    ent.targetEntityId != null ||
-    ent.buildTargetId != null ||
     ent.dropoffTargetId != null;
 
   const phase = nowSec * 8.5 + ent.x * 2.1 + ent.y * 1.7;
@@ -1320,7 +1363,11 @@ function drawGeorgianUnit(
   ctx.fill();
 
   const uy = cy - bob * 0.75;
-  const unitState = resolveUnitSpriteState(ent);
+  const rawUnitState = resolveUnitSpriteState(ent);
+  const unitState =
+    isPhysicallyMoving && rawUnitState !== 'death' && (ent.attackCooldown ?? 0) <= 0
+      ? 'walk'
+      : rawUnitState;
   const gatherTileTerrain = ent.gatherTile
     ? getEffectiveTerrainAt(
         ent.gatherTile.x,
@@ -1337,11 +1384,17 @@ function drawGeorgianUnit(
     ent.gatherFarmId != null
       ? Boolean(snapshot.entities[ent.gatherFarmId]?.reseeding)
       : false;
-  const unitSubState = resolveUnitActionSubState(ent, {
-    gatherTileTerrain,
-    targetFarmReseeding,
-  });
-  const unitDir8 = resolveEntityDirection8(ent, targetPos);
+  const unitSubState =
+    unitState === 'walk'
+      ? null
+      : resolveUnitActionSubState(ent, {
+          gatherTileTerrain,
+          targetFarmReseeding,
+        });
+  const unitDir8 =
+    isPhysicallyMoving && Math.hypot(motion.vx, motion.vy) > 0.002
+      ? vectorToDirection8(motion.vx, motion.vy)
+      : resolveEntityDirection8(ent, targetPos);
 
   const sprite = getUnitSprite(
     ent.moduleId,
@@ -1354,23 +1407,34 @@ function drawGeorgianUnit(
   let topBarY = uy - (isCavalry ? 32 : 22) * s;
 
   if (sprite) {
+    const hasWalkFrames = sprite.frameCount > 1;
+    const renderY = hasWalkFrames ? cy : uy;
     const drawH = HUMAN_REF_HEIGHT_PX * s * sprite.spec.heightMultiplier;
     const aspect = sprite.width / Math.max(1, sprite.height);
     const drawW = drawH * aspect;
-    const anchorBottomY = uy + 2.6 * s;
+    const anchorBottomY = renderY + 2.6 * s;
     const drawTopY = anchorBottomY - drawH * sprite.spec.groundAnchorY;
     topBarY = drawTopY - 4 * z;
+
+    const frameIdx = hasWalkFrames
+      ? Math.floor(nowSec * 9.5 + Math.abs(ent.x * 1.9 + ent.y * 1.3)) %
+        sprite.frameCount
+      : 0;
+    const frameCanvas = sprite.frames[frameIdx] ?? sprite.canvas;
+
+    // Only mirror horizontally when falling back to a single non-directional sprite
+    const shouldFlipLeft = !sprite.spec.isDirectional && faceLeft;
 
     ctx.save();
     ctx.translate(cx, anchorBottomY);
     if (workSwing !== 0) {
       ctx.rotate(workSwing);
     }
-    if (faceLeft) {
+    if (shouldFlipLeft) {
       ctx.scale(-1, 1);
     }
     ctx.drawImage(
-      sprite.canvas,
+      frameCanvas,
       -drawW / 2,
       -drawH * sprite.spec.groundAnchorY,
       drawW,
@@ -1424,12 +1488,14 @@ function drawGeorgianUnit(
     // Carried resource sack badge beside peasant's shoulder
     if (ent.moduleId === 'worker' && ent.carriedResource && (ent.carriedAmount ?? 0) > 0) {
       const cargoColor = params.resources[ent.carriedResource]?.color ?? '#E5B942';
+      const facingWestSide =
+        unitDir8 === 'w' || unitDir8 === 'nw' || unitDir8 === 'sw' || faceLeft;
       ctx.save();
       ctx.fillStyle = cargoColor;
       ctx.strokeStyle = '#1B1611';
       ctx.lineWidth = Math.max(0.8, 1.0 * s);
       ctx.beginPath();
-      ctx.arc(cx + (faceLeft ? 5.5 : -5.5) * s, uy - drawH * 0.46, 2.7 * s, 0, Math.PI * 2);
+      ctx.arc(cx + (facingWestSide ? 5.5 : -5.5) * s, renderY - drawH * 0.46, 2.7 * s, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.restore();

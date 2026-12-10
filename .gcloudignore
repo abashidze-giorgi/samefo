@@ -3,7 +3,6 @@
 .gitignore
 .aistudio/
 node_modules/
-dist/
 build/
 coverage/
 *.log

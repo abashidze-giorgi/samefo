@@ -27,6 +27,9 @@ export interface ProcessedSprite {
 
 export interface ProcessedUnitSprite {
   canvas: HTMLCanvasElement;
+  /** Animation frame canvases (length 1 for static sprites, 4+ for walk/action strips) */
+  frames: HTMLCanvasElement[];
+  frameCount: number;
   width: number;
   height: number;
   spec: UnitSpriteSpec;
@@ -203,12 +206,18 @@ function loadAndProcessUnitSprite(
 ): void {
   void (async () => {
     const localBlobUrl = await readLocalAssetUrl(spec.url, 'image').catch(() => null);
-    const primarySrc = localBlobUrl ?? toGitHubRawAssetUrl(spec.url);
-    const fallbackSrc = fallbackUrl ? toGitHubRawAssetUrl(fallbackUrl) : '';
+    const isDev = Boolean(import.meta.env?.DEV);
+    const primarySrc = localBlobUrl ?? (isDev ? spec.url : toGitHubRawAssetUrl(spec.url));
+    const secondarySrc = isDev ? toGitHubRawAssetUrl(spec.url) : spec.url;
+    const fallbackSrc = fallbackUrl
+      ? isDev
+        ? fallbackUrl
+        : toGitHubRawAssetUrl(fallbackUrl)
+      : '';
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    let triedFallback = false;
+    let attemptStage = 0;
 
     const cleanupObjectUrl = () => {
       if (localBlobUrl) {
@@ -222,16 +231,14 @@ function loadAndProcessUnitSprite(
 
     img.onload = () => {
       try {
-        const processed = keyWhiteBackgroundAndTrim(
-          img,
-          240,
-          Boolean(spec.keyInteriorWhite),
-        );
+        const processed = processLoadedUnitImage(img, spec);
         unitSpriteCache.set(cacheKey, { ...processed, spec });
       } catch {
         const fallback = drawFallbackCanvas(img);
         unitSpriteCache.set(cacheKey, {
           canvas: fallback,
+          frames: [fallback],
+          frameCount: 1,
           width: fallback.width,
           height: fallback.height,
           spec,
@@ -242,17 +249,144 @@ function loadAndProcessUnitSprite(
       }
     };
     img.onerror = () => {
-      if (!triedFallback && fallbackSrc && img.src !== fallbackSrc) {
-        triedFallback = true;
-        cleanupObjectUrl();
+      cleanupObjectUrl();
+      if (attemptStage === 0 && secondarySrc && img.src !== secondarySrc) {
+        attemptStage = 1;
+        img.src = secondarySrc;
+        return;
+      }
+      if (attemptStage <= 1 && fallbackSrc && img.src !== fallbackSrc) {
+        attemptStage = 2;
         img.src = fallbackSrc;
         return;
       }
-      cleanupObjectUrl();
       loadingUrls.delete(cacheKey);
     };
     img.src = primarySrc;
   })();
+}
+
+function hasTransparentCorners(ctx: CanvasRenderingContext2D, w: number, h: number): boolean {
+  const samplePoints: Array<[number, number]> = [
+    [0, 0],
+    [Math.max(0, w - 1), 0],
+    [0, Math.max(0, h - 1)],
+    [Math.max(0, w - 1), Math.max(0, h - 1)],
+  ];
+  let transparentCount = 0;
+  for (const [sx, sy] of samplePoints) {
+    const px = ctx.getImageData(sx, sy, 1, 1).data;
+    if (px[3] < 128) transparentCount++;
+  }
+  return transparentCount >= 3;
+}
+
+function processLoadedUnitImage(
+  img: HTMLImageElement,
+  spec: UnitSpriteSpec,
+): {
+  canvas: HTMLCanvasElement;
+  frames: HTMLCanvasElement[];
+  frameCount: number;
+  width: number;
+  height: number;
+} {
+  const natW = img.naturalWidth || 256;
+  const natH = img.naturalHeight || 256;
+  const detectedFrameCount =
+    spec.frameCount && spec.frameCount > 1
+      ? spec.frameCount
+      : natW >= natH * 2.5
+        ? Math.max(2, Math.round(natW / Math.max(1, natH)))
+        : 1;
+
+  if (detectedFrameCount > 1) {
+    const srcCellW = Math.floor(natW / detectedFrameCount);
+    const srcCellH = natH;
+    const scale = Math.min(1, 240 / Math.max(srcCellW, srcCellH));
+    const dstW = Math.max(32, Math.round(srcCellW * scale));
+    const dstH = Math.max(32, Math.round(srcCellH * scale));
+    const frames: HTMLCanvasElement[] = [];
+
+    for (let i = 0; i < detectedFrameCount; i++) {
+      const cellCanvas = document.createElement('canvas');
+      cellCanvas.width = dstW;
+      cellCanvas.height = dstH;
+      const cellCtx = cellCanvas.getContext('2d', { willReadFrequently: true })!;
+      cellCtx.drawImage(
+        img,
+        i * srcCellW,
+        0,
+        srcCellW,
+        srcCellH,
+        0,
+        0,
+        dstW,
+        dstH,
+      );
+
+      if (!hasTransparentCorners(cellCtx, dstW, dstH)) {
+        // Fallback keying for opaque white sprite sheets without altering uniform cell bounds
+        const imgData = cellCtx.getImageData(0, 0, dstW, dstH);
+        const data = imgData.data;
+        const total = dstW * dstH;
+        const visited = new Uint8Array(total);
+        const queue = new Int32Array(total);
+        let head = 0;
+        let tail = 0;
+        const enqueue = (idx: number) => {
+          if (visited[idx]) return;
+          visited[idx] = 1;
+          const p = idx * 4;
+          const lum = (data[p] + data[p + 1] + data[p + 2]) / 3;
+          const sat = Math.max(data[p], data[p + 1], data[p + 2]) - Math.min(data[p], data[p + 1], data[p + 2]);
+          if (lum >= 224 && sat <= 28) {
+            data[p + 3] = 0;
+            queue[tail++] = idx;
+          }
+        };
+        for (let x = 0; x < dstW; x++) {
+          enqueue(x);
+          enqueue((dstH - 1) * dstW + x);
+        }
+        for (let y = 0; y < dstH; y++) {
+          enqueue(y * dstW);
+          enqueue(y * dstW + (dstW - 1));
+        }
+        while (head < tail) {
+          const cur = queue[head++];
+          const cx = cur % dstW;
+          const cy = (cur - cx) / dstW;
+          if (cx > 0) enqueue(cur - 1);
+          if (cx < dstW - 1) enqueue(cur + 1);
+          if (cy > 0) enqueue(cur - dstW);
+          if (cy < dstH - 1) enqueue(cur + dstW);
+        }
+        cellCtx.putImageData(imgData, 0, 0);
+      }
+
+      frames.push(cellCanvas);
+    }
+
+    return {
+      canvas: frames[0],
+      frames,
+      frameCount: frames.length,
+      width: dstW,
+      height: dstH,
+    };
+  }
+
+  const processed = keyWhiteBackgroundAndTrim(
+    img,
+    240,
+    Boolean(spec.keyInteriorWhite),
+  );
+  return {
+    ...processed,
+    frames: [processed.canvas],
+    frameCount: 1,
+  };
 }
 
 function drawFallbackCanvas(img: HTMLImageElement): HTMLCanvasElement {
