@@ -1262,6 +1262,9 @@ function drawGeorgianUnit(
   const isCavalry =
     ent.moduleId === 'cavalry' || ent.moduleId === 'heavy_cavalry';
   const nowMs = nowSec * 1000;
+  if (unitMotionCache.size > 800) {
+    unitMotionCache.clear();
+  }
   let motion = unitMotionCache.get(ent.id);
   if (!motion) {
     motion = { lastX: ent.x, lastY: ent.y, lastMoveMs: -10000, vx: 0, vy: 0 };
@@ -1270,14 +1273,14 @@ function drawGeorgianUnit(
     const dx = ent.x - motion.lastX;
     const dy = ent.y - motion.lastY;
     if (Math.hypot(dx, dy) > 0.002) {
-      motion.vx = dx;
-      motion.vy = dy;
+      motion.vx = motion.lastMoveMs < 0 ? dx : motion.vx * 0.4 + dx * 0.6;
+      motion.vy = motion.lastMoveMs < 0 ? dy : motion.vy * 0.4 + dy * 0.6;
       motion.lastMoveMs = nowMs;
       motion.lastX = ent.x;
       motion.lastY = ent.y;
     }
   }
-  const isPhysicallyMoving = nowMs - motion.lastMoveMs < 240;
+  const isPhysicallyMoving = nowMs - motion.lastMoveMs < 320;
 
   const isWorking =
     !isPhysicallyMoving &&
@@ -1409,15 +1412,17 @@ function drawGeorgianUnit(
   if (sprite) {
     const hasWalkFrames = sprite.frameCount > 1;
     const renderY = hasWalkFrames ? cy : uy;
-    const drawH = HUMAN_REF_HEIGHT_PX * s * sprite.spec.heightMultiplier;
+    const visibleCharH = HUMAN_REF_HEIGHT_PX * s * sprite.spec.heightMultiplier;
+    const drawH = visibleCharH / Math.max(0.35, sprite.contentHeightRatio || 1);
     const aspect = sprite.width / Math.max(1, sprite.height);
     const drawW = drawH * aspect;
+    const anchorYFrac = sprite.contentAnchorY ?? sprite.spec.groundAnchorY;
     const anchorBottomY = renderY + 2.6 * s;
-    const drawTopY = anchorBottomY - drawH * sprite.spec.groundAnchorY;
-    topBarY = drawTopY - 4 * z;
+    topBarY = anchorBottomY - visibleCharH - 4 * z;
 
+    const walkFps = 5.4;
     const frameIdx = hasWalkFrames
-      ? Math.floor(nowSec * 9.5 + Math.abs(ent.x * 1.9 + ent.y * 1.3)) %
+      ? Math.floor(nowSec * walkFps + Math.abs(ent.x * 1.3 + ent.y * 0.9)) %
         sprite.frameCount
       : 0;
     const frameCanvas = sprite.frames[frameIdx] ?? sprite.canvas;
@@ -1436,7 +1441,7 @@ function drawGeorgianUnit(
     ctx.drawImage(
       frameCanvas,
       -drawW / 2,
-      -drawH * sprite.spec.groundAnchorY,
+      -drawH * anchorYFrac,
       drawW,
       drawH,
     );
@@ -1446,56 +1451,49 @@ function drawGeorgianUnit(
       ctx.strokeStyle = '#6D4420';
       ctx.lineWidth = Math.max(1.1, 1.5 * s);
       ctx.beginPath();
-      ctx.moveTo(1.5 * s, -drawH * 0.56);
-      ctx.lineTo(7.5 * s, -drawH * 0.56);
+      ctx.moveTo(1.5 * s, -visibleCharH * 0.56);
+      ctx.lineTo(7.5 * s, -visibleCharH * 0.56);
       ctx.stroke();
       ctx.strokeStyle = '#E2E8F0';
       ctx.lineWidth = Math.max(1.0, 1.3 * s);
       ctx.beginPath();
-      ctx.moveTo(5.8 * s, -drawH * 0.68);
-      ctx.lineTo(5.8 * s, -drawH * 0.44);
+      ctx.moveTo(5.8 * s, -visibleCharH * 0.68);
+      ctx.lineTo(5.8 * s, -visibleCharH * 0.44);
       ctx.stroke();
     } else if (sprite.spec.tier2Overlay === 'heavy_cavalry') {
       ctx.fillStyle = dipColor;
       ctx.strokeStyle = '#F2C94C';
       ctx.lineWidth = Math.max(0.8, 1.0 * s);
       ctx.beginPath();
-      ctx.moveTo(drawW * 0.14, -drawH * 0.86);
-      ctx.lineTo(drawW * 0.36, -drawH * 0.8);
-      ctx.lineTo(drawW * 0.1, -drawH * 0.74);
+      ctx.moveTo(drawW * 0.14, -visibleCharH * 0.86);
+      ctx.lineTo(drawW * 0.36, -visibleCharH * 0.8);
+      ctx.lineTo(drawW * 0.1, -visibleCharH * 0.74);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
     }
 
-    // Diplomatic pennant/shield emblem dot so unit allegiance reads clearly even zoomed out
-    ctx.fillStyle = dipColor;
-    ctx.strokeStyle = '#181410';
-    ctx.lineWidth = Math.max(0.7, 0.9 * s);
-    ctx.beginPath();
-    ctx.arc(
-      isCavalry ? -drawW * 0.08 : -drawW * 0.14,
-      -drawH * (isCavalry ? 0.62 : 0.52),
-      Math.max(1.6, 2.0 * s),
-      0,
-      Math.PI * 2,
-    );
-    ctx.fill();
-    ctx.stroke();
-
     ctx.restore();
 
-    // Carried resource sack badge beside peasant's shoulder
+    // Compact carried resource badge tucked neatly beside peasant's hip/back
     if (ent.moduleId === 'worker' && ent.carriedResource && (ent.carriedAmount ?? 0) > 0) {
       const cargoColor = params.resources[ent.carriedResource]?.color ?? '#E5B942';
       const facingWestSide =
-        unitDir8 === 'w' || unitDir8 === 'nw' || unitDir8 === 'sw' || faceLeft;
+        unitDir8 === 'w' || unitDir8 === 'nw' || unitDir8 === 'sw' || shouldFlipLeft;
+      const clampedS = Math.min(s, 2.5);
+      const badgeR = Math.max(1.2, 1.25 * clampedS);
       ctx.save();
       ctx.fillStyle = cargoColor;
       ctx.strokeStyle = '#1B1611';
-      ctx.lineWidth = Math.max(0.8, 1.0 * s);
+      ctx.lineWidth = Math.max(0.65, 0.75 * clampedS);
       ctx.beginPath();
-      ctx.arc(cx + (facingWestSide ? 5.5 : -5.5) * s, renderY - drawH * 0.46, 2.7 * s, 0, Math.PI * 2);
+      ctx.arc(
+        cx + (facingWestSide ? 4.2 : -4.2) * clampedS,
+        renderY - visibleCharH * 0.42,
+        badgeR,
+        0,
+        Math.PI * 2,
+      );
       ctx.fill();
       ctx.stroke();
       ctx.restore();

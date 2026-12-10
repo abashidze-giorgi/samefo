@@ -32,6 +32,10 @@ export interface ProcessedUnitSprite {
   frameCount: number;
   width: number;
   height: number;
+  /** Fraction of frame height actually occupied by opaque character pixels (1.0 when tightly cropped) */
+  contentHeightRatio: number;
+  /** Normalized bottom-of-feet Y anchor (0..1) inside each uniform frame */
+  contentAnchorY: number;
   spec: UnitSpriteSpec;
 }
 
@@ -241,6 +245,8 @@ function loadAndProcessUnitSprite(
           frameCount: 1,
           width: fallback.width,
           height: fallback.height,
+          contentHeightRatio: 1,
+          contentAnchorY: spec.groundAnchorY,
           spec,
         });
       } finally {
@@ -290,6 +296,8 @@ function processLoadedUnitImage(
   frameCount: number;
   width: number;
   height: number;
+  contentHeightRatio: number;
+  contentAnchorY: number;
 } {
   const natW = img.naturalWidth || 256;
   const natH = img.naturalHeight || 256;
@@ -368,12 +376,38 @@ function processLoadedUnitImage(
       frames.push(cellCanvas);
     }
 
+    // Measure opaque vertical bounds across all frames so walk sprites render at exact 1:1 idle character height
+    let unionMinY = dstH;
+    let unionMaxY = 0;
+    for (const fc of frames) {
+      const fCtx = fc.getContext('2d', { willReadFrequently: true });
+      if (!fCtx) continue;
+      const fData = fCtx.getImageData(0, 0, dstW, dstH).data;
+      for (let y = 0; y < dstH; y++) {
+        for (let x = 0; x < dstW; x++) {
+          if (fData[(y * dstW + x) * 4 + 3] > 28) {
+            if (y < unionMinY) unionMinY = y;
+            if (y > unionMaxY) unionMaxY = y;
+          }
+        }
+      }
+    }
+    const hasValidBounds = unionMaxY > unionMinY;
+    const contentHeightRatio = hasValidBounds
+      ? Math.max(0.4, Math.min(1, (unionMaxY - unionMinY + 1) / dstH))
+      : 1;
+    const contentAnchorY = hasValidBounds
+      ? Math.max(0.5, Math.min(1, (unionMaxY + 1) / dstH))
+      : spec.groundAnchorY;
+
     return {
       canvas: frames[0],
       frames,
       frameCount: frames.length,
       width: dstW,
       height: dstH,
+      contentHeightRatio,
+      contentAnchorY,
     };
   }
 
@@ -386,6 +420,8 @@ function processLoadedUnitImage(
     ...processed,
     frames: [processed.canvas],
     frameCount: 1,
+    contentHeightRatio: 1,
+    contentAnchorY: spec.groundAnchorY,
   };
 }
 
