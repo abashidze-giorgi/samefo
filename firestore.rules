@@ -56,6 +56,7 @@ service cloud.firestore {
           'allianceId',
           'allianceName',
           'allianceKingdomName',
+          'homeSectorId',
           'createdAt',
           'updatedAt'
         ])
@@ -75,6 +76,7 @@ service cloud.firestore {
         && (!('allianceId' in data) || data.allianceId == null || (isValidId(data.allianceId) && data.allianceId.size() <= 64))
         && (!('allianceName' in data) || data.allianceName == null || (data.allianceName is string && data.allianceName.size() >= 1 && data.allianceName.size() <= 80))
         && (!('allianceKingdomName' in data) || data.allianceKingdomName == null || (data.allianceKingdomName is string && data.allianceKingdomName.size() >= 1 && data.allianceKingdomName.size() <= 80))
+        && (!('homeSectorId' in data) || data.homeSectorId == null || isValidId(data.homeSectorId))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -388,6 +390,7 @@ service cloud.firestore {
           'allianceId',
           'allianceName',
           'allianceKingdomName',
+          'homeSectorId',
           'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(userId);
@@ -605,7 +608,9 @@ service cloud.firestore {
           'updatedAtMs',
           'updatedAt'
         ]);
-      allow delete: if isAdmin() && isValidId(sectorId);
+      allow delete: if isVerified()
+        && isValidId(sectorId)
+        && (existing().ownerUid == request.auth.uid || isAdmin());
     }
 
     // Collection: /estates/{sectorId}
@@ -628,7 +633,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'mapWidth', 'mapHeight', 'mapSeed', 'savedAtMs', 'payloadJson', 'updatedAt']);
-      allow delete: if isAdmin() && isValidId(sectorId);
+      allow delete: if isVerified()
+        && isValidId(sectorId)
+        && (existing().ownerUid == request.auth.uid || isAdmin());
     }
   }
 }

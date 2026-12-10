@@ -15,6 +15,7 @@ import {
   claimOrUpdateGlobalSectorInFirestore,
   claimVillagePlotInFirestore,
   createAllianceInFirestore,
+  deleteEstateFromBrowser,
   deletePermanentElementFromFirestore,
   ensureWorldMapExists,
   extractSavedEstateFromSnapshot,
@@ -31,11 +32,13 @@ import {
   loadOccupiedVillagesFromFirestore,
   loadPermanentWorldFromFirestore,
   pickRandomAvailableVillageAndPlot,
+  releasePlayerOldLocationsInFirestore,
   saveEstateToBrowser,
   saveEstateToFirestore,
   saveLiveGameConfigToFirestore,
   saveMyClaimedSectorId,
   savePermanentElementToFirestore,
+  setUserHomeSectorInFirestore,
   syncUserProfile,
   updateAllianceKingdomInFirestore,
   updatePlayerIdentityOneTime,
@@ -574,23 +577,58 @@ export default function App() {
               setUserProfile(syncedProfile);
             }
 
-            // Resolve user's claimed village plot (Firestore sectors/villages first, then localStorage, then random open village)
+            // Resolve user's active home plot (cross-device profile homeSectorId first, then newest village plot, then newest owned sector)
             let resolvedSectorId: string | null = null;
-            for (const rec of Object.values(sectorsMap)) {
-              if (rec.ownerUid === user.uid) {
-                resolvedSectorId = rec.sectorId;
-                break;
+            const profileHome = syncedProfile?.homeSectorId ?? null;
+            if (profileHome) {
+              const homeRec = sectorsMap[profileHome];
+              const parsedHome = parseVillagePlotId(profileHome);
+              const homeSlot = parsedHome
+                ? villagesMap[parsedHome.villageId]?.slots?.[String(parsedHome.slotIndex)]
+                : null;
+              const ownedByOther =
+                (homeRec?.ownerUid && homeRec.ownerUid !== user.uid) ||
+                (homeSlot?.ownerUid && homeSlot.ownerUid !== user.uid);
+              if (!ownedByOther) {
+                resolvedSectorId = profileHome;
               }
             }
+
             if (!resolvedSectorId) {
-              for (const reg of Object.values(villagesMap)) {
-                const match = Object.values(reg.slots ?? {}).find(
-                  (s) => s.ownerUid === user.uid,
-                );
-                if (match) {
-                  resolvedSectorId = makeVillagePlotId(reg.villageId, match.slotIndex);
-                  break;
+              const ownedCandidates: Array<{
+                sectorId: string;
+                isVillagePlot: boolean;
+                updatedAtMs: number;
+              }> = [];
+              for (const rec of Object.values(sectorsMap)) {
+                if (rec.ownerUid === user.uid) {
+                  ownedCandidates.push({
+                    sectorId: rec.sectorId,
+                    isVillagePlot: Boolean(parseVillagePlotId(rec.sectorId)),
+                    updatedAtMs: rec.updatedAtMs || 0,
+                  });
                 }
+              }
+              for (const reg of Object.values(villagesMap)) {
+                for (const slot of Object.values(reg.slots ?? {})) {
+                  if (slot.ownerUid === user.uid) {
+                    const plotId = makeVillagePlotId(reg.villageId, slot.slotIndex);
+                    ownedCandidates.push({
+                      sectorId: plotId,
+                      isVillagePlot: true,
+                      updatedAtMs: slot.claimedAtMs || reg.updatedAtMs || 0,
+                    });
+                  }
+                }
+              }
+              if (ownedCandidates.length > 0) {
+                ownedCandidates.sort((a, b) => {
+                  if (a.isVillagePlot !== b.isVillagePlot) {
+                    return a.isVillagePlot ? -1 : 1;
+                  }
+                  return b.updatedAtMs - a.updatedAtMs;
+                });
+                resolvedSectorId = ownedCandidates[0].sectorId;
               }
             }
             if (!resolvedSectorId) {
@@ -609,6 +647,13 @@ export default function App() {
             setMySectorId(resolvedSectorId);
             setActiveSectorId(resolvedSectorId);
             saveMyClaimedSectorId(user.uid, resolvedSectorId);
+            if (syncedProfile && syncedProfile.homeSectorId !== resolvedSectorId) {
+              void setUserHomeSectorInFirestore(user.uid, resolvedSectorId).then(
+                (updatedProf) => {
+                  if (updatedProf) setUserProfile(updatedProf);
+                },
+              );
+            }
 
             const ctx = resolveHierarchyContextForSector(resolvedSectorId);
             const secDef = getSectorById(resolvedSectorId);
@@ -1005,6 +1050,7 @@ export default function App() {
         allianceId: null,
         allianceName: null,
         allianceKingdomName: null,
+        homeSectorId: mySectorId,
         updatedAtMs: Date.now(),
       };
 
@@ -1030,29 +1076,33 @@ export default function App() {
         }
       }
 
-      setMySectorId(sector.id);
-      setActiveSectorId(sector.id);
-      setIsRaiding(false);
-      setRaidAlert(null);
-      saveMyClaimedSectorId(user.uid, sector.id);
+      // Relocation / new-game cleanup: delete all previous locations, village slots, sectors, and estates owned by this player
+      const knownOldIds = [
+        mySectorId,
+        activeSectorId,
+        profile.homeSectorId ?? null,
+      ].filter((id): id is string => Boolean(id && id !== sector.id));
 
-      const saved = await loadBestSavedEstate(sector.id).catch(() =>
-        loadEstateFromBrowser(sector.id),
-      );
+      const { releasedSectorIds, updatedVillages } =
+        await releasePlayerOldLocationsInFirestore({
+          uid: user.uid,
+          keepSectorId: sector.id,
+          knownOldSectorIds: knownOldIds,
+          globalSectorsMap: globalSectors,
+          villageRegistriesMap: villageRegistries,
+        });
 
-      sendCommand({
-        type: 'estate:enter',
-        sectorId: sector.id,
-        regionId: sector.regionId,
-        savedEstate: saved ?? undefined,
-      });
+      // Clear any leftover local estate cache on the newly claimed plot so relocation starts clean
+      deleteEstateFromBrowser(sector.id);
 
-      setMode('play');
-      setScreen('world');
-      showToast(`თქვენ დაიკავეთ „${sector.name}“.`);
-      tacticalAudio.play('save');
+      if (Object.keys(updatedVillages).length > 0) {
+        setVillageRegistries((prev) => ({
+          ...prev,
+          ...updatedVillages,
+        }));
+      }
 
-      void claimOrUpdateGlobalSectorInFirestore({
+      const newSectorRecord: GlobalSectorRecord = {
         sectorId: sector.id,
         regionId: sector.regionId,
         villageId: parsed?.villageId,
@@ -1065,12 +1115,54 @@ export default function App() {
         allianceName: profile.allianceName ?? null,
         allianceKingdomName: profile.allianceKingdomName ?? null,
         houseColor: profile.houseColor || currentPlayer?.color || '#3B82F6',
-        buildingsCount: 1,
-        unitsCount: 4,
-        defensePower: 30,
+        buildingsCount: 0,
+        unitsCount: snapshot.parameters.general.startingWorkersCount || 10,
+        defensePower: 20,
         underRaid: false,
         updatedAtMs: Date.now(),
-      }).catch(() => {});
+      };
+
+      setGlobalSectors((prev) => {
+        const next = { ...prev };
+        for (const oldId of releasedSectorIds) {
+          delete next[oldId];
+        }
+        next[sector.id] = newSectorRecord;
+        return next;
+      });
+
+      setMySectorId(sector.id);
+      setActiveSectorId(sector.id);
+      setIsRaiding(false);
+      setRaidAlert(null);
+      saveMyClaimedSectorId(user.uid, sector.id);
+
+      const updatedProfile = await setUserHomeSectorInFirestore(user.uid, sector.id);
+      if (updatedProfile) {
+        setUserProfile(updatedProfile);
+      } else {
+        setUserProfile((prev) => (prev ? { ...prev, homeSectorId: sector.id } : prev));
+      }
+
+      sendCommand({
+        type: 'estate:enter',
+        sectorId: sector.id,
+        regionId: sector.regionId,
+        savedEstate: undefined,
+        releaseSectorIds: releasedSectorIds,
+        freshStart: true,
+      });
+
+      setMode('play');
+      setScreen('world');
+      showToast(
+        releasedSectorIds.length > 0
+          ? `გადასახლდით „${sector.name}“-ზე — ძველი სამფლობელო წაიშალა.`
+          : `თქვენ დაიკავეთ „${sector.name}“.`,
+      );
+      tacticalAudio.play('save');
+
+      void claimOrUpdateGlobalSectorInFirestore(newSectorRecord).catch(() => {});
     } finally {
       setGlobalMapBusy(false);
     }

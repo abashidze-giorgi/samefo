@@ -205,6 +205,8 @@ async function startServer() {
           if (base === 'manifest.webmanifest') {
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
           } else if (
             base === 'sw.js' ||
             base === 'registerSW.js' ||
@@ -212,6 +214,8 @@ async function startServer() {
             base === 'index.html'
           ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
           } else if (base.startsWith('workbox-')) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
@@ -220,6 +224,8 @@ async function startServer() {
     );
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(distIndexPath);
     });
   }
@@ -364,8 +370,32 @@ async function startServer() {
             }
           }
 
+          // Clean up relinquished rooms when relocating to a fresh location (not conquering)
+          if (Array.isArray(cmd.releaseSectorIds)) {
+            for (const oldId of cmd.releaseSectorIds) {
+              if (!oldId || oldId === cmd.sectorId) continue;
+              const oldRoom = rooms.get(oldId);
+              if (oldRoom) {
+                const oldOwner = oldRoom.getEstateOwnerUid();
+                if (!oldOwner || oldOwner === meta.uid) {
+                  rooms.delete(oldId);
+                }
+              }
+            }
+          }
+
+          if (cmd.freshStart) {
+            const existingTarget = rooms.get(cmd.sectorId);
+            if (existingTarget) {
+              const targetOwner = existingTarget.getEstateOwnerUid();
+              if (!targetOwner || targetOwner === meta.uid) {
+                rooms.delete(cmd.sectorId);
+              }
+            }
+          }
+
           const room = getOrCreateRoom(cmd.sectorId, cmd.regionId);
-          if (cmd.savedEstate) {
+          if (cmd.savedEstate && !cmd.freshStart) {
             room.hydrateFromSavedEstate(cmd.savedEstate);
           }
           meta.roomId = room.getSectorId();

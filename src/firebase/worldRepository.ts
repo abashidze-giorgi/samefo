@@ -116,6 +116,10 @@ function docToUserProfile(uid: string, d: Record<string, unknown>, fallbackName:
       typeof d.allianceKingdomName === 'string' && d.allianceKingdomName.trim()
         ? d.allianceKingdomName
         : null,
+    homeSectorId:
+      typeof d.homeSectorId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(d.homeSectorId.trim())
+        ? d.homeSectorId.trim()
+        : null,
     updatedAtMs: Date.now(),
   };
 }
@@ -151,6 +155,7 @@ export async function syncUserProfile(
         allianceId: null,
         allianceName: null,
         allianceKingdomName: null,
+        homeSectorId: null,
         email: user.email ?? undefined,
         updatedAtMs: Date.now(),
       };
@@ -167,6 +172,7 @@ export async function syncUserProfile(
             allianceId: null,
             allianceName: null,
             allianceKingdomName: null,
+            homeSectorId: null,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }),
@@ -198,6 +204,7 @@ export async function syncUserProfile(
           allianceId: profile.allianceId,
           allianceName: profile.allianceName,
           allianceKingdomName: profile.allianceKingdomName,
+          homeSectorId: profile.homeSectorId ?? null,
           updatedAt: serverTimestamp(),
         }),
       );
@@ -221,12 +228,44 @@ export async function syncUserProfile(
       allianceId: null,
       allianceName: null,
       allianceKingdomName: null,
+      homeSectorId: null,
       email: user.email ?? undefined,
       updatedAtMs: Date.now(),
     };
     saveLocalUserProfile(fallback);
     return fallback;
   }
+}
+
+export async function setUserHomeSectorInFirestore(
+  uid: string,
+  homeSectorId: string,
+): Promise<UserProfileDoc | null> {
+  const safeId = homeSectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!safeId) return null;
+  saveMyClaimedSectorId(uid, safeId);
+
+  const cached = loadLocalUserProfile(uid);
+  const updated: UserProfileDoc | null = cached
+    ? { ...cached, homeSectorId: safeId, updatedAtMs: Date.now() }
+    : null;
+  if (updated) {
+    saveLocalUserProfile(updated);
+  }
+
+  if (isFirestoreWriteQuotaExhausted()) return updated;
+  try {
+    await withCloudTimeout(
+      updateDoc(doc(db, 'users', uid), {
+        homeSectorId: safeId,
+        updatedAt: serverTimestamp(),
+      }),
+      CLOUD_WRITE_TIMEOUT_MS,
+    );
+  } catch (err) {
+    console.warn('Could not persist homeSectorId to user profile:', err);
+  }
+  return updated;
 }
 
 export async function updatePlayerIdentityOneTime(params: {
@@ -1003,6 +1042,179 @@ function normalizeSavedRegionId(
   if (clean === 'meskheti') return 'samtskhe_javakheti';
   if (clean === 'tusheti' || clean === 'khevsureti') return 'mtskheta_mtianeti';
   return normalizeGlobalRegionId(clean || DEFAULT_REGION_ID);
+}
+
+export function deleteEstateFromBrowser(sectorId: string): void {
+  const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  lastEstateWriteSignature.delete(safeId);
+  lastSectorWriteSignature.delete(safeId);
+  try {
+    window.localStorage.removeItem(`${LOCAL_ESTATE_PREFIX}${sectorId}`);
+    if (safeId !== sectorId) {
+      window.localStorage.removeItem(`${LOCAL_ESTATE_PREFIX}${safeId}`);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function releasePlayerOldLocationsInFirestore(params: {
+  uid: string;
+  keepSectorId: string;
+  knownOldSectorIds?: string[];
+  globalSectorsMap?: Record<string, GlobalSectorRecord>;
+  villageRegistriesMap?: Record<string, VillageRegistryDoc>;
+}): Promise<{
+  releasedSectorIds: string[];
+  updatedVillages: Record<string, VillageRegistryDoc>;
+}> {
+  const {
+    uid,
+    keepSectorId,
+    knownOldSectorIds = [],
+    globalSectorsMap = {},
+    villageRegistriesMap = {},
+  } = params;
+
+  const keepParsed = parseVillagePlotId(keepSectorId);
+  const oldSectorIds = new Set<string>();
+  const affectedVillageIds = new Set<string>();
+
+  for (const id of knownOldSectorIds) {
+    if (id && id !== keepSectorId) {
+      oldSectorIds.add(id);
+      const parsed = parseVillagePlotId(id);
+      if (parsed) affectedVillageIds.add(parsed.villageId);
+    }
+  }
+
+  for (const rec of Object.values(globalSectorsMap)) {
+    if (rec.ownerUid === uid && rec.sectorId !== keepSectorId) {
+      oldSectorIds.add(rec.sectorId);
+      const parsed = parseVillagePlotId(rec.sectorId);
+      if (parsed) affectedVillageIds.add(parsed.villageId);
+      else if (rec.villageId) affectedVillageIds.add(rec.villageId);
+    }
+  }
+
+  for (const reg of Object.values(villageRegistriesMap)) {
+    for (const slot of Object.values(reg.slots ?? {})) {
+      if (slot.ownerUid !== uid) continue;
+      const plotSectorId = makeVillagePlotId(reg.villageId, slot.slotIndex);
+      if (plotSectorId !== keepSectorId) {
+        oldSectorIds.add(plotSectorId);
+        affectedVillageIds.add(reg.villageId);
+      }
+    }
+  }
+
+  // Also query Firestore directly for any owned globalSectors missed in local state
+  try {
+    const ownedSnap = await withCloudTimeout(
+      getDocs(
+        query(
+          collection(db, 'globalSectors'),
+          where('ownerUid', '==', uid),
+          limit(100),
+        ),
+      ),
+    );
+    ownedSnap.forEach((docSnap) => {
+      const sId = String(docSnap.data().sectorId ?? docSnap.id);
+      if (sId && sId !== keepSectorId) {
+        oldSectorIds.add(sId);
+        const parsed = parseVillagePlotId(sId);
+        if (parsed) affectedVillageIds.add(parsed.villageId);
+      }
+    });
+  } catch (err) {
+    console.warn('Could not query owned globalSectors during relocation:', err);
+  }
+
+  const updatedVillages: Record<string, VillageRegistryDoc> = {};
+
+  // 1. Free all old village slots owned by this player (keeping only keepSectorId if in same village)
+  if (!isFirestoreWriteQuotaExhausted()) {
+    await Promise.all(
+      Array.from(affectedVillageIds).map(async (villageId) => {
+        const vRef = doc(db, 'villages', villageId);
+        try {
+          const updated = await withCloudTimeout(
+            runTransaction(db, async (tx) => {
+              const snap = await tx.get(vRef);
+              if (!snap.exists()) return null;
+              const current = docToVillageRegistry(
+                villageId,
+                snap.data() as Record<string, unknown>,
+              );
+              const nextSlots: Record<string, VillageSlotEntry> = { ...current.slots };
+              let removedAny = false;
+              for (const [slotKey, entry] of Object.entries(nextSlots)) {
+                if (entry.ownerUid !== uid) continue;
+                const isKeptPlot =
+                  keepParsed &&
+                  keepParsed.villageId === villageId &&
+                  keepParsed.slotIndex === entry.slotIndex;
+                if (!isKeptPlot) {
+                  delete nextSlots[slotKey];
+                  removedAny = true;
+                }
+              }
+              if (!removedAny) return current;
+              const nextCount = Math.min(
+                VILLAGE_SLOT_CAPACITY,
+                Object.keys(nextSlots).length,
+              );
+              const now = Date.now();
+              tx.update(vRef, {
+                occupiedCount: nextCount,
+                slots: nextSlots,
+                updatedAtMs: now,
+                updatedAt: serverTimestamp(),
+              });
+              return {
+                ...current,
+                occupiedCount: nextCount,
+                slots: nextSlots,
+                updatedAtMs: now,
+              };
+            }),
+            CLOUD_WRITE_TIMEOUT_MS,
+          );
+          if (updated) {
+            updatedVillages[villageId] = updated;
+          }
+        } catch (err) {
+          console.warn(`Could not release old village slots in ${villageId}:`, err);
+        }
+      }),
+    );
+  }
+
+  // 2. Delete all old globalSectors, estates, and localStorage snapshots
+  const releasedList = Array.from(oldSectorIds);
+  await Promise.all(
+    releasedList.map(async (oldSectorId) => {
+      deleteEstateFromBrowser(oldSectorId);
+      const safeId = oldSectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+      if (!safeId || isFirestoreWriteQuotaExhausted()) return;
+      await Promise.all([
+        withCloudTimeout(
+          deleteDoc(doc(db, 'globalSectors', safeId)),
+          CLOUD_WRITE_TIMEOUT_MS,
+        ).catch(() => {}),
+        withCloudTimeout(
+          deleteDoc(doc(db, 'estates', safeId)),
+          CLOUD_WRITE_TIMEOUT_MS,
+        ).catch(() => {}),
+      ]);
+    }),
+  );
+
+  return {
+    releasedSectorIds: releasedList,
+    updatedVillages,
+  };
 }
 
 export function loadEstateFromBrowser(sectorId: string): SavedEstateSnapshot | null {

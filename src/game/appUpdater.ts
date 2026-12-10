@@ -11,6 +11,8 @@ export interface AppUpdateState {
 
 type Listener = (state: AppUpdateState) => void;
 
+const AUTO_RELOAD_GUARD_KEY = 'feodalebi_reloaded_build_id';
+
 let state: AppUpdateState = {
   updateAvailable: false,
   isUpdating: false,
@@ -21,6 +23,7 @@ let state: AppUpdateState = {
 
 const listeners = new Set<Listener>();
 let initialized = false;
+let reloading = false;
 let swRegistration: ServiceWorkerRegistration | null = null;
 let updateSwFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
 let lastVersionCheckMs = 0;
@@ -49,10 +52,79 @@ export function dismissAppUpdateBanner(): void {
   emit();
 }
 
+function hasAlreadyAutoReloadedFor(buildId: string): boolean {
+  try {
+    return window.sessionStorage.getItem(AUTO_RELOAD_GUARD_KEY) === buildId;
+  } catch {
+    return false;
+  }
+}
+
+function markAutoReloadedFor(buildId: string): void {
+  try {
+    window.sessionStorage.setItem(AUTO_RELOAD_GUARD_KEY, buildId);
+  } catch {
+    // Ignore storage errors in private mode
+  }
+}
+
+async function purgeStaleWorkboxPrecaches(): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const keys = await caches.keys();
+    await Promise.all(
+      keys
+        .filter((k) => k.startsWith('workbox-precache'))
+        .map((k) => caches.delete(k)),
+    );
+  } catch {
+    // Ignore cache API errors
+  }
+}
+
+export async function applyAppUpdate(): Promise<void> {
+  if (reloading) return;
+  reloading = true;
+  state = { ...state, isUpdating: true };
+  emit();
+
+  if (state.remoteBuildId) {
+    markAutoReloadedFor(state.remoteBuildId);
+  }
+
+  try {
+    await purgeStaleWorkboxPrecaches();
+
+    if (swRegistration) {
+      await swRegistration.update().catch(() => {});
+      if (swRegistration.waiting) {
+        swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+    }
+
+    if (updateSwFn) {
+      const reloadFallback = window.setTimeout(() => {
+        window.location.reload();
+      }, 1200);
+      try {
+        await updateSwFn(true);
+      } finally {
+        window.clearTimeout(reloadFallback);
+      }
+      window.location.reload();
+      return;
+    }
+  } catch {
+    // Proceed straight to reload
+  }
+
+  window.location.reload();
+}
+
 export async function checkServerBuildVersion(force = false): Promise<void> {
   if (typeof window === 'undefined') return;
   const now = Date.now();
-  if (!force && now - lastVersionCheckMs < 45_000) return;
+  if (!force && now - lastVersionCheckMs < 40_000) return;
   lastVersionCheckMs = now;
 
   try {
@@ -83,57 +155,16 @@ export async function checkServerBuildVersion(force = false): Promise<void> {
         remoteBuildId: remote,
       };
       emit();
-    }
-  } catch {
-    // Offline or transient network error — keep silent
-  }
-}
 
-export async function applyAppUpdate(): Promise<void> {
-  if (state.isUpdating) return;
-  state = { ...state, isUpdating: true };
-  emit();
-
-  try {
-    if (swRegistration) {
-      await swRegistration.update().catch(() => {});
-    }
-
-    if (updateSwFn) {
-      // Trigger Workbox SKIP_WAITING + page reload if a waiting SW exists
-      const reloadFallback = window.setTimeout(() => {
-        window.location.reload();
-      }, 1500);
-      try {
-        await updateSwFn(true);
-      } finally {
-        window.clearTimeout(reloadFallback);
+      // Immediately auto-upgrade installed mobile PWAs once per remote buildId
+      if (!hasAlreadyAutoReloadedFor(remote)) {
+        markAutoReloadedFor(remote);
+        void applyAppUpdate();
       }
-      window.location.reload();
-      return;
-    }
-
-    // If update was detected via /api/version before Workbox waiting event,
-    // clear precaches so the fresh index.html and bundle load immediately.
-    if ('caches' in window) {
-      const keys = await caches.keys().catch(() => [] as string[]);
-      await Promise.all(
-        keys
-          .filter((k) => k.startsWith('workbox-precache'))
-          .map((k) => caches.delete(k)),
-      );
-    }
-    if ('serviceWorker' in navigator) {
-      const regs = await navigator.serviceWorker
-        .getRegistrations()
-        .catch(() => [] as ServiceWorkerRegistration[]);
-      await Promise.all(regs.map((r) => r.update().catch(() => {})));
     }
   } catch {
-    // Proceed to hard reload
+    // Offline or transient network error — stay silent
   }
-
-  window.location.reload();
 }
 
 export function initAppUpdater(): void {
@@ -141,6 +172,18 @@ export function initAppUpdater(): void {
   initialized = true;
 
   if (import.meta.env.PROD) {
+    const hadController =
+      'serviceWorker' in navigator && Boolean(navigator.serviceWorker.controller);
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !reloading) {
+          reloading = true;
+          window.location.reload();
+        }
+      });
+    }
+
     try {
       updateSwFn = registerSW({
         immediate: true,
@@ -151,13 +194,15 @@ export function initAppUpdater(): void {
             dismissed: false,
           };
           emit();
+          void applyAppUpdate();
         },
         onRegisteredSW(_swUrl, registration) {
           swRegistration = registration ?? null;
           if (registration) {
+            void registration.update().catch(() => {});
             window.setInterval(() => {
               void registration.update().catch(() => {});
-            }, 3 * 60 * 1000);
+            }, 2 * 60 * 1000);
           }
         },
         onRegisterError(error) {
@@ -168,11 +213,11 @@ export function initAppUpdater(): void {
       console.warn('PWA registration skipped:', err);
     }
 
-    // Also poll /api/version periodically & on tab focus so Render deploys are detected immediately
+    // Poll /api/version immediately on boot, periodically, and when returning to the app
     void checkServerBuildVersion(true);
     window.setInterval(() => {
       void checkServerBuildVersion(false);
-    }, 3 * 60 * 1000);
+    }, 2 * 60 * 1000);
     window.addEventListener('focus', () => {
       void checkServerBuildVersion(false);
     });

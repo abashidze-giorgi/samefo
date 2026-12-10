@@ -120,6 +120,7 @@ export interface UserProfileDoc {
   allianceId: string | null;
   allianceName: string | null;
   allianceKingdomName: string | null;
+  homeSectorId?: string | null;
   email?: string;
   updatedAtMs: number;
 }
@@ -787,6 +788,8 @@ export type ClientCommand =
       sectorId: string;
       regionId: GlobalRegionId;
       savedEstate?: SavedEstateSnapshot | null;
+      releaseSectorIds?: string[];
+      freshStart?: boolean;
     }
   | {
       type: 'estate:raid';

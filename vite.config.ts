@@ -341,7 +341,7 @@ export default defineConfig(() => {
       tailwindcss(),
       generateAssetManifestPlugin(import.meta.dirname),
       VitePWA({
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         includeAssets: [
           'favicon.ico',
           'icon.svg',
@@ -386,8 +386,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          cleanupOutdatedCaches: true,
+          skipWaiting: true,
           clientsClaim: true,
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
