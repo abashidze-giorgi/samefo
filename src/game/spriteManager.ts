@@ -13,6 +13,10 @@ import {
   type UnitActionSubState,
   type UnitSpriteState,
 } from './spritePathResolver.ts';
+import {
+  readLocalAssetUrl,
+  toGitHubRawAssetUrl,
+} from './assetDownloader.ts';
 
 export interface ProcessedSprite {
   canvas: HTMLCanvasElement;
@@ -138,39 +142,58 @@ function loadAndProcessBuildingSprite(
   spec: BuildingSpriteSpec,
   fallbackUrl: string,
 ): void {
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  let triedFallback = false;
+  void (async () => {
+    const localBlobUrl = await readLocalAssetUrl(spec.url, 'image').catch(() => null);
+    const primarySrc = localBlobUrl ?? toGitHubRawAssetUrl(spec.url);
+    const fallbackSrc = fallbackUrl ? toGitHubRawAssetUrl(fallbackUrl) : '';
 
-  img.onload = () => {
-    try {
-      const processed = keyWhiteBackgroundAndTrim(
-        img,
-        520,
-        Boolean(spec.keyInteriorWhite),
-      );
-      spriteCache.set(cacheKey, { ...processed, spec });
-    } catch {
-      const fallback = drawFallbackCanvas(img);
-      spriteCache.set(cacheKey, {
-        canvas: fallback,
-        width: fallback.width,
-        height: fallback.height,
-        spec,
-      });
-    } finally {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    let triedFallback = false;
+
+    const cleanupObjectUrl = () => {
+      if (localBlobUrl) {
+        try {
+          URL.revokeObjectURL(localBlobUrl);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    img.onload = () => {
+      try {
+        const processed = keyWhiteBackgroundAndTrim(
+          img,
+          520,
+          Boolean(spec.keyInteriorWhite),
+        );
+        spriteCache.set(cacheKey, { ...processed, spec });
+      } catch {
+        const fallback = drawFallbackCanvas(img);
+        spriteCache.set(cacheKey, {
+          canvas: fallback,
+          width: fallback.width,
+          height: fallback.height,
+          spec,
+        });
+      } finally {
+        cleanupObjectUrl();
+        loadingUrls.delete(cacheKey);
+      }
+    };
+    img.onerror = () => {
+      if (!triedFallback && fallbackSrc && img.src !== fallbackSrc) {
+        triedFallback = true;
+        cleanupObjectUrl();
+        img.src = fallbackSrc;
+        return;
+      }
+      cleanupObjectUrl();
       loadingUrls.delete(cacheKey);
-    }
-  };
-  img.onerror = () => {
-    if (!triedFallback && fallbackUrl && img.src !== fallbackUrl) {
-      triedFallback = true;
-      img.src = fallbackUrl;
-      return;
-    }
-    loadingUrls.delete(cacheKey);
-  };
-  img.src = spec.url;
+    };
+    img.src = primarySrc;
+  })();
 }
 
 function loadAndProcessUnitSprite(
@@ -178,39 +201,58 @@ function loadAndProcessUnitSprite(
   spec: UnitSpriteSpec,
   fallbackUrl: string,
 ): void {
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  let triedFallback = false;
+  void (async () => {
+    const localBlobUrl = await readLocalAssetUrl(spec.url, 'image').catch(() => null);
+    const primarySrc = localBlobUrl ?? toGitHubRawAssetUrl(spec.url);
+    const fallbackSrc = fallbackUrl ? toGitHubRawAssetUrl(fallbackUrl) : '';
 
-  img.onload = () => {
-    try {
-      const processed = keyWhiteBackgroundAndTrim(
-        img,
-        240,
-        Boolean(spec.keyInteriorWhite),
-      );
-      unitSpriteCache.set(cacheKey, { ...processed, spec });
-    } catch {
-      const fallback = drawFallbackCanvas(img);
-      unitSpriteCache.set(cacheKey, {
-        canvas: fallback,
-        width: fallback.width,
-        height: fallback.height,
-        spec,
-      });
-    } finally {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    let triedFallback = false;
+
+    const cleanupObjectUrl = () => {
+      if (localBlobUrl) {
+        try {
+          URL.revokeObjectURL(localBlobUrl);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    img.onload = () => {
+      try {
+        const processed = keyWhiteBackgroundAndTrim(
+          img,
+          240,
+          Boolean(spec.keyInteriorWhite),
+        );
+        unitSpriteCache.set(cacheKey, { ...processed, spec });
+      } catch {
+        const fallback = drawFallbackCanvas(img);
+        unitSpriteCache.set(cacheKey, {
+          canvas: fallback,
+          width: fallback.width,
+          height: fallback.height,
+          spec,
+        });
+      } finally {
+        cleanupObjectUrl();
+        loadingUrls.delete(cacheKey);
+      }
+    };
+    img.onerror = () => {
+      if (!triedFallback && fallbackSrc && img.src !== fallbackSrc) {
+        triedFallback = true;
+        cleanupObjectUrl();
+        img.src = fallbackSrc;
+        return;
+      }
+      cleanupObjectUrl();
       loadingUrls.delete(cacheKey);
-    }
-  };
-  img.onerror = () => {
-    if (!triedFallback && fallbackUrl && img.src !== fallbackUrl) {
-      triedFallback = true;
-      img.src = fallbackUrl;
-      return;
-    }
-    loadingUrls.delete(cacheKey);
-  };
-  img.src = spec.url;
+    };
+    img.src = primarySrc;
+  })();
 }
 
 function drawFallbackCanvas(img: HTMLImageElement): HTMLCanvasElement {

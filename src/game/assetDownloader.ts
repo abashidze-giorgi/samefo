@@ -35,6 +35,26 @@ const STORE_CONFIGS = 'configs';
 const DEFAULT_GITHUB_RAW_BASE =
   'https://raw.githubusercontent.com/abashidze-giorgi/samefo/main';
 
+/**
+ * Converts a logical asset URL (e.g. /assets/sprites/... or /src/assets/images/...)
+ * into its direct GitHub Raw CDN URL so game media never consumes app-server bandwidth.
+ */
+export function toGitHubRawAssetUrl(
+  localUrl: string,
+  githubBaseUrl: string = DEFAULT_GITHUB_RAW_BASE,
+): string {
+  if (!localUrl) return localUrl;
+  if (/^https?:\/\//i.test(localUrl) || localUrl.startsWith('blob:')) {
+    return localUrl;
+  }
+  const cleanBase = (githubBaseUrl || DEFAULT_GITHUB_RAW_BASE).replace(/\/+$/, '');
+  const cleanUrl = localUrl.startsWith('/') ? localUrl : `/${localUrl}`;
+  if (cleanUrl.startsWith('/src/')) {
+    return `${cleanBase}${cleanUrl}`;
+  }
+  return `${cleanBase}/public${cleanUrl}`;
+}
+
 // Files larger than 25 MB (or any video) stream directly into OPFS without duplicating into Cache Storage.
 const LARGE_OPFS_ONLY_BYTES = 25 * 1024 * 1024;
 
@@ -282,38 +302,55 @@ async function openAssetResponseHybrid(
   asset: ManifestAssetEntry,
   githubBaseUrl: string,
 ): Promise<{ response: Response; contentType: string; source: 'server' | 'github' }> {
-  // Primary: same-origin server
-  try {
-    const res = await fetchWithHeaderTimeout(`${asset.url}?v=${asset.hash}`, 12000);
-    if (res.ok) {
-      return {
-        response: res,
-        contentType: guessContentType(
-          asset.url,
-          res.headers.get('content-type') || '',
-        ),
-        source: 'server',
-      };
-    }
-  } catch {
-    // Fall through to GitHub Raw
-  }
-
-  // Secondary: GitHub Raw
   const cleanBase = (githubBaseUrl || DEFAULT_GITHUB_RAW_BASE).replace(/\/+$/, '');
   const cleanPath = asset.githubPath.replace(/^\/+/, '');
   const ghUrl = `${cleanBase}/${cleanPath}?v=${asset.hash}`;
-  const ghRes = await fetchWithHeaderTimeout(ghUrl, 15000);
-  if (!ghRes.ok) {
-    throw new Error(`HTTP ${ghRes.status} (${asset.url})`);
+
+  // Media assets (sprites, images, audio, video) ALWAYS load exclusively from GitHub Raw
+  // to keep app-server bandwidth near zero.
+  if (asset.category !== 'config') {
+    const ghRes = await fetchWithHeaderTimeout(ghUrl, 18000);
+    if (!ghRes.ok) {
+      throw new Error(`GitHub Raw HTTP ${ghRes.status} (${asset.githubPath})`);
+    }
+    return {
+      response: ghRes,
+      contentType: guessContentType(
+        asset.url,
+        ghRes.headers.get('content-type') || '',
+      ),
+      source: 'github',
+    };
+  }
+
+  // Config JSON: try GitHub Raw first, fall back to same-origin server
+  try {
+    const ghRes = await fetchWithHeaderTimeout(ghUrl, 12000);
+    if (ghRes.ok) {
+      return {
+        response: ghRes,
+        contentType: guessContentType(
+          asset.url,
+          ghRes.headers.get('content-type') || '',
+        ),
+        source: 'github',
+      };
+    }
+  } catch {
+    // Fall through to same-origin config
+  }
+
+  const res = await fetchWithHeaderTimeout(`${asset.url}?v=${asset.hash}`, 10000);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} (${asset.url})`);
   }
   return {
-    response: ghRes,
+    response: res,
     contentType: guessContentType(
       asset.url,
-      ghRes.headers.get('content-type') || '',
+      res.headers.get('content-type') || '',
     ),
-    source: 'github',
+    source: 'server',
   };
 }
 

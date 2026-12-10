@@ -717,28 +717,38 @@ export default function App() {
         try {
           const msg = JSON.parse(String(event.data)) as ServerMessage;
           if (msg.type === 'world:init' || msg.type === 'world:delta') {
-            const incomingParams = msg.snapshot.parameters;
-            const safeParams =
-              incomingParams &&
-              incomingParams.version >= 13 &&
-              incomingParams.buildings?.house &&
-              incomingParams.buildings?.market &&
-              incomingParams.buildings?.artillery_foundry &&
-              incomingParams.terrain?.road_dirt &&
-              incomingParams.terrain?.river &&
-              incomingParams.terrain?.bridge &&
-              incomingParams.mapGeneration
+            const incoming = msg.snapshot;
+            const incomingParams = incoming.parameters;
+            const resolvedParams = incomingParams
+              ? incomingParams.version >= 13 &&
+                incomingParams.buildings?.house &&
+                incomingParams.buildings?.market &&
+                incomingParams.buildings?.artillery_foundry &&
+                incomingParams.terrain?.road_dirt &&
+                incomingParams.terrain?.river &&
+                incomingParams.terrain?.bridge &&
+                incomingParams.mapGeneration
                 ? incomingParams
-                : sanitizeParameters(incomingParams);
-            const safeSnapshot =
-              safeParams === incomingParams
-                ? msg.snapshot
-                : { ...msg.snapshot, parameters: safeParams };
-            setSnapshot(safeSnapshot);
-            if (safeSnapshot.sectorId) {
-              setActiveSectorId(safeSnapshot.sectorId);
+                : sanitizeParameters(incomingParams)
+              : null;
+
+            setSnapshot((prev) => ({
+              ...incoming,
+              parameters: resolvedParams ?? prev.parameters,
+              terrainOverrides:
+                incoming.terrainOverrides !== undefined
+                  ? incoming.terrainOverrides
+                  : prev.terrainOverrides,
+              tileReserves:
+                incoming.tileReserves !== undefined
+                  ? incoming.tileReserves
+                  : prev.tileReserves,
+            }));
+
+            if (incoming.sectorId) {
+              setActiveSectorId(incoming.sectorId);
             }
-            const me = safeSnapshot.players[user.uid];
+            const me = incoming.players[user.uid];
             if (msg.type === 'world:init' && me) {
               centeredOnceRef.current = true;
               setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });

@@ -1,0 +1,18 @@
+# Dependencies & local build artifacts
+node_modules/
+dist/
+build/
+coverage/
+.aistudio/
+.git/
+*.log
+.DS_Store
+.env*
+!.env.example
+
+# Media assets served exclusively from GitHub Raw CDN
+public/assets/sprites/
+public/assets/aistudio/
+public/audio/
+public/video/
+src/assets/

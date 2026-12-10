@@ -1,0 +1,19 @@
+# Exclude dependencies, VCS metadata, and local artifacts from Google Cloud / Cloud Run uploads
+.git
+.gitignore
+.aistudio/
+node_modules/
+dist/
+build/
+coverage/
+*.log
+.DS_Store
+.env*
+!.env.example
+
+# Exclude media assets served exclusively from GitHub Raw CDN
+public/assets/sprites/
+public/assets/aistudio/
+public/audio/
+public/video/
+src/assets/

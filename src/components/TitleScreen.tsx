@@ -14,6 +14,7 @@ import { GameParameters } from '../core/types.ts';
 import { APP_BUILD_ID } from '../core/buildInfo.ts';
 import {
   formatBytesHuman,
+  toGitHubRawAssetUrl,
   type LocalCacheStats,
 } from '../game/assetDownloader.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
@@ -35,7 +36,9 @@ interface TitleScreenProps {
   onEnterEditor: () => void;
 }
 
-const HERO_IMAGE_PATH = '/src/assets/images/feodalebi_title_fortress_1796493755787.jpg';
+const HERO_IMAGE_PATH = toGitHubRawAssetUrl(
+  '/src/assets/images/feodalebi_title_fortress_1796493755787.jpg',
+);
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   user,

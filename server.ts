@@ -9,6 +9,8 @@ import type {
   GameParameters,
   GlobalRegionId,
   ServerMessage,
+  WorldDeltaSnapshot,
+  WorldSnapshot,
 } from './src/core/types.ts';
 import { getDefaultParameters, sanitizeParameters } from './src/core/parameters.ts';
 import {
@@ -198,6 +200,57 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    const GITHUB_MEDIA_RAW_BASE =
+      'https://raw.githubusercontent.com/abashidze-giorgi/samefo/main';
+    const redirectToGitHubMedia = (
+      reqPath: string,
+      githubPrefix: string,
+      res: express.Response,
+    ) => {
+      const normalized = path.posix
+        .normalize(reqPath)
+        .replace(/^\/+/, '');
+      if (
+        !normalized ||
+        normalized.includes('..') ||
+        normalized.includes('\0')
+      ) {
+        res.status(400).end();
+        return;
+      }
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.redirect(302, `${GITHUB_MEDIA_RAW_BASE}/${githubPrefix}/${normalized}`);
+    };
+
+    app.get('/assets/sprites/*', (req, res) => {
+      redirectToGitHubMedia(
+        req.path.slice('/assets/sprites/'.length),
+        'public/assets/sprites',
+        res,
+      );
+    });
+    app.get('/src/assets/*', (req, res) => {
+      redirectToGitHubMedia(
+        req.path.slice('/src/assets/'.length),
+        'src/assets',
+        res,
+      );
+    });
+    app.get('/audio/*', (req, res) => {
+      redirectToGitHubMedia(
+        req.path.slice('/audio/'.length),
+        'public/audio',
+        res,
+      );
+    });
+    app.get('/video/*', (req, res) => {
+      redirectToGitHubMedia(
+        req.path.slice('/video/'.length),
+        'public/video',
+        res,
+      );
+    });
+
     app.use(
       express.static(distPath, {
         setHeaders(res, filePath) {
@@ -231,9 +284,54 @@ async function startServer() {
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    perMessageDeflate: {
+      zlibDeflateOptions: { level: 6 },
+      threshold: 512,
+    },
+  });
 
   const clientSockets = new Map<WebSocket, ClientSocketMeta>();
+  const roomBroadcastMeta = new Map<
+    string,
+    { terrainSig: string; reservesSig: string }
+  >();
+
+  function buildCompactDelta(
+    roomId: string,
+    fullSnap: WorldSnapshot | WorldDeltaSnapshot,
+  ): WorldDeltaSnapshot {
+    const prev = roomBroadcastMeta.get(roomId);
+    const terrainSig = fullSnap.terrainOverrides
+      ? JSON.stringify(fullSnap.terrainOverrides)
+      : '';
+    const reservesSig = fullSnap.tileReserves
+      ? JSON.stringify(fullSnap.tileReserves)
+      : '';
+
+    const includeTerrain = !prev || prev.terrainSig !== terrainSig;
+    const includeReserves = !prev || prev.reservesSig !== reservesSig;
+
+    roomBroadcastMeta.set(roomId, { terrainSig, reservesSig });
+
+    const {
+      parameters: _omitParams,
+      terrainOverrides,
+      tileReserves,
+      ...rest
+    } = fullSnap;
+
+    const compact: WorldDeltaSnapshot = { ...rest };
+    if (includeTerrain && terrainOverrides !== undefined) {
+      compact.terrainOverrides = terrainOverrides;
+    }
+    if (includeReserves && tileReserves !== undefined) {
+      compact.tileReserves = tileReserves;
+    }
+    return compact;
+  }
 
   function sendTo(ws: WebSocket, msg: ServerMessage): void {
     if (ws.readyState === WebSocket.OPEN) {
@@ -242,7 +340,11 @@ async function startServer() {
   }
 
   function broadcastToRoom(roomId: string, msg: ServerMessage): void {
-    const serialized = JSON.stringify(msg);
+    const outMsg: ServerMessage =
+      msg.type === 'world:delta'
+        ? { type: 'world:delta', snapshot: buildCompactDelta(roomId, msg.snapshot) }
+        : msg;
+    const serialized = JSON.stringify(outMsg);
     for (const [ws, meta] of clientSockets.entries()) {
       if (meta.roomId === roomId && ws.readyState === WebSocket.OPEN) {
         ws.send(serialized);
@@ -379,6 +481,7 @@ async function startServer() {
                 const oldOwner = oldRoom.getEstateOwnerUid();
                 if (!oldOwner || oldOwner === meta.uid) {
                   rooms.delete(oldId);
+                  roomBroadcastMeta.delete(oldId);
                 }
               }
             }
@@ -390,6 +493,7 @@ async function startServer() {
               const targetOwner = existingTarget.getEstateOwnerUid();
               if (!targetOwner || targetOwner === meta.uid) {
                 rooms.delete(cmd.sectorId);
+                roomBroadcastMeta.delete(cmd.sectorId);
               }
             }
           }
@@ -602,7 +706,7 @@ async function startServer() {
         console.error(`Simulation tick error (${roomId}):`, err);
       }
     }
-  }, 120);
+  }, 200);
 
   // Graceful shutdown so port 3000 is released immediately on restart
   let shuttingDown = false;

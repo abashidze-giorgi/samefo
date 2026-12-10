@@ -657,6 +657,15 @@ export interface WorldSnapshot {
   parameters: GameParameters;
 }
 
+export type WorldDeltaSnapshot = Omit<
+  WorldSnapshot,
+  'parameters' | 'terrainOverrides' | 'tileReserves'
+> & {
+  parameters?: GameParameters;
+  terrainOverrides?: Record<string, TerrainType>;
+  tileReserves?: Record<string, number>;
+};
+
 export interface SavedEstateSnapshot {
   sectorId: string;
   regionId: GlobalRegionId;
@@ -957,7 +966,7 @@ export type ServerMessage =
     }
   | {
       type: 'world:delta';
-      snapshot: WorldSnapshot;
+      snapshot: WorldDeltaSnapshot;
     }
   | {
       type: 'raid:alert';
