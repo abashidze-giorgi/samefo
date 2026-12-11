@@ -1,8 +1,8 @@
 {
-  "version": "2.1.6-02065219",
-  "buildId": "2.1.6-b305c6a3",
-  "baseVersion": "2.1.6",
-  "buildTimestamp": 1796998275702,
+  "version": "2.1.7-02065219",
+  "buildId": "2.1.7-512a9d9f",
+  "baseVersion": "2.1.7",
+  "buildTimestamp": 1796999078595,
   "minClientVersion": "1.0.0",
   "githubBaseUrl": "https://raw.githubusercontent.com/abashidze-giorgi/samefo/main",
   "totalBytes": 21257819,

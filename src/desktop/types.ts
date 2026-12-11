@@ -109,6 +109,14 @@ export interface DesktopAutoUpdateState {
   checkedAt: number | null;
 }
 
+export interface DesktopGoogleSignInResult {
+  ok: boolean;
+  idToken?: string;
+  accessToken?: string;
+  canceled?: boolean;
+  error?: string;
+}
+
 export interface FeodalebiDesktopBridge {
   readonly isDesktop: true;
   getSystemInfo(): Promise<DesktopSystemInfo>;
@@ -124,6 +132,9 @@ export interface FeodalebiDesktopBridge {
   }>;
   toggleFullscreen(): Promise<boolean>;
   relaunchApp(): Promise<void>;
+
+  // Native Desktop OAuth (bypasses localhost auth/unauthorized-domain on Windows)
+  signInWithGoogle(): Promise<DesktopGoogleSignInResult>;
 
   // Native GitHub Releases Desktop Auto-Updater
   getAutoUpdateState(): Promise<DesktopAutoUpdateState>;

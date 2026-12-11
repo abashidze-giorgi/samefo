@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Anchor, ArrowUpCircle, Check, Lock, Trash2, Wrench, X } from 'lucide-react';
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
@@ -116,7 +118,7 @@ import { AssetLoaderScreen } from './components/AssetLoaderScreen.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { AppUpdateBanner } from './components/AppUpdateBanner.tsx';
 import { StorageManagerModal } from './components/StorageManagerModal.tsx';
-import { loadHardwareSettings } from './desktop/desktopBridge.ts';
+import { getDesktopBridge, loadHardwareSettings } from './desktop/desktopBridge.ts';
 import { checkServerBuildVersion } from './game/appUpdater.ts';
 import {
   checkAndDownloadAssets,
@@ -1580,14 +1582,38 @@ export default function App() {
   const handleGoogleSignIn = async () => {
     setAuthError(null);
     try {
+      const desktop = getDesktopBridge();
+      if (desktop) {
+        const result = await desktop.signInWithGoogle();
+        if (result.canceled) {
+          return;
+        }
+        if (!result.ok || (!result.idToken && !result.accessToken)) {
+          setAuthError(result.error || 'Google ავტორიზაცია ვერ შესრულდა.');
+          return;
+        }
+        const credential = GoogleAuthProvider.credential(
+          result.idToken ?? null,
+          result.accessToken ?? null,
+        );
+        await signInWithCredential(auth, credential);
+        tacticalAudio.play('save');
+        return;
+      }
       await signInWithPopup(auth, googleProvider);
       tacticalAudio.play('save');
     } catch (err) {
-      setAuthError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Google ავტორიზაცია ვერ შესრულდა.',
-      );
+          : 'Google ავტორიზაცია ვერ შესრულდა.';
+      if (msg.includes('auth/unauthorized-domain')) {
+        setAuthError(
+          'ეს მისამართი არ არის დამატებული Firebase Authorized Domains-ში (auth/unauthorized-domain). განაახლეთ აპლიკაცია ან გახსენით ავტორიზებული ვერსიიდან.',
+        );
+      } else {
+        setAuthError(msg);
+      }
     }
   };
 

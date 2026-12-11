@@ -1,11 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { DesktopDiskManager } from './diskManager.ts';
 import { DesktopAutoUpdater } from './autoUpdater.ts';
+import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 import type {
   DesktopChooseDataDirResult,
+  DesktopGoogleSignInResult,
   DesktopHardwareSettings,
   DesktopManifestState,
   DesktopSystemInfo,
@@ -140,6 +143,237 @@ function isAllowedAuthPopupUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+let activeAuthPromise: Promise<DesktopGoogleSignInResult> | null = null;
+
+function buildCleanChromeUserAgent(rawUa: string): string {
+  return rawUa
+    .replace(/\s*Electron\/[^\s]+/gi, '')
+    .replace(/\s*react-example\/[^\s]+/gi, '')
+    .replace(/\s*Feodalebi\/[^\s]+/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function extractGoogleOAuthTokensFromUrl(
+  rawUrl: string,
+  redirectPrefix: string,
+  expectedState: string,
+): { matchedCallback: boolean; result?: DesktopGoogleSignInResult } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { matchedCallback: false };
+  }
+
+  const normalizedBase = `${parsed.origin}${parsed.pathname}`;
+  if (normalizedBase !== redirectPrefix) {
+    return { matchedCallback: false };
+  }
+
+  const hashParams = new URLSearchParams(
+    parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash,
+  );
+  const queryParams = parsed.searchParams;
+
+  const errorCode = hashParams.get('error') || queryParams.get('error');
+  const errorDesc =
+    hashParams.get('error_description') || queryParams.get('error_description');
+  if (errorCode) {
+    if (errorCode === 'access_denied') {
+      return { matchedCallback: true, result: { ok: false, canceled: true } };
+    }
+    return {
+      matchedCallback: true,
+      result: {
+        ok: false,
+        error: errorDesc || `Google OAuth შეცდომა (${errorCode}).`,
+      },
+    };
+  }
+
+  const accessToken = hashParams.get('access_token') || queryParams.get('access_token');
+  const idToken = hashParams.get('id_token') || queryParams.get('id_token');
+  if (!accessToken && !idToken) {
+    return { matchedCallback: true };
+  }
+
+  const returnedState = hashParams.get('state') || queryParams.get('state');
+  if (returnedState !== expectedState) {
+    return {
+      matchedCallback: true,
+      result: {
+        ok: false,
+        error: 'უსაფრთხოების state პარამეტრი არ დაემთხვა. სცადეთ თავიდან.',
+      },
+    };
+  }
+
+  return {
+    matchedCallback: true,
+    result: {
+      ok: true,
+      accessToken: accessToken || undefined,
+      idToken: idToken || undefined,
+    },
+  };
+}
+
+function performNativeGoogleSignIn(): Promise<DesktopGoogleSignInResult> {
+  if (activeAuthPromise) {
+    return activeAuthPromise;
+  }
+
+  const clientId = (firebaseConfig.oAuthClientId ?? '').trim();
+  const authDomain = (firebaseConfig.authDomain ?? '').trim();
+  if (!clientId || !authDomain) {
+    return Promise.resolve({
+      ok: false,
+      error: 'Firebase Google OAuth კონფიგურაცია არასრულია.',
+    });
+  }
+
+  const redirectUri = `https://${authDomain}/__/auth/handler`;
+  const expectedState = crypto.randomBytes(16).toString('hex');
+  const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  authUrl.searchParams.set('client_id', clientId);
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('response_type', 'token');
+  authUrl.searchParams.set('scope', 'openid email profile');
+  authUrl.searchParams.set('state', expectedState);
+  authUrl.searchParams.set('prompt', 'select_account');
+
+  const authPartition = 'persist:feodalebi-auth';
+  const authSession = session.fromPartition(authPartition);
+  const cleanUa = buildCleanChromeUserAgent(app.userAgentFallback);
+  if (cleanUa) {
+    authSession.setUserAgent(cleanUa);
+  }
+
+  const iconPath = path.join(
+    resolveAppResourcesRoot(),
+    'public',
+    'pwa-512x512.png',
+  );
+
+  const runPromise = new Promise<DesktopGoogleSignInResult>((resolve) => {
+    let settled = false;
+    const authWin = new BrowserWindow({
+      width: 520,
+      height: 680,
+      parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+      modal: Boolean(mainWindow && !mainWindow.isDestroyed()),
+      autoHideMenuBar: true,
+      backgroundColor: '#1B241E',
+      title: 'Google ავტორიზაცია — ფეოდალები',
+      icon: iconPath,
+      webPreferences: {
+        partition: authPartition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+
+    if (cleanUa && typeof authWin.webContents.setUserAgent === 'function') {
+      authWin.webContents.setUserAgent(cleanUa);
+    }
+
+    const onBeforeRedirect = (details: Electron.OnBeforeRedirectDetails) => {
+      handlePossibleCallback(details.redirectURL);
+    };
+    authSession.webRequest.onBeforeRedirect(onBeforeRedirect);
+
+    const settle = (res: DesktopGoogleSignInResult) => {
+      if (settled) return;
+      settled = true;
+      activeAuthPromise = null;
+      try {
+        authSession.webRequest.onBeforeRedirect(null);
+      } catch {
+        // ignore cleanup error
+      }
+      if (!authWin.isDestroyed()) {
+        authWin.close();
+      }
+      resolve(res);
+    };
+
+    const handlePossibleCallback = (
+      rawUrl: string,
+      preventable?: { preventDefault: () => void },
+    ) => {
+      if (settled) return;
+      const parsed = extractGoogleOAuthTokensFromUrl(
+        rawUrl,
+        redirectUri,
+        expectedState,
+      );
+      if (parsed.matchedCallback && parsed.result) {
+        preventable?.preventDefault();
+        settle(parsed.result);
+      }
+    };
+
+    authWin.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) {
+        void shell.openExternal(url);
+      }
+      return { action: 'deny' };
+    });
+
+    authWin.webContents.on('will-redirect', (event, url) => {
+      handlePossibleCallback(url, event);
+    });
+    authWin.webContents.on('will-navigate', (event, url) => {
+      handlePossibleCallback(url, event);
+    });
+    authWin.webContents.on('did-navigate', (_event, url) => {
+      handlePossibleCallback(url);
+    });
+    authWin.webContents.on('did-navigate-in-page', (_event, url) => {
+      handlePossibleCallback(url);
+    });
+    authWin.webContents.on('did-finish-load', async () => {
+      if (settled || authWin.isDestroyed()) return;
+      try {
+        const href = await authWin.webContents.executeJavaScript(
+          'window.location.href',
+        );
+        if (typeof href === 'string') {
+          handlePossibleCallback(href);
+        }
+      } catch {
+        // ignore if window closed mid-navigation
+      }
+    });
+    authWin.webContents.on(
+      'did-fail-load',
+      (_event, errorCode, errorDesc, _validatedUrl, isMainFrame) => {
+        // -3 is ERR_ABORTED when we preventDefault/close on successful callback redirect
+        if (!isMainFrame || settled || errorCode === -3) return;
+        settle({
+          ok: false,
+          error: `Google ავტორიზაციის ფანჯარა ვერ ჩაიტვირთა (${errorDesc || errorCode}).`,
+        });
+      },
+    );
+
+    authWin.on('closed', () => {
+      settle({ ok: false, canceled: true });
+    });
+
+    void authWin.loadURL(
+      authUrl.toString(),
+      cleanUa ? { userAgent: cleanUa } : undefined,
+    );
+  });
+
+  activeAuthPromise = runPromise;
+  return runPromise;
 }
 
 function createMainWindow(targetUrl: string): BrowserWindow {
@@ -328,6 +562,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle('feodalebi:relaunchApp', () => {
     app.relaunch();
     app.exit(0);
+  });
+
+  ipcMain.handle('feodalebi:signInWithGoogle', () => {
+    return performNativeGoogleSignIn();
   });
 
   ipcMain.handle('feodalebi:getAutoUpdateState', () => {
