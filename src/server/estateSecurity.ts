@@ -92,7 +92,19 @@ function normalizeEntityForSave(ent: EntityInstance): EntityInstance {
   const roundedHp = Math.max(0, Math.round(Number(ent.hp ?? 0) || 0));
   const roundedMaxHp = Math.max(1, Math.round(Number(ent.maxHp ?? roundedHp) || 1));
   const completed = Boolean(ent.completed);
-  const isFarm = ent.entityType === 'building' && ent.moduleId === 'farm';
+  const isBuilding = ent.entityType === 'building';
+  const isUnit = ent.entityType === 'unit';
+  const isFarm = isBuilding && ent.moduleId === 'farm';
+
+  const validCarriedRes =
+    typeof ent.carriedResource === 'string' &&
+    (RESOURCE_IDS as readonly string[]).includes(ent.carriedResource)
+      ? ent.carriedResource
+      : null;
+  const carriedAmount =
+    validCarriedRes && typeof ent.carriedAmount === 'number' && Number.isFinite(ent.carriedAmount)
+      ? Math.max(0, round2(ent.carriedAmount, 0))
+      : 0;
 
   return {
     id: ent.id,
@@ -111,7 +123,31 @@ function normalizeEntityForSave(ent: EntityInstance): EntityInstance {
     level: Math.max(1, Math.round(Number(ent.level ?? 1) || 1)),
     completed,
     buildProgress: completed ? 1 : Math.max(0, Math.min(1, round2(ent.buildProgress, 0))),
-    ...(ent.stance ? { stance: ent.stance } : {}),
+    // Building active timers & rally point
+    ...(isBuilding &&
+    ent.upgrading &&
+    Number.isFinite(ent.upgrading.targetLevel) &&
+    Number.isFinite(ent.upgrading.remainingSec)
+      ? {
+          upgrading: {
+            targetLevel: Math.max(2, Math.round(ent.upgrading.targetLevel)),
+            remainingSec: Math.max(0, round2(ent.upgrading.remainingSec, 0)),
+            totalSec: Math.max(0.5, round2(ent.upgrading.totalSec, 1)),
+          },
+        }
+      : {}),
+    ...(isBuilding &&
+    ent.researching &&
+    typeof ent.researching.techId === 'string' &&
+    ent.researching.techId.length > 0
+      ? {
+          researching: {
+            techId: ent.researching.techId,
+            remainingSec: Math.max(0, round2(ent.researching.remainingSec, 0)),
+            totalSec: Math.max(0.5, round2(ent.researching.totalSec, 1)),
+          },
+        }
+      : {}),
     ...(isFarm && typeof ent.farmFoodMax === 'number'
       ? { farmFoodMax: Math.max(0, Math.round(ent.farmFoodMax)) }
       : {}),
@@ -120,6 +156,133 @@ function normalizeEntityForSave(ent: EntityInstance): EntityInstance {
       : {}),
     ...(isFarm && ent.farmDepleted !== undefined
       ? { farmDepleted: Boolean(ent.farmDepleted) }
+      : {}),
+    ...(isFarm && ent.reseeding && Number.isFinite(ent.reseeding.remainingSec)
+      ? {
+          reseeding: {
+            remainingSec: Math.max(0, round2(ent.reseeding.remainingSec, 0)),
+            totalSec: Math.max(0.5, round2(ent.reseeding.totalSec, 1)),
+          },
+        }
+      : {}),
+    ...(isFarm &&
+    ent.sowing &&
+    typeof ent.sowing.workerId === 'string' &&
+    ent.sowing.workerId.length > 0
+      ? {
+          sowing: {
+            workerId: ent.sowing.workerId,
+            remainingSec: Math.max(0, round2(ent.sowing.remainingSec, 0)),
+            totalSec: Math.max(0.5, round2(ent.sowing.totalSec, 1)),
+          },
+        }
+      : {}),
+    ...(isBuilding &&
+    ent.rallyPoint &&
+    Number.isFinite(ent.rallyPoint.x) &&
+    Number.isFinite(ent.rallyPoint.y)
+      ? {
+          rallyPoint: {
+            x: round2(ent.rallyPoint.x, 0),
+            y: round2(ent.rallyPoint.y, 0),
+            ...(typeof ent.rallyPoint.farmEntityId === 'string' &&
+            ent.rallyPoint.farmEntityId.length > 0
+              ? { farmEntityId: ent.rallyPoint.farmEntityId }
+              : {}),
+          },
+        }
+      : {}),
+    // Unit combat stance, movement, patrol, worker tasks & cargo
+    ...(isUnit && ent.stance ? { stance: ent.stance } : {}),
+    ...(isUnit &&
+    ent.stanceAnchor &&
+    Number.isFinite(ent.stanceAnchor.x) &&
+    Number.isFinite(ent.stanceAnchor.y)
+      ? {
+          stanceAnchor: {
+            x: round2(ent.stanceAnchor.x, 0),
+            y: round2(ent.stanceAnchor.y, 0),
+          },
+        }
+      : {}),
+    ...(isUnit &&
+    typeof ent.targetX === 'number' &&
+    Number.isFinite(ent.targetX) &&
+    typeof ent.targetY === 'number' &&
+    Number.isFinite(ent.targetY)
+      ? {
+          targetX: round2(ent.targetX, 0),
+          targetY: round2(ent.targetY, 0),
+        }
+      : {}),
+    ...(isUnit &&
+    ent.patrolRoute &&
+    Number.isFinite(ent.patrolRoute.fromX) &&
+    Number.isFinite(ent.patrolRoute.fromY) &&
+    Number.isFinite(ent.patrolRoute.toX) &&
+    Number.isFinite(ent.patrolRoute.toY)
+      ? {
+          patrolRoute: {
+            fromX: round2(ent.patrolRoute.fromX, 0),
+            fromY: round2(ent.patrolRoute.fromY, 0),
+            toX: round2(ent.patrolRoute.toX, 0),
+            toY: round2(ent.patrolRoute.toY, 0),
+            headingToStart: Boolean(ent.patrolRoute.headingToStart),
+          },
+        }
+      : {}),
+    ...(isUnit && typeof ent.buildTargetId === 'string' && ent.buildTargetId.length > 0
+      ? { buildTargetId: ent.buildTargetId }
+      : {}),
+    ...(isUnit && typeof ent.buildBridgeTargetId === 'string' && ent.buildBridgeTargetId.length > 0
+      ? { buildBridgeTargetId: ent.buildBridgeTargetId }
+      : {}),
+    ...(isUnit && typeof ent.repairTargetId === 'string' && ent.repairTargetId.length > 0
+      ? { repairTargetId: ent.repairTargetId }
+      : {}),
+    ...(isUnit &&
+    ent.gatherTile &&
+    Number.isFinite(ent.gatherTile.x) &&
+    Number.isFinite(ent.gatherTile.y)
+      ? {
+          gatherTile: {
+            x: Math.round(ent.gatherTile.x),
+            y: Math.round(ent.gatherTile.y),
+          },
+        }
+      : {}),
+    ...(isUnit && typeof ent.gatherFarmId === 'string' && ent.gatherFarmId.length > 0
+      ? { gatherFarmId: ent.gatherFarmId }
+      : {}),
+    ...(isUnit && typeof ent.sowFarmTargetId === 'string' && ent.sowFarmTargetId.length > 0
+      ? {
+          sowFarmTargetId: ent.sowFarmTargetId,
+          sowTimer: Math.max(0, round2(ent.sowTimer, 0)),
+          sowWoodPaid: Boolean(ent.sowWoodPaid),
+        }
+      : {}),
+    ...(isUnit && ent.isWaitingForFarm
+      ? {
+          isWaitingForFarm: true,
+          farmRetryTimer: Math.max(0, round2(ent.farmRetryTimer, 0)),
+        }
+      : {}),
+    ...(isUnit && validCarriedRes && carriedAmount > 0
+      ? {
+          carriedResource: validCarriedRes,
+          carriedAmount,
+        }
+      : {}),
+    ...(isUnit && typeof ent.dropoffTargetId === 'string' && ent.dropoffTargetId.length > 0
+      ? { dropoffTargetId: ent.dropoffTargetId }
+      : {}),
+    ...(isUnit &&
+    typeof ent.dropoffInsideBuildingId === 'string' &&
+    ent.dropoffInsideBuildingId.length > 0
+      ? {
+          dropoffInsideBuildingId: ent.dropoffInsideBuildingId,
+          dropoffTimer: Math.max(0, round2(ent.dropoffTimer, 0)),
+        }
       : {}),
     attackCooldown: 0,
     productionTimer: 0,

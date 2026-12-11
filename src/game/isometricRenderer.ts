@@ -480,6 +480,9 @@ export function renderIsometricWorld(
           params,
           snapshot,
           nowSec,
+          camera,
+          width,
+          height,
           item.motion,
         );
       }
@@ -1495,26 +1498,39 @@ function drawAdjarianBuilding(
     } else if (ent.researching) {
       const pct = 1 - ent.researching.remainingSec / Math.max(0.1, ent.researching.totalSec);
       drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#A855F7');
+    } else if (ent.sowing) {
+      const pct = 1 - ent.sowing.remainingSec / Math.max(0.1, ent.sowing.totalSec);
+      drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#FACC15');
     } else if (ent.reseeding) {
       const pct = 1 - ent.reseeding.remainingSec / Math.max(0.1, ent.reseeding.totalSec);
       drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#4ADE80');
     }
   }
 
-  // 7.5 Explicit fallow/reseeding label for depleted farms (readable without relying on color alone)
-  if (ent.moduleId === 'farm' && ent.completed && (ent.farmDepleted || ent.reseeding)) {
-    const tag = ent.reseeding ? 'ითესება...' : 'გამოფიტული';
+  // 7.5 Explicit fallow/sowing/growth label for depleted farms (readable without relying on color alone)
+  if (
+    ent.moduleId === 'farm' &&
+    ent.completed &&
+    (ent.farmDepleted || ent.sowing || ent.reseeding)
+  ) {
+    const isSowingNow = Boolean(ent.sowing);
+    const isGrowingNow = Boolean(ent.reseeding);
+    const tag = isSowingNow ? 'ითესება...' : isGrowingNow ? 'იზრდება...' : 'გამოფიტული';
     ctx.save();
     ctx.font = `700 ${Math.max(9, Math.round(10 * z))}px "Noto Sans Georgian", sans-serif`;
     ctx.textAlign = 'center';
     const tw = ctx.measureText(tag).width + 10;
-    const ty = topBarY - (ent.reseeding ? 14 : 6) * z;
-    ctx.fillStyle = ent.reseeding ? 'rgba(20, 48, 26, 0.90)' : 'rgba(64, 28, 16, 0.92)';
+    const ty = topBarY - (isSowingNow || isGrowingNow ? 14 : 6) * z;
+    ctx.fillStyle = isSowingNow
+      ? 'rgba(66, 46, 14, 0.92)'
+      : isGrowingNow
+        ? 'rgba(20, 48, 26, 0.90)'
+        : 'rgba(64, 28, 16, 0.92)';
     ctx.fillRect(cx - tw / 2, ty - 11 * z, tw, 14 * z);
-    ctx.strokeStyle = ent.reseeding ? '#4ADE80' : '#F59E0B';
+    ctx.strokeStyle = isSowingNow ? '#FACC15' : isGrowingNow ? '#4ADE80' : '#F59E0B';
     ctx.lineWidth = 1;
     ctx.strokeRect(cx - tw / 2, ty - 11 * z, tw, 14 * z);
-    ctx.fillStyle = ent.reseeding ? '#BBF7D0' : '#FDE68A';
+    ctx.fillStyle = isSowingNow ? '#FEF08A' : isGrowingNow ? '#BBF7D0' : '#FDE68A';
     ctx.fillText(tag, cx, ty - 1 * z);
     ctx.restore();
   }
@@ -1757,6 +1773,9 @@ function drawGeorgianUnit(
   params: GameParameters,
   snapshot: WorldSnapshot,
   nowSec: number,
+  camera: CameraState,
+  canvasWidth: number,
+  canvasHeight: number,
   providedMotion?: UnitMotionSample,
 ): void {
   const isCavalry =
@@ -1771,13 +1790,16 @@ function drawGeorgianUnit(
   const isWorking =
     !isPhysicallyMoving &&
     (ent.buildTargetId != null ||
+      ent.buildBridgeTargetId != null ||
       ent.repairTargetId != null ||
       ent.gatherTile != null ||
-      ent.gatherFarmId != null);
+      ent.gatherFarmId != null ||
+      ent.sowFarmTargetId != null);
   const isMoving =
     isPhysicallyMoving ||
     ent.targetX != null ||
-    ent.dropoffTargetId != null;
+    ent.dropoffTargetId != null ||
+    (ent.stance === 'patrol' && ent.patrolRoute != null);
 
   const phase = nowSec * 8.5 + hashUnitPhase(ent.id) * Math.PI * 2;
   const bob = isMoving ? Math.abs(Math.sin(phase)) * 1.4 * z : 0;
@@ -1787,6 +1809,7 @@ function drawGeorgianUnit(
     ent.targetEntityId ??
     ent.buildTargetId ??
     ent.repairTargetId ??
+    ent.sowFarmTargetId ??
     ent.gatherFarmId ??
     ent.dropoffTargetId ??
     null;
@@ -1797,7 +1820,11 @@ function drawGeorgianUnit(
       ? { x: ent.gatherTile.x, y: ent.gatherTile.y }
       : ent.targetX != null && ent.targetY != null
         ? { x: ent.targetX, y: ent.targetY }
-        : null;
+        : ent.stance === 'patrol' && ent.patrolRoute
+          ? ent.patrolRoute.headingToStart
+            ? { x: ent.patrolRoute.fromX, y: ent.patrolRoute.fromY }
+            : { x: ent.patrolRoute.toX, y: ent.patrolRoute.toY }
+          : null;
 
   // Determine screen facing (flip left when moving/working toward screen-left)
   let faceLeft = false;
@@ -1811,8 +1838,40 @@ function drawGeorgianUnit(
   const unitScale = Math.max(0.5, params.general.unitVisualScale ?? 1.0);
   const s = z * unitScale;
 
-  // 1. Selection ring ONLY when unit is explicitly selected (zero rings on unselected units)
+  // 1. Selection ring + optional patrol A<->B indicator ONLY when unit is explicitly selected
   if (isSelected) {
+    if (ent.stance === 'patrol' && ent.patrolRoute) {
+      const pA = gridToScreen(
+        ent.patrolRoute.fromX,
+        ent.patrolRoute.fromY,
+        camera,
+        canvasWidth,
+        canvasHeight,
+      );
+      const pB = gridToScreen(
+        ent.patrolRoute.toX,
+        ent.patrolRoute.toY,
+        camera,
+        canvasWidth,
+        canvasHeight,
+      );
+      ctx.save();
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.78)';
+      ctx.lineWidth = Math.max(1.5, 2 * z);
+      ctx.setLineDash([6 * z, 4 * z]);
+      ctx.beginPath();
+      ctx.moveTo(pA.sx, pA.sy);
+      ctx.lineTo(pB.sx, pB.sy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#C084FC';
+      for (const pt of [pA, pB]) {
+        ctx.beginPath();
+        ctx.arc(pt.sx, pt.sy, Math.max(3, 3.8 * z), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
     ctx.save();
     const ringRx = (isCavalry ? 10.8 : 7.2) * s;
     const ringRy = (isCavalry ? 5.3 : 3.5) * s;

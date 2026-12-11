@@ -199,6 +199,7 @@ export const DEFAULT_MAP_GENERATION: MapGenerationConfig = {
   farmEconomy: {
     initialFoodReserve: 600,
     reseedWoodCost: 40,
+    sowTimeSec: 3,
     reseedTimeSec: 4,
     farmRetryIntervalSec: 5,
   },

@@ -1537,6 +1537,40 @@ export async function saveEstateToFirestore(
     if (ent.regionalStyle) compact.regionalStyle = ent.regionalStyle;
     if (ent.gender) compact.gender = ent.gender;
     if (ent.stance) compact.stance = ent.stance;
+    if (ent.stanceAnchor) compact.stanceAnchor = ent.stanceAnchor;
+    if (typeof ent.targetX === 'number' && typeof ent.targetY === 'number') {
+      compact.targetX = ent.targetX;
+      compact.targetY = ent.targetY;
+    }
+    if (ent.patrolRoute) compact.patrolRoute = ent.patrolRoute;
+    if (ent.buildTargetId) compact.buildTargetId = ent.buildTargetId;
+    if (ent.buildBridgeTargetId) compact.buildBridgeTargetId = ent.buildBridgeTargetId;
+    if (ent.repairTargetId) compact.repairTargetId = ent.repairTargetId;
+    if (ent.gatherTile) compact.gatherTile = ent.gatherTile;
+    if (ent.gatherFarmId) compact.gatherFarmId = ent.gatherFarmId;
+    if (ent.sowFarmTargetId) {
+      compact.sowFarmTargetId = ent.sowFarmTargetId;
+      compact.sowTimer = ent.sowTimer ?? 0;
+      if (ent.sowWoodPaid) compact.sowWoodPaid = true;
+    }
+    if (ent.isWaitingForFarm) {
+      compact.isWaitingForFarm = true;
+      compact.farmRetryTimer = ent.farmRetryTimer ?? 0;
+    }
+    if (ent.carriedResource && (ent.carriedAmount ?? 0) > 0) {
+      compact.carriedResource = ent.carriedResource;
+      compact.carriedAmount = ent.carriedAmount;
+    }
+    if (ent.dropoffTargetId) compact.dropoffTargetId = ent.dropoffTargetId;
+    if (ent.dropoffInsideBuildingId) {
+      compact.dropoffInsideBuildingId = ent.dropoffInsideBuildingId;
+      compact.dropoffTimer = ent.dropoffTimer ?? 0;
+    }
+    if (ent.upgrading) compact.upgrading = ent.upgrading;
+    if (ent.researching) compact.researching = ent.researching;
+    if (ent.reseeding) compact.reseeding = ent.reseeding;
+    if (ent.sowing) compact.sowing = ent.sowing;
+    if (ent.rallyPoint) compact.rallyPoint = ent.rallyPoint;
     if (typeof ent.farmFoodMax === 'number') {
       compact.farmFoodMax = Math.round(ent.farmFoodMax);
     }
@@ -1588,6 +1622,9 @@ export async function saveEstateToFirestore(
     Object.keys(estate.tileReserves).length > 0
   ) {
     compactObj.tileReserves = estate.tileReserves;
+  }
+  if (Array.isArray(estate.bridges) && estate.bridges.length > 0) {
+    compactObj.bridges = estate.bridges;
   }
   if (estate.researchedTechs && estate.researchedTechs.length > 0) {
     compactObj.researchedTechs = estate.researchedTechs;
@@ -1768,6 +1805,7 @@ export async function loadEstateFromFirestore(
       mapSeed: Number(d.mapSeed ?? 1011),
       terrainOverrides: parsed.terrainOverrides ?? {},
       tileReserves: parsed.tileReserves ?? {},
+      ...(Array.isArray(parsed.bridges) ? { bridges: parsed.bridges } : {}),
       entities: entitiesList,
       resources: parsed.resources ?? {
         food: 300,

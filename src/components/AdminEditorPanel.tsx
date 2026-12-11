@@ -1581,10 +1581,23 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       }
                     />
                     <NumberField
-                      label="დათესვის დრო (წმ)"
-                      value={draft.mapGeneration.farmEconomy.reseedTimeSec}
-                      min={1}
+                      label="მუშის დათესვის დრო (წმ)"
+                      value={draft.mapGeneration.farmEconomy.sowTimeSec ?? 3}
+                      min={0.5}
                       max={60}
+                      step={0.5}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.mapGeneration.farmEconomy.sowTimeSec = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="მოსავლის გაზრდის დრო (წმ)"
+                      value={draft.mapGeneration.farmEconomy.reseedTimeSec}
+                      min={0.5}
+                      max={60}
+                      step={0.5}
                       onChange={(v) =>
                         updateDraft((d) => {
                           d.mapGeneration.farmEconomy.reseedTimeSec = v;

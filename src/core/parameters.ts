@@ -253,6 +253,7 @@ export const UPGRADE_EFFECT_LABELS: Record<
   population_flat: { label: 'მოსახლეობის ლიმიტი', suffix: '' },
   production_percent: { label: 'წარმოება / მოპოვება', suffix: '%' },
   train_speed_percent: { label: 'წვრთნის აჩქარება', suffix: '%' },
+  resource_reserve_flat: { label: 'რესურსის მარაგი (+)', suffix: '' },
 };
 
 export const TECH_EFFECT_LABELS: Record<
@@ -411,6 +412,28 @@ export function getBuildingLevelEffectTotal(
     default:
       return 0;
   }
+}
+
+export function getFarmMaxFoodReserve(
+  farmLevel: number,
+  params: GameParameters,
+): number {
+  const base = Math.max(
+    50,
+    Math.round(params.mapGeneration?.farmEconomy?.initialFoodReserve || 600),
+  );
+  const bonus = Math.max(
+    0,
+    Math.round(
+      getBuildingLevelEffectTotal(
+        params.buildings?.farm,
+        Math.max(1, farmLevel || 1),
+        'resource_reserve_flat',
+        params.modifiers,
+      ),
+    ),
+  );
+  return base + bonus;
 }
 
 export function formatUpgradeEffectsSummary(
@@ -1140,6 +1163,12 @@ export function sanitizeParameters(
           2000,
           baseGen.farmEconomy.reseedWoodCost,
         ),
+        sowTimeSec: clampNumber(
+          incGen?.farmEconomy?.sowTimeSec,
+          0.5,
+          60,
+          baseGen.farmEconomy?.sowTimeSec ?? 3,
+        ),
         reseedTimeSec: clampNumber(
           incGen?.farmEconomy?.reseedTimeSec,
           0.5,
@@ -1281,6 +1310,7 @@ export function sanitizeParameters(
     'population_flat',
     'production_percent',
     'train_speed_percent',
+    'resource_reserve_flat',
   ];
   const validTechEffectKinds: readonly TechnologyEffectKind[] = [
     'attack_percent',

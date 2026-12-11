@@ -338,6 +338,7 @@ export interface MapGenerationConfig {
   farmEconomy: {
     initialFoodReserve: number;
     reseedWoodCost: number;
+    sowTimeSec: number;
     reseedTimeSec: number;
     farmRetryIntervalSec: number;
   };
@@ -393,7 +394,8 @@ export type UpgradeEffectKind =
   | 'defense_flat'
   | 'population_flat'
   | 'production_percent'
-  | 'train_speed_percent';
+  | 'train_speed_percent'
+  | 'resource_reserve_flat';
 
 export interface UpgradeLevelEffect {
   kind: UpgradeEffectKind;
@@ -600,6 +602,11 @@ export interface EntityInstance {
     remainingSec: number;
     totalSec: number;
   } | null;
+  sowing?: {
+    workerId: string;
+    remainingSec: number;
+    totalSec: number;
+  } | null;
   targetX?: number | null;
   targetY?: number | null;
   targetEntityId?: string | null;
@@ -620,6 +627,9 @@ export interface EntityInstance {
   repairTargetId?: string | null;
   gatherTile?: { x: number; y: number } | null;
   gatherFarmId?: string | null;
+  sowFarmTargetId?: string | null;
+  sowTimer?: number;
+  sowWoodPaid?: boolean;
   farmRetryTimer?: number;
   isWaitingForFarm?: boolean;
   dropoffTargetId?: string | null;

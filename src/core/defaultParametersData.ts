@@ -85,6 +85,7 @@ export const RAW_GAME_PARAMETERS = {
     "farmEconomy": {
       "initialFoodReserve": 600,
       "reseedWoodCost": 40,
+      "sowTimeSec": 3,
       "reseedTimeSec": 4,
       "farmRetryIntervalSec": 5
     }
@@ -497,7 +498,47 @@ export const RAW_GAME_PARAMETERS = {
       },
       "productionCycleSec": 5,
       "extractsResources": [],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — გაფართოებული ყანა",
+          "description": "ზრდის ფერმის გამძლეობას და საკვების მარაგს.",
+          "upgradeTimeSec": 10,
+          "cost": {
+            "food": 30,
+            "wood": 85,
+            "stone": 30,
+            "iron": 10,
+            "gold": 0,
+            "coal": 0
+          },
+          "effects": [
+            { "kind": "hp_percent", "value": 25 },
+            { "kind": "resource_reserve_flat", "value": 250 }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — ნაყოფიერი მამულის ყანა",
+          "description": "მაქსიმალურად ზრდის ფერმის გამძლეობასა და საკვების მარაგს.",
+          "upgradeTimeSec": 12,
+          "cost": {
+            "food": 45,
+            "wood": 128,
+            "stone": 45,
+            "iron": 15,
+            "gold": 0,
+            "coal": 0
+          },
+          "effects": [
+            { "kind": "hp_percent", "value": 25 },
+            { "kind": "resource_reserve_flat", "value": 350 }
+          ],
+          "requirements": []
+        }
+      ]
     },
     "coal_mine": {
       "id": "coal_mine",

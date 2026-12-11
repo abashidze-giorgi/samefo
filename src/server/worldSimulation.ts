@@ -31,6 +31,7 @@ import {
   getBuildingUpgradeLevelDef,
   getDefaultParameters,
   getDefaultUnitStance,
+  getFarmMaxFoodReserve,
   getFootprintCells,
   getTechBonusTotal,
   hasNonZeroResources,
@@ -124,6 +125,10 @@ export class WorldSimulationEngine {
   private bootstrapped = false;
   private hydratedFromSave = false;
   private pathFlowCache = new Map<string, Int16Array>();
+  private patrolStallState = new Map<
+    string,
+    { lastX: number; lastY: number; stuckSec: number }
+  >();
 
   constructor(
     initialParams?: GameParameters,
@@ -334,7 +339,7 @@ export class WorldSimulationEngine {
 
     const maxW = this.parameters.general.mapWidth - 1;
     const maxH = this.parameters.general.mapHeight - 1;
-    const farmMax = this.parameters.mapGeneration.farmEconomy.initialFoodReserve;
+    this.patrolStallState.clear();
     for (const rawEnt of saved.entities ?? []) {
       if (!rawEnt || !rawEnt.id || !rawEnt.moduleId) continue;
       if (
@@ -354,10 +359,13 @@ export class WorldSimulationEngine {
       const uParams = !isBuilding ? this.parameters.units[rawEnt.moduleId] : undefined;
       const clampedX = clamp(rawEnt.x, 0, maxW);
       const clampedY = clamp(rawEnt.y, 0, maxH);
+      const lvl = Math.max(1, Math.round(Number(rawEnt.level ?? 1) || 1));
+      const farmMax = getFarmMaxFoodReserve(lvl, this.parameters);
       this.entities[rawEnt.id] = {
         ...rawEnt,
         x: clampedX,
         y: clampedY,
+        level: lvl,
         stance:
           rawEnt.entityType === 'unit'
             ? (rawEnt.stance ?? getDefaultUnitStance(uParams?.branch))
@@ -366,14 +374,115 @@ export class WorldSimulationEngine {
           rawEnt.entityType === 'unit'
             ? (rawEnt.stanceAnchor ?? { x: clampedX, y: clampedY })
             : undefined,
-        farmFoodMax: isFarm ? (rawEnt.farmFoodMax ?? farmMax) : rawEnt.farmFoodMax,
+        farmFoodMax: isFarm
+          ? Math.max(farmMax, rawEnt.farmFoodMax ?? farmMax)
+          : rawEnt.farmFoodMax,
         farmFoodRemaining: isFarm
           ? (rawEnt.farmFoodRemaining ?? farmMax)
           : rawEnt.farmFoodRemaining,
         farmDepleted: isFarm ? Boolean(rawEnt.farmDepleted) : rawEnt.farmDepleted,
+        upgrading: rawEnt.upgrading ?? null,
+        researching: rawEnt.researching ?? null,
         reseeding: rawEnt.reseeding ?? null,
+        sowing: rawEnt.sowing ?? null,
+        rallyPoint: rawEnt.rallyPoint ?? null,
         trainingQueue: Array.isArray(rawEnt.trainingQueue) ? rawEnt.trainingQueue : [],
       };
+    }
+
+    // Sanitize cross-entity references after hydrating all saved entities & bridges
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType === 'building') {
+        if (ent.sowing) {
+          const sower = this.entities[ent.sowing.workerId];
+          if (
+            !sower ||
+            sower.entityType !== 'unit' ||
+            sower.hp <= 0 ||
+            sower.sowFarmTargetId !== ent.id
+          ) {
+            ent.sowing = null;
+          }
+        }
+        if (ent.rallyPoint?.farmEntityId) {
+          const rf = this.entities[ent.rallyPoint.farmEntityId];
+          if (!rf || rf.entityType !== 'building' || rf.moduleId !== 'farm') {
+            ent.rallyPoint = { x: ent.rallyPoint.x, y: ent.rallyPoint.y, farmEntityId: null };
+          }
+        }
+        continue;
+      }
+
+      // Unit reference validation
+      if (ent.buildTargetId) {
+        const b = this.entities[ent.buildTargetId];
+        if (!b || b.entityType !== 'building' || b.completed) {
+          ent.buildTargetId = null;
+        }
+      }
+      if (ent.buildBridgeTargetId) {
+        const br = this.bridges.get(ent.buildBridgeTargetId);
+        if (!br || br.completed) {
+          ent.buildBridgeTargetId = null;
+        }
+      }
+      if (ent.repairTargetId) {
+        const b = this.entities[ent.repairTargetId];
+        if (!b || b.entityType !== 'building' || !b.completed || b.hp >= b.maxHp) {
+          ent.repairTargetId = null;
+        }
+      }
+      if (ent.gatherFarmId) {
+        const f = this.entities[ent.gatherFarmId];
+        if (!f || f.entityType !== 'building' || f.moduleId !== 'farm' || !f.completed) {
+          ent.gatherFarmId = null;
+        }
+      }
+      if (ent.sowFarmTargetId) {
+        const f = this.entities[ent.sowFarmTargetId];
+        if (
+          !f ||
+          f.entityType !== 'building' ||
+          f.moduleId !== 'farm' ||
+          !f.completed ||
+          !f.farmDepleted ||
+          f.reseeding
+        ) {
+          ent.sowFarmTargetId = null;
+          ent.sowTimer = 0;
+          ent.sowWoodPaid = false;
+        }
+      }
+      if (ent.dropoffTargetId) {
+        const d = this.entities[ent.dropoffTargetId];
+        if (!d || d.entityType !== 'building' || !d.completed) {
+          ent.dropoffTargetId = null;
+        }
+      }
+      if (ent.dropoffInsideBuildingId) {
+        const d = this.entities[ent.dropoffInsideBuildingId];
+        if (!d || d.entityType !== 'building' || !d.completed) {
+          ent.dropoffInsideBuildingId = null;
+          ent.dropoffTimer = 0;
+        }
+      }
+      if (ent.targetX != null && ent.targetY != null) {
+        ent.targetX = clamp(ent.targetX, 0.2, maxW - 0.2);
+        ent.targetY = clamp(ent.targetY, 0.2, maxH - 0.2);
+      }
+      if (ent.stance === 'patrol' && !ent.patrolRoute) {
+        const uParams = this.parameters.units[ent.moduleId];
+        ent.stance = getDefaultUnitStance(uParams?.branch);
+      }
+      if (ent.patrolRoute) {
+        ent.patrolRoute = {
+          fromX: clamp(ent.patrolRoute.fromX, 0.2, maxW - 0.2),
+          fromY: clamp(ent.patrolRoute.fromY, 0.2, maxH - 0.2),
+          toX: clamp(ent.patrolRoute.toX, 0.2, maxW - 0.2),
+          toY: clamp(ent.patrolRoute.toY, 0.2, maxH - 0.2),
+          headingToStart: Boolean(ent.patrolRoute.headingToStart),
+        };
+      }
     }
 
     this.hydratedFromSave = true;
@@ -1007,11 +1116,13 @@ export class WorldSimulationEngine {
       unit.dropoffInsideBuildingId = null;
       unit.dropoffTimer = 0;
     }
+    this.releaseWorkerSowAssignment(unit, true);
     unit.targetX = null;
     unit.targetY = null;
     unit.targetEntityId = null;
     unit.hasExplicitAttackOrder = false;
     unit.patrolRoute = null;
+    this.patrolStallState.delete(unit.id);
     if (unit.stance === 'patrol') {
       const uParams = this.parameters.units[unit.moduleId];
       unit.stance = getDefaultUnitStance(uParams?.branch);
@@ -1021,7 +1132,128 @@ export class WorldSimulationEngine {
     unit.repairTargetId = null;
     unit.gatherTile = null;
     unit.gatherFarmId = null;
+    unit.isWaitingForFarm = false;
+    unit.farmRetryTimer = 0;
     unit.dropoffTargetId = null;
+  }
+
+  private getFarmMaxFood(farm: EntityInstance): number {
+    return getFarmMaxFoodReserve(farm.level || 1, this.parameters);
+  }
+
+  private isFarmBeingSownByOther(farmId: string, excludeWorkerId?: string): boolean {
+    const farm = this.entities[farmId];
+    if (farm?.sowing && farm.sowing.workerId !== excludeWorkerId) {
+      const activeWorker = this.entities[farm.sowing.workerId];
+      if (
+        activeWorker &&
+        activeWorker.entityType === 'unit' &&
+        activeWorker.hp > 0 &&
+        activeWorker.sowFarmTargetId === farmId
+      ) {
+        return true;
+      }
+      farm.sowing = null;
+    }
+    for (const ent of Object.values(this.entities)) {
+      if (
+        ent.entityType === 'unit' &&
+        ent.hp > 0 &&
+        ent.id !== excludeWorkerId &&
+        ent.sowFarmTargetId === farmId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private canWorkerStartSowingFarm(
+    ownerUid: string,
+    farm: EntityInstance,
+    workerId: string,
+  ): boolean {
+    if (
+      farm.entityType !== 'building' ||
+      farm.moduleId !== 'farm' ||
+      farm.ownerUid !== ownerUid ||
+      !farm.completed ||
+      !farm.farmDepleted ||
+      farm.reseeding ||
+      farm.upgrading
+    ) {
+      return false;
+    }
+    if (this.isFarmBeingSownByOther(farm.id, workerId)) {
+      return false;
+    }
+    const owner = this.players[ownerUid];
+    const woodCost = Math.max(0, this.parameters.mapGeneration.farmEconomy.reseedWoodCost || 0);
+    return Boolean(owner && (owner.resources.wood ?? 0) >= woodCost);
+  }
+
+  private findNearestDepletedSowableFarm(
+    ownerUid: string,
+    fromX: number,
+    fromY: number,
+    workerId: string,
+  ): EntityInstance | null {
+    let best: EntityInstance | null = null;
+    let bestDist = Infinity;
+    for (const ent of Object.values(this.entities)) {
+      if (!this.canWorkerStartSowingFarm(ownerUid, ent, workerId)) continue;
+      const d = Math.hypot(ent.x - fromX, ent.y - fromY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = ent;
+      }
+    }
+    return best;
+  }
+
+  private releaseWorkerSowAssignment(unit: EntityInstance, refundIfPaid = false): void {
+    if (!unit.sowFarmTargetId && !unit.sowWoodPaid) return;
+    if (unit.sowFarmTargetId) {
+      const farm = this.entities[unit.sowFarmTargetId];
+      if (farm?.sowing?.workerId === unit.id) {
+        farm.sowing = null;
+      }
+    }
+    if (refundIfPaid && unit.sowWoodPaid) {
+      const owner = this.players[unit.ownerUid];
+      const woodCost = Math.max(0, this.parameters.mapGeneration.farmEconomy.reseedWoodCost || 0);
+      if (owner && woodCost > 0) {
+        owner.resources.wood = (owner.resources.wood ?? 0) + woodCost;
+      }
+    }
+    unit.sowFarmTargetId = null;
+    unit.sowTimer = 0;
+    unit.sowWoodPaid = false;
+  }
+
+  private resolvePassablePatrolPoint(
+    rawX: number,
+    rawY: number,
+    refX: number,
+    refY: number,
+    unitId: string,
+  ): { x: number; y: number } {
+    const maxW = this.parameters.general.mapWidth - 1.2;
+    const maxH = this.parameters.general.mapHeight - 1.2;
+    let px = clamp(rawX, 0.2, maxW);
+    let py = clamp(rawY, 0.2, maxH);
+    const blocker = this.findBlockingBuilding(px, py);
+    if (blocker) {
+      const stand = this.getExteriorStandPoint(refX, refY, blocker, 0.24, unitId);
+      px = clamp(stand.x, 0.2, maxW);
+      py = clamp(stand.y, 0.2, maxH);
+    }
+    if (this.isImpassableAt(Math.round(px), Math.round(py))) {
+      const snapped = this.findNearestPassableTile(Math.round(px), Math.round(py));
+      px = clamp(snapped.x, 0.2, maxW);
+      py = clamp(snapped.y, 0.2, maxH);
+    }
+    return { x: px, y: py };
   }
 
   private findNearestDropoff(
@@ -1064,7 +1296,8 @@ export class WorldSimulationEngine {
         !ent.completed ||
         ent.moduleId !== 'farm' ||
         ent.farmDepleted ||
-        ent.reseeding
+        ent.reseeding ||
+        ent.sowing
       ) {
         continue;
       }
@@ -1730,17 +1963,36 @@ export class WorldSimulationEngine {
             validUnits.length > 1
               ? (row - Math.floor((validUnits.length - 1) / cols) / 2) * formationStep
               : 0;
-          const destX = clamp(tx + ox, 0.2, this.parameters.general.mapWidth - 1.2);
-          const destY = clamp(ty + oy, 0.2, this.parameters.general.mapHeight - 1.2);
+          const fromPt = this.resolvePassablePatrolPoint(unit.x, unit.y, tx, ty, unit.id);
+          let toPt = this.resolvePassablePatrolPoint(tx + ox, ty + oy, unit.x, unit.y, unit.id);
+          if (Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y) < 0.85) {
+            const dx = tx - fromPt.x;
+            const dy = ty - fromPt.y;
+            const dLen = Math.hypot(dx, dy);
+            const ux = dLen > 0.05 ? dx / dLen : 1;
+            const uy = dLen > 0.05 ? dy / dLen : 0;
+            toPt = this.resolvePassablePatrolPoint(
+              fromPt.x + ux * 1.5,
+              fromPt.y + uy * 1.5,
+              fromPt.x,
+              fromPt.y,
+              unit.id,
+            );
+          }
           unit.stance = 'patrol';
-          unit.stanceAnchor = { x: unit.x, y: unit.y };
+          unit.stanceAnchor = { x: fromPt.x, y: fromPt.y };
           unit.patrolRoute = {
-            fromX: unit.x,
-            fromY: unit.y,
-            toX: destX,
-            toY: destY,
+            fromX: fromPt.x,
+            fromY: fromPt.y,
+            toX: toPt.x,
+            toY: toPt.y,
             headingToStart: false,
           };
+          this.patrolStallState.set(unit.id, {
+            lastX: unit.x,
+            lastY: unit.y,
+            stuckSec: 0,
+          });
         });
         return validUnits.length > 0
           ? { ok: true, notice: 'პატრულირების მარშრუტი დაინიშნა.' }
@@ -1849,16 +2101,15 @@ export class WorldSimulationEngine {
         ) {
           return { ok: false, error: 'აშენებული ფერმა ვერ მოიძებნა.' };
         }
-        if (farm.farmDepleted || farm.reseeding) {
+        if (farm.reseeding) {
           return {
             ok: false,
-            error: farm.reseeding
-              ? 'ფერმა ხელახლა ითესება — დაელოდეთ დასრულებას.'
-              : 'ფერმა გამოფიტულია — დააჭირეთ „ხელახლა დათესვას“.',
+            error: 'ყანა უკვე იზრდება — დაელოდეთ მოსავლის მომწიფებას.',
           };
         }
 
         let assigned = 0;
+        let assignedSower = false;
         for (const id of cmd.unitIds) {
           const unit = this.entities[id];
           const uParams = unit ? this.parameters.units[unit.moduleId] : undefined;
@@ -1875,22 +2126,55 @@ export class WorldSimulationEngine {
             unit.carriedResource = null;
             unit.carriedAmount = 0;
           }
-          unit.gatherFarmId = farm.id;
-          const cap = this.getEffectiveCarryCapacity(senderUid, unit.moduleId);
-          if ((unit.carriedAmount ?? 0) >= cap) {
-            const dropoff = this.findNearestDropoff(senderUid, unit.x, unit.y);
-            if (dropoff) {
-              unit.dropoffTargetId = dropoff.id;
+          if (farm.farmDepleted) {
+            if (!assignedSower && this.canWorkerStartSowingFarm(senderUid, farm, unit.id)) {
+              unit.sowFarmTargetId = farm.id;
+              unit.sowTimer = 0;
+              unit.sowWoodPaid = false;
+              assignedSower = true;
+              assigned++;
+            } else {
+              const altFarm = this.findNearestActiveFarm(senderUid, unit.x, unit.y);
+              if (altFarm) {
+                unit.gatherFarmId = altFarm.id;
+                assigned++;
+              } else {
+                unit.isWaitingForFarm = true;
+                assigned++;
+              }
             }
+          } else {
+            unit.gatherFarmId = farm.id;
+            const cap = this.getEffectiveCarryCapacity(senderUid, unit.moduleId);
+            if ((unit.carriedAmount ?? 0) >= cap) {
+              const dropoff = this.findNearestDropoff(senderUid, unit.x, unit.y);
+              if (dropoff) {
+                unit.dropoffTargetId = dropoff.id;
+              }
+            }
+            assigned++;
           }
-          assigned++;
         }
-        return assigned > 0
-          ? {
-              ok: true,
-              notice: `გლეხები გაიგზავნენ ფერმაზე (${this.parameters.resources.food.name}).`,
-            }
-          : { ok: false, error: 'ფერმაზე სამუშაოდ აირჩიეთ გლეხი.' };
+        if (assigned === 0) {
+          return { ok: false, error: 'ფერმაზე სამუშაოდ აირჩიეთ გლეხი.' };
+        }
+        if (farm.farmDepleted) {
+          if (assignedSower) {
+            return { ok: true, notice: 'გლეხი გაიგზავნა გამოფიტული ფერმის დასათესად.' };
+          }
+          const woodCost = Math.max(0, this.parameters.mapGeneration.farmEconomy.reseedWoodCost || 0);
+          return {
+            ok: true,
+            notice:
+              (player.resources.wood ?? 0) < woodCost
+                ? `დასათესად საჭიროა ${woodCost} ხე — გლეხები ეძებენ სხვა ფერმას ან ელოდებიან.`
+                : 'ფერმა უკვე ითესება — დანარჩენი გლეხები გადამისამართდნენ.',
+          };
+        }
+        return {
+          ok: true,
+          notice: `გლეხები გაიგზავნენ ფერმაზე (${this.parameters.resources.food.name}).`,
+        };
       }
 
       case 'command:reseed_farm': {
@@ -1907,9 +2191,12 @@ export class WorldSimulationEngine {
         const econ = this.parameters.mapGeneration.farmEconomy;
         const woodCost = Math.max(0, econ.reseedWoodCost || 0);
 
-        // Already reseeding -> do not cancel on left-click
+        // Already growing or being actively sown -> do not double charge
         if (farm.reseeding) {
-          return { ok: false, error: 'ფერმის ხელახლა დათესვა უკვე მიმდინარეობს.' };
+          return { ok: false, error: 'ყანა უკვე იზრდება.' };
+        }
+        if (farm.sowing) {
+          return { ok: false, error: 'გლეხი უკვე თესავს ამ ფერმას.' };
         }
 
         // Mutual exclusion: block if another operation is running on this building
@@ -1932,7 +2219,7 @@ export class WorldSimulationEngine {
           };
         }
 
-        const maxFood = Math.max(50, econ.initialFoodReserve || 600);
+        const maxFood = this.getFarmMaxFood(farm);
         const curFood = farm.farmFoodRemaining ?? maxFood;
         if (!farm.farmDepleted && curFood >= maxFood) {
           return { ok: false, error: 'ფერმას მოსავლის მარაგი სრული აქვს.' };
@@ -1943,8 +2230,22 @@ export class WorldSimulationEngine {
             error: `ხელახლა დათესვისთვის საჭიროა ${woodCost} ხე.`,
           };
         }
+        // Release any worker still walking to sow this farm (no wood paid yet) so wood is never double-charged
+        for (const u of Object.values(this.entities)) {
+          if (u.entityType === 'unit' && u.sowFarmTargetId === farm.id) {
+            this.releaseWorkerSowAssignment(u, true);
+            const altFarm = this.findNearestActiveFarm(u.ownerUid, u.x, u.y);
+            if (altFarm) {
+              u.gatherFarmId = altFarm.id;
+              u.isWaitingForFarm = false;
+            } else {
+              u.isWaitingForFarm = true;
+            }
+          }
+        }
         player.resources.wood = Math.max(0, (player.resources.wood ?? 0) - woodCost);
         const dur = Math.max(0.5, econ.reseedTimeSec || 4);
+        farm.farmFoodMax = maxFood;
         farm.reseeding = { remainingSec: dur, totalSec: dur };
         return {
           ok: true,
@@ -2024,7 +2325,7 @@ export class WorldSimulationEngine {
         const buildingId = genId('bld');
         const fullMaxHp = this.computeBuildingMaxHp(resolvedBuildingId, 1, senderUid);
         const isFarm = resolvedBuildingId === 'farm';
-        const initialFarmFood = this.parameters.mapGeneration.farmEconomy.initialFoodReserve;
+        const initialFarmFood = getFarmMaxFoodReserve(1, this.parameters);
         this.entities[buildingId] = {
           id: buildingId,
           moduleId: resolvedBuildingId,
@@ -2553,13 +2854,26 @@ export class WorldSimulationEngine {
           }
 
           case 'reseed': {
-            if (building.moduleId !== 'farm' || !building.reseeding) {
+            if (building.moduleId !== 'farm' || (!building.reseeding && !building.sowing)) {
               return { ok: false, error: 'ფერმის დათესვა არ მიმდინარეობს.' };
             }
             const woodCost = Math.max(
               0,
               this.parameters.mapGeneration.farmEconomy.reseedWoodCost || 0,
             );
+            if (building.sowing) {
+              const sower = this.entities[building.sowing.workerId];
+              if (sower && sower.entityType === 'unit') {
+                this.releaseWorkerSowAssignment(sower, true);
+              } else {
+                building.sowing = null;
+                player.resources.wood = (player.resources.wood ?? 0) + woodCost;
+              }
+              return {
+                ok: true,
+                notice: `ფერმის დათესვა გაუქმდა (+${woodCost} ხე დაბრუნდა).`,
+              };
+            }
             building.reseeding = null;
             player.resources.wood = (player.resources.wood ?? 0) + woodCost;
             return {
@@ -3030,6 +3344,7 @@ export class WorldSimulationEngine {
       if (ent.upgrading) {
         ent.upgrading.remainingSec -= dt;
         if (ent.upgrading.remainingSec <= 0) {
+          const prevLevel = Math.max(1, ent.level || 1);
           ent.level = ent.upgrading.targetLevel;
           ent.upgrading = null;
           const nextMaxHp = this.computeBuildingMaxHp(
@@ -3040,6 +3355,47 @@ export class WorldSimulationEngine {
           const hpGain = Math.max(0, nextMaxHp - ent.maxHp);
           ent.maxHp = nextMaxHp;
           ent.hp = Math.min(nextMaxHp, ent.hp + hpGain);
+
+          let reserveDelta = 0;
+          if (ent.moduleId === 'farm') {
+            const bParamsFarm = this.parameters.buildings.farm;
+            const prevBonus = getBuildingLevelEffectTotal(
+              bParamsFarm,
+              prevLevel,
+              'resource_reserve_flat',
+              this.parameters.modifiers,
+            );
+            const nextBonus = getBuildingLevelEffectTotal(
+              bParamsFarm,
+              ent.level,
+              'resource_reserve_flat',
+              this.parameters.modifiers,
+            );
+            reserveDelta = Math.max(0, Math.round(nextBonus - prevBonus));
+            const nextMaxFood = this.getFarmMaxFood(ent);
+            ent.farmFoodMax = nextMaxFood;
+            if (reserveDelta > 0) {
+              const curRem = Math.max(0, Math.round(ent.farmFoodRemaining ?? 0));
+              ent.farmFoodRemaining = Math.min(nextMaxFood, curRem + reserveDelta);
+              if (ent.farmFoodRemaining > 0 && ent.farmDepleted && !ent.reseeding && !ent.sowing) {
+                ent.farmDepleted = false;
+                for (const w of allEntities) {
+                  if (
+                    w.entityType === 'unit' &&
+                    w.ownerUid === ent.ownerUid &&
+                    w.isWaitingForFarm &&
+                    !w.gatherFarmId &&
+                    !w.sowFarmTargetId
+                  ) {
+                    w.gatherFarmId = ent.id;
+                    w.isWaitingForFarm = false;
+                    w.farmRetryTimer = 0;
+                  }
+                }
+              }
+            }
+          }
+
           this.pushEffect({
             fromX: ent.x,
             fromY: ent.y,
@@ -3047,7 +3403,10 @@ export class WorldSimulationEngine {
             toY: ent.y,
             damage: 0,
             kind: 'upgrade',
-            label: `დონე ${ent.level}!`,
+            label:
+              reserveDelta > 0
+                ? `დონე ${ent.level}! (+${reserveDelta} მარაგი)`
+                : `დონე ${ent.level}!`,
           });
         }
       }
@@ -3091,18 +3450,16 @@ export class WorldSimulationEngine {
         }
       }
 
-      // 1b2. Farm Reseeding timer
+      // 1b2. Farm Crop Growth (Reseeding) timer
       if (ent.reseeding && ent.moduleId === 'farm') {
         ent.reseeding.remainingSec -= dt;
         if (ent.reseeding.remainingSec <= 0) {
-          const maxFood = Math.max(
-            50,
-            this.parameters.mapGeneration.farmEconomy.initialFoodReserve || 600,
-          );
+          const maxFood = this.getFarmMaxFood(ent);
           ent.farmFoodMax = maxFood;
           ent.farmFoodRemaining = maxFood;
           ent.farmDepleted = false;
           ent.reseeding = null;
+          ent.sowing = null;
           this.pushEffect({
             fromX: ent.x,
             fromY: ent.y,
@@ -3110,8 +3467,22 @@ export class WorldSimulationEngine {
             toY: ent.y,
             damage: 0,
             kind: 'upgrade',
-            label: 'ყანა დაითესა!',
+            label: 'მოსავალი გაიზარდა!',
           });
+          // Immediately wake any waiting workers for this owner so they resume harvesting
+          for (const w of allEntities) {
+            if (
+              w.entityType === 'unit' &&
+              w.ownerUid === ent.ownerUid &&
+              w.isWaitingForFarm &&
+              !w.gatherFarmId &&
+              !w.sowFarmTargetId
+            ) {
+              w.gatherFarmId = ent.id;
+              w.isWaitingForFarm = false;
+              w.farmRetryTimer = 0;
+            }
+          }
         }
       }
 
@@ -3276,6 +3647,7 @@ export class WorldSimulationEngine {
           unit.repairTargetId ||
           unit.dropoffInsideBuildingId ||
           unit.dropoffTargetId ||
+          unit.sowFarmTargetId ||
           unit.gatherTile ||
           unit.gatherFarmId ||
           unit.isWaitingForFarm,
@@ -3662,8 +4034,128 @@ export class WorldSimulationEngine {
         }
       }
 
-      // If worker is waiting for a farm or has no gather target but was farming food
-      if (!unit.gatherTile && !unit.gatherFarmId && (unit.isWaitingForFarm || unit.carriedResource === 'food')) {
+      // C3. Worker sowing a depleted farm (walk -> deduct wood -> sowTimeSec -> start crop growth reseedTimeSec -> switch to active farm or wait)
+      if (unit.sowFarmTargetId) {
+        const farm = this.entities[unit.sowFarmTargetId];
+        const ownerPlayer = this.players[unit.ownerUid];
+        const econ = this.parameters.mapGeneration.farmEconomy;
+        const woodCost = Math.max(0, econ.reseedWoodCost || 0);
+        const sowDur = Math.max(0.5, econ.sowTimeSec ?? 3);
+        const growDur = Math.max(0.5, econ.reseedTimeSec || 4);
+
+        if (
+          !farm ||
+          farm.entityType !== 'building' ||
+          farm.moduleId !== 'farm' ||
+          !farm.completed ||
+          farm.ownerUid !== unit.ownerUid ||
+          !farm.farmDepleted ||
+          farm.reseeding ||
+          farm.upgrading ||
+          (farm.sowing && farm.sowing.workerId !== unit.id)
+        ) {
+          this.releaseWorkerSowAssignment(unit, true);
+          const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
+          if (altFarm) {
+            unit.gatherFarmId = altFarm.id;
+            unit.isWaitingForFarm = false;
+          } else {
+            unit.isWaitingForFarm = true;
+          }
+          continue;
+        }
+
+        const sowRange = Math.max(0.55, this.parameters.general.gatherRange);
+        const distToFarm = this.getPerimeterDistance(unit.x, unit.y, farm);
+        if (distToFarm > sowRange) {
+          const stand = this.getExteriorStandPoint(unit.x, unit.y, farm, 0.22, unit.id);
+          this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+          continue;
+        }
+
+        if (!unit.sowWoodPaid) {
+          if (!ownerPlayer || (ownerPlayer.resources.wood ?? 0) < woodCost) {
+            this.releaseWorkerSowAssignment(unit, false);
+            const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
+            if (altFarm) {
+              unit.gatherFarmId = altFarm.id;
+              unit.isWaitingForFarm = false;
+            } else {
+              unit.isWaitingForFarm = true;
+            }
+            continue;
+          }
+          ownerPlayer.resources.wood = Math.max(0, (ownerPlayer.resources.wood ?? 0) - woodCost);
+          unit.sowWoodPaid = true;
+          unit.sowTimer = 0;
+          farm.sowing = {
+            workerId: unit.id,
+            remainingSec: sowDur,
+            totalSec: sowDur,
+          };
+          this.pushEffect({
+            fromX: farm.x,
+            fromY: farm.y,
+            toX: farm.x,
+            toY: farm.y,
+            damage: 0,
+            kind: 'gather',
+            label: woodCost > 0 ? `თესვა (-${woodCost} ხე)` : 'თესვა...',
+          });
+        }
+
+        unit.sowTimer = (unit.sowTimer ?? 0) + dt;
+        const remainingSow = Math.max(0, sowDur - unit.sowTimer);
+        farm.sowing = {
+          workerId: unit.id,
+          remainingSec: remainingSow,
+          totalSec: sowDur,
+        };
+
+        if (unit.sowTimer >= sowDur) {
+          farm.sowing = null;
+          farm.farmFoodMax = this.getFarmMaxFood(farm);
+          farm.reseeding = {
+            remainingSec: growDur,
+            totalSec: growDur,
+          };
+          unit.sowFarmTargetId = null;
+          unit.sowTimer = 0;
+          unit.sowWoodPaid = false;
+
+          this.pushEffect({
+            fromX: farm.x,
+            fromY: farm.y,
+            toX: farm.x,
+            toY: farm.y,
+            damage: 0,
+            kind: 'upgrade',
+            label: 'დაითესა — იზრდება!',
+          });
+
+          const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
+          if (altFarm) {
+            unit.gatherFarmId = altFarm.id;
+            unit.isWaitingForFarm = false;
+            const carryCap = this.getEffectiveCarryCapacity(unit.ownerUid, unit.moduleId);
+            if ((unit.carriedAmount ?? 0) >= carryCap && unit.carriedResource) {
+              const dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
+              if (dropoff) unit.dropoffTargetId = dropoff.id;
+            }
+          } else {
+            unit.gatherFarmId = null;
+            unit.isWaitingForFarm = true;
+            if ((unit.carriedAmount ?? 0) > 0 && unit.carriedResource) {
+              const dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
+              if (dropoff) unit.dropoffTargetId = dropoff.id;
+            }
+          }
+        }
+        continue;
+      }
+
+      // If worker is waiting for a farm or has no gather target while farming
+      if (!unit.gatherTile && !unit.gatherFarmId && unit.isWaitingForFarm) {
         unit.farmRetryTimer = (unit.farmRetryTimer ?? 0) + dt;
         const retryInterval = this.parameters.mapGeneration.farmEconomy.farmRetryIntervalSec ?? 5;
         if (unit.farmRetryTimer >= retryInterval) {
@@ -3672,6 +4164,19 @@ export class WorldSimulationEngine {
           if (altFarm) {
             unit.gatherFarmId = altFarm.id;
             unit.isWaitingForFarm = false;
+          } else {
+            const sowableFarm = this.findNearestDepletedSowableFarm(
+              unit.ownerUid,
+              unit.x,
+              unit.y,
+              unit.id,
+            );
+            if (sowableFarm) {
+              unit.sowFarmTargetId = sowableFarm.id;
+              unit.sowTimer = 0;
+              unit.sowWoodPaid = false;
+              unit.isWaitingForFarm = false;
+            }
           }
         }
         continue;
@@ -3706,8 +4211,17 @@ export class WorldSimulationEngine {
             !f.completed ||
             f.moduleId !== 'farm' ||
             f.farmDepleted ||
-            f.reseeding
+            f.reseeding ||
+            f.sowing
           ) {
+            if (f && this.canWorkerStartSowingFarm(unit.ownerUid, f, unit.id)) {
+              unit.sowFarmTargetId = f.id;
+              unit.sowTimer = 0;
+              unit.sowWoodPaid = false;
+              unit.gatherFarmId = null;
+              unit.isWaitingForFarm = false;
+              continue;
+            }
             const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
             if (altFarm) {
               unit.gatherFarmId = altFarm.id;
@@ -3844,9 +4358,10 @@ export class WorldSimulationEngine {
               let sourceDepleted = false;
 
               if (isFarmSource && farmEntity) {
-                const farmMax =
-                  farmEntity.farmFoodMax ??
-                  this.parameters.mapGeneration.farmEconomy.initialFoodReserve;
+                const farmMax = Math.max(
+                  this.getFarmMaxFood(farmEntity),
+                  farmEntity.farmFoodMax ?? 0,
+                );
                 const farmRem = farmEntity.farmFoodRemaining ?? farmMax;
                 harvested = Math.min(harvested, farmRem);
                 const nextFarmRem = Math.max(0, farmRem - harvested);
@@ -3855,13 +4370,21 @@ export class WorldSimulationEngine {
                 if (nextFarmRem <= 0) {
                   farmEntity.farmDepleted = true;
                   sourceDepleted = true;
-                  const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
-                  if (altFarm) {
-                    unit.gatherFarmId = altFarm.id;
+                  if (this.canWorkerStartSowingFarm(unit.ownerUid, farmEntity, unit.id)) {
+                    unit.sowFarmTargetId = farmEntity.id;
+                    unit.sowTimer = 0;
+                    unit.sowWoodPaid = false;
+                    unit.gatherFarmId = null;
                     unit.isWaitingForFarm = false;
                   } else {
-                    unit.gatherFarmId = null;
-                    unit.isWaitingForFarm = true;
+                    const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
+                    if (altFarm) {
+                      unit.gatherFarmId = altFarm.id;
+                      unit.isWaitingForFarm = false;
+                    } else {
+                      unit.gatherFarmId = null;
+                      unit.isWaitingForFarm = true;
+                    }
                   }
                   this.pushEffect({
                     fromX: farmEntity.x,
@@ -3917,8 +4440,12 @@ export class WorldSimulationEngine {
                 });
               }
 
-              // Head to nearest Warehouse or Darbazi once full (or if source ran dry while holding cargo)
-              if (nextCargo >= carryCap || (sourceDepleted && nextCargo > 0 && !unit.gatherTile && !unit.gatherFarmId)) {
+              // Head to nearest Warehouse or Darbazi once full (unless worker just started sowing the depleted farm first!)
+              if (
+                !unit.sowFarmTargetId &&
+                (nextCargo >= carryCap ||
+                  (sourceDepleted && nextCargo > 0 && !unit.gatherTile && !unit.gatherFarmId))
+              ) {
                 const dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
                 if (dropoff) {
                   unit.dropoffTargetId = dropoff.id;
@@ -3944,15 +4471,54 @@ export class WorldSimulationEngine {
           unit.targetY = null;
         }
       } else if (stance === 'patrol' && unit.patrolRoute) {
-        const destX = unit.patrolRoute.headingToStart
+        const rawDestX = unit.patrolRoute.headingToStart
           ? unit.patrolRoute.fromX
           : unit.patrolRoute.toX;
-        const destY = unit.patrolRoute.headingToStart
+        const rawDestY = unit.patrolRoute.headingToStart
           ? unit.patrolRoute.fromY
           : unit.patrolRoute.toY;
-        const arrived = this.moveUnitToward(unit, destX, destY, unitTerrain, dt);
-        if (arrived || Math.hypot(unit.x - destX, unit.y - destY) <= 0.38) {
+        const resolvedDest = this.resolvePassablePatrolPoint(
+          rawDestX,
+          rawDestY,
+          unit.x,
+          unit.y,
+          unit.id,
+        );
+        const prevX = unit.x;
+        const prevY = unit.y;
+        const arrived = this.moveUnitToward(
+          unit,
+          resolvedDest.x,
+          resolvedDest.y,
+          unitTerrain,
+          dt,
+        );
+        const distToDest = Math.hypot(unit.x - resolvedDest.x, unit.y - resolvedDest.y);
+        const movedDist = Math.hypot(unit.x - prevX, unit.y - prevY);
+
+        let stall = this.patrolStallState.get(unit.id);
+        if (!stall) {
+          stall = { lastX: unit.x, lastY: unit.y, stuckSec: 0 };
+          this.patrolStallState.set(unit.id, stall);
+        }
+        const progressSinceCheck = Math.hypot(unit.x - stall.lastX, unit.y - stall.lastY);
+        if (progressSinceCheck >= 0.12 || movedDist >= 0.04) {
+          stall.lastX = unit.x;
+          stall.lastY = unit.y;
+          stall.stuckSec = 0;
+        } else {
+          stall.stuckSec += dt;
+        }
+
+        const reachedWaypoint = arrived || distToDest <= 0.55;
+        const stalledAtWaypoint =
+          (distToDest <= 1.85 && stall.stuckSec >= 0.45) || stall.stuckSec >= 1.25;
+
+        if (reachedWaypoint || stalledAtWaypoint) {
           unit.patrolRoute.headingToStart = !unit.patrolRoute.headingToStart;
+          stall.lastX = unit.x;
+          stall.lastY = unit.y;
+          stall.stuckSec = 0;
         }
       } else if (stance === 'defend_area' && unit.stanceAnchor) {
         if (Math.hypot(unit.x - unit.stanceAnchor.x, unit.y - unit.stanceAnchor.y) > 0.45) {
@@ -3968,6 +4534,11 @@ export class WorldSimulationEngine {
     }
 
     for (const id of deadIds) {
+      const deadEnt = this.entities[id];
+      if (deadEnt?.entityType === 'unit') {
+        this.releaseWorkerSowAssignment(deadEnt, false);
+        this.patrolStallState.delete(id);
+      }
       delete this.entities[id];
     }
 

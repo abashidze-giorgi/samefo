@@ -196,8 +196,11 @@ function describeEntityActivity(
       return 'რესურსების ჩაბარების პუნქტი';
     }
     if (ent.moduleId === 'farm') {
+      if (ent.sowing) {
+        return `გლეხი თესავს ყანას (${Math.max(0, ent.sowing.remainingSec).toFixed(0)}წმ)`;
+      }
       if (ent.reseeding) {
-        return `ხელახლა დათესვა (${Math.max(0, ent.reseeding.remainingSec).toFixed(0)}წმ)`;
+        return `მოსავალი იზრდება (${Math.max(0, ent.reseeding.remainingSec).toFixed(0)}წმ)`;
       }
       if (ent.farmDepleted) {
         return 'გამოფიტული — საჭიროა დათესვა';
@@ -222,13 +225,16 @@ function describeEntityActivity(
   if (ent.dropoffInsideBuildingId) return 'აბარებს ტვირთს დარბაზში';
   if (ent.targetEntityId) return `ბრძოლაშია · ${stanceLabel}`;
   if (ent.buildTargetId) return 'აშენებს შენობას';
+  if (ent.buildBridgeTargetId) return 'აშენებს ხიდს';
   if (ent.repairTargetId) return 'არემონტებს შენობას';
   if (ent.dropoffTargetId) {
     const d = allEntities[ent.dropoffTargetId];
     const dName = d ? params.buildings[d.moduleId]?.shortName ?? 'საწყობში' : 'საწყობში';
     return `მიაქვს ტვირთი (${dName})`;
   }
+  if (ent.sowFarmTargetId) return 'თესავს ყანას';
   if (ent.gatherFarmId) return 'აგროვებს მოსავალს';
+  if (ent.isWaitingForFarm) return 'ელოდება ფერმის მოსავალს';
   if (ent.gatherTile) return 'მოიპოვებს რესურსს';
   if (stance === 'patrol' && ent.patrolRoute) return 'პატრულირებს';
   if (ent.targetX != null && ent.targetY != null) return `გადაადგილდება · ${stanceLabel}`;
@@ -2006,7 +2012,8 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                 const isUpgrading = Boolean(primary.upgrading);
                 const activeResearchTechId = primary.researching?.techId ?? null;
                 const isResearching = Boolean(activeResearchTechId);
-                const isReseeding = Boolean(primary.reseeding);
+                const isSowing = Boolean(primary.sowing);
+                const isReseeding = Boolean(primary.reseeding || primary.sowing);
                 const activeTrainingUnitId =
                   primary.trainingQueue.length > 0
                     ? primary.trainingQueue[0].unitModuleId
@@ -2018,11 +2025,13 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                   ? `შენობა დაკავებულია: მიმდინარეობს განვითარება (დონე ${romanNumeral(primary.upgrading!.targetLevel)})`
                   : isResearching
                     ? `შენობა დაკავებულია: მიმდინარეობს კვლევა (${params.technologies?.[activeResearchTechId!]?.name ?? activeResearchTechId})`
-                    : isReseeding
-                      ? 'შენობა დაკავებულია: მიმდინარეობს ფერმის დათესვა'
-                      : isTraining
-                        ? `შენობა დაკავებულია: მიმდინარეობს წვრთნა (${params.units[activeTrainingUnitId!]?.name ?? activeTrainingUnitId})`
-                        : null;
+                    : isSowing
+                      ? 'შენობა დაკავებულია: გლეხი თესავს ყანას'
+                      : isReseeding
+                        ? 'შენობა დაკავებულია: მოსავალი იზრდება'
+                        : isTraining
+                          ? `შენობა დაკავებულია: მიმდინარეობს წვრთნა (${params.units[activeTrainingUnitId!]?.name ?? activeTrainingUnitId})`
+                          : null;
 
                 // Unresearched inventions housed in this building
                 const unresearchedBuildingTechs = primaryBuildingTechs.filter(
@@ -2146,9 +2155,13 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                             0,
                             params.mapGeneration?.farmEconomy?.reseedWoodCost ?? 45,
                           );
+                          const sowSec = Math.max(
+                            0.5,
+                            params.mapGeneration?.farmEconomy?.sowTimeSec ?? 3,
+                          );
                           const reseedSec = Math.max(
-                            1,
-                            params.mapGeneration?.farmEconomy?.reseedTimeSec ?? 6,
+                            0.5,
+                            params.mapGeneration?.farmEconomy?.reseedTimeSec ?? 4,
                           );
                           const reseedCostMap = {
                             food: 0,
@@ -2165,11 +2178,15 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                           const isFull = !primary.farmDepleted && farmRem >= farmMax;
                           const blockedByOtherAction =
                             hasAnyBuildingAction && !isReseeding;
-                          const reseedProgress = primary.reseeding
+                          const reseedProgress = primary.sowing
                             ? 1 -
-                              primary.reseeding.remainingSec /
-                                Math.max(0.1, primary.reseeding.totalSec)
-                            : undefined;
+                              primary.sowing.remainingSec /
+                                Math.max(0.1, primary.sowing.totalSec)
+                            : primary.reseeding
+                              ? 1 -
+                                primary.reseeding.remainingSec /
+                                  Math.max(0.1, primary.reseeding.totalSec)
+                              : undefined;
 
                           return (
                             <CossacksIconTile
@@ -2190,22 +2207,25 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                 title: 'ხელახლა დათესვა',
                                 subtitle: `მარაგი: ${farmRem} / ${Math.round(farmMax)} საჭმელი`,
                                 description:
-                                  'გამოფიტულ ან ნაწილობრივ ათვისებულ ფერმას ხელახლა თესავს და აღადგენს მოსავლის სრულ მარაგს.',
+                                  'გამოფიტულ ან ნაწილობრივ ათვისებულ ფერმას ხელახლა თესავს და აღადგენს მოსავლის სრულ მარაგს. გამოფიტვისას გლეხიც ავტომატურად დათესავს.',
                                 costs: reseedCostItems,
                                 stats: [
-                                  { label: 'დათესვის დრო', value: `${reseedSec}წმ` },
+                                  { label: 'მუშის დათესვა', value: `${sowSec}წმ` },
+                                  { label: 'მოსავლის გაზრდა', value: `${reseedSec}წმ` },
                                   {
                                     label: 'აღდგენადი მარაგი',
                                     value: `${Math.round(farmMax)} საჭმელი`,
                                   },
                                 ],
-                                statusTag: primary.reseeding
-                                  ? `ითესება (${Math.max(0, primary.reseeding.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით / დაჭერით გაუქმება`
-                                  : primary.farmDepleted
-                                    ? 'გამოფიტულია — დათესე!'
-                                    : isFull
-                                      ? 'მოსავალი სავსეა'
-                                      : null,
+                                statusTag: primary.sowing
+                                  ? `გლეხი თესავს (${Math.max(0, primary.sowing.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით გაუქმება`
+                                  : primary.reseeding
+                                    ? `მოსავალი იზრდება (${Math.max(0, primary.reseeding.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით გაუქმება`
+                                    : primary.farmDepleted
+                                      ? 'გამოფიტულია — დათესე!'
+                                      : isFull
+                                        ? 'მოსავალი სავსეა'
+                                        : null,
                                 warning: blockedByOtherAction
                                   ? busyActionText
                                   : !isFull && !isReseeding && !canAffordReseed

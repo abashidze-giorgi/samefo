@@ -467,13 +467,14 @@ export function resolveBuildingSpriteState(
     | 'maxHp'
     | 'farmDepleted'
     | 'reseeding'
+    | 'sowing'
     | 'upgrading'
     | 'researching'
     | 'trainingQueue'
   >,
 ): BuildingSpriteState {
   if (!ent.completed) return 'constructing';
-  if (ent.moduleId === 'farm' && ent.farmDepleted && !ent.reseeding) {
+  if (ent.moduleId === 'farm' && ent.farmDepleted && !ent.reseeding && !ent.sowing) {
     return 'fallow';
   }
   const hpRatio = ent.hp / Math.max(1, ent.maxHp);
@@ -483,7 +484,8 @@ export function resolveBuildingSpriteState(
     (ent.trainingQueue && ent.trainingQueue.length > 0) ||
     ent.researching != null ||
     ent.upgrading != null ||
-    ent.reseeding != null
+    ent.reseeding != null ||
+    ent.sowing != null
   ) {
     return 'working';
   }
@@ -505,9 +507,11 @@ export function resolveUnitSpriteState(
     | 'targetEntityId'
     | 'attackCooldown'
     | 'buildTargetId'
+    | 'buildBridgeTargetId'
     | 'repairTargetId'
     | 'gatherTile'
     | 'gatherFarmId'
+    | 'sowFarmTargetId'
     | 'targetX'
     | 'targetY'
     | 'dropoffTargetId'
@@ -519,9 +523,11 @@ export function resolveUnitSpriteState(
   }
   if (
     ent.buildTargetId != null ||
+    ent.buildBridgeTargetId != null ||
     ent.repairTargetId != null ||
     ent.gatherTile != null ||
-    ent.gatherFarmId != null
+    ent.gatherFarmId != null ||
+    ent.sowFarmTargetId != null
   ) {
     return 'work';
   }
@@ -538,8 +544,9 @@ export function resolveUnitSpriteState(
 /**
  * Determines the specific action sub-state of a unit:
  *   - When state === 'work' (worker):
- *     • buildTargetId != null  -> 'build'
+ *     • buildTargetId / buildBridgeTargetId != null -> 'build'
  *     • repairTargetId != null -> 'repair'
+ *     • sowFarmTargetId != null -> 'seed'
  *     • gatherFarmId != null   -> 'seed' (if farm is reseeding) or 'harvest'
  *     • gatherTile != null     -> 'mine_stone' (if quarry) or 'chop_wood' (if forest)
  *   - When state === 'attack':
@@ -557,9 +564,11 @@ export function resolveUnitActionSubState(
     | 'targetEntityId'
     | 'attackCooldown'
     | 'buildTargetId'
+    | 'buildBridgeTargetId'
     | 'repairTargetId'
     | 'gatherTile'
     | 'gatherFarmId'
+    | 'sowFarmTargetId'
     | 'targetX'
     | 'targetY'
     | 'dropoffTargetId'
@@ -572,8 +581,9 @@ export function resolveUnitActionSubState(
   const primary = resolveUnitSpriteState(ent);
 
   if (primary === 'work') {
-    if (ent.buildTargetId != null) return 'build';
+    if (ent.buildTargetId != null || ent.buildBridgeTargetId != null) return 'build';
     if (ent.repairTargetId != null) return 'repair';
+    if (ent.sowFarmTargetId != null) return 'seed';
     if (ent.gatherFarmId != null) {
       return context?.targetFarmReseeding ? 'seed' : 'harvest';
     }
