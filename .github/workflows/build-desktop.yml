@@ -32,13 +32,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
@@ -50,7 +49,7 @@ jobs:
         run: npm run desktop:build
 
       - name: Package Windows .exe installer and portable build
-        run: npm run desktop:dist:win
+        run: npx electron-builder --win --publish never
 
       - name: Resolve release tag
         id: release_tag
@@ -65,13 +64,13 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Upload Windows .exe artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Feodalebi-Windows-Installer
           path: |
             release/*.exe
             release/*.blockmap
-            release/latest.yml
+            release/*.yml
           if-no-files-found: error
 
       - name: Publish .exe to GitHub Release
@@ -83,7 +82,7 @@ jobs:
           make_latest: true
           files: |
             release/*.exe
-            release/latest.yml
+            release/*.yml
 
   build-macos-linux:
     name: Build ${{ matrix.os }}
@@ -94,22 +93,21 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            script: desktop:dist:mac
+            builder_flag: --mac
             artifact_name: Feodalebi-macOS
             pattern: release/*.dmg
           - os: ubuntu-latest
-            script: desktop:dist:linux
+            builder_flag: --linux
             artifact_name: Feodalebi-Linux
             pattern: release/*.AppImage
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
@@ -118,10 +116,10 @@ jobs:
         run: npm run desktop:setup
 
       - name: Build & Package
-        run: npm run ${{ matrix.script }}
+        run: npm run desktop:build && npx electron-builder ${{ matrix.builder_flag }} --publish never
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.pattern }}

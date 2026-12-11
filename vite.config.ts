@@ -8,7 +8,18 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 const GITHUB_RAW_BASE =
   'https://raw.githubusercontent.com/abashidze-giorgi/samefo/main';
-const BASE_SEMVER = '2.1.0';
+const BASE_SEMVER: string = (() => {
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8'),
+    ) as { version?: string };
+    return typeof pkg.version === 'string' && pkg.version.trim()
+      ? pkg.version.trim()
+      : '2.1.0';
+  } catch {
+    return '2.1.0';
+  }
+})();
 
 interface GeneratedAssetEntry {
   id: string;
