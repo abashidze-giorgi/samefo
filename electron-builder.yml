@@ -24,6 +24,10 @@ files:
 asar: true
 asarUnpack:
   - dist-electron/serverWorker.cjs
+publish:
+  - provider: github
+    owner: abashidze-giorgi
+    repo: samefo
 win:
   icon: public/pwa-512x512.png
   target:
@@ -35,9 +39,10 @@ win:
         - x64
   artifactName: "${productName}-${version}-win-${arch}-${target}.${ext}"
 nsis:
-  oneClick: false
+  oneClick: true
   perMachine: false
-  allowToChangeInstallationDirectory: true
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Feodalebi

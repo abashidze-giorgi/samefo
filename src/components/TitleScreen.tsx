@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   Shield,
@@ -9,6 +9,8 @@ import {
   RefreshCw,
   Download,
   HardDrive,
+  Monitor,
+  CheckCircle2,
 } from 'lucide-react';
 import { GameParameters } from '../core/types.ts';
 import { APP_BUILD_ID } from '../core/buildInfo.ts';
@@ -19,6 +21,12 @@ import {
 } from '../game/assetDownloader.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { isDesktopApp } from '../desktop/desktopBridge.ts';
+import {
+  fetchLatestDesktopRelease,
+  GITHUB_RELEASES_PAGE_URL,
+  triggerDirectExeDownload,
+  type DesktopReleaseInfo,
+} from '../desktop/releaseInfo.ts';
 
 interface TitleScreenProps {
   user: User | null;
@@ -58,7 +66,32 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onEnterEditor,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
-  const { isInstallable, isStandalone, install } = usePWAInstall();
+  const { isInstallable, isStandalone, isWindows, install } = usePWAInstall();
+  const [winRelease, setWinRelease] = useState<DesktopReleaseInfo | null>(null);
+  const [exeStarted, setExeStarted] = useState(false);
+
+  const showWindowsDesktopDownload = isWindows && !isDesktopApp();
+
+  useEffect(() => {
+    if (!showWindowsDesktopDownload) return;
+    let active = true;
+    void fetchLatestDesktopRelease().then((info) => {
+      if (active) setWinRelease(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, [showWindowsDesktopDownload]);
+
+  const handleWindowsExeDownload = () => {
+    if (winRelease?.windowsInstallerUrl) {
+      const ok = triggerDirectExeDownload(
+        winRelease.windowsInstallerUrl,
+        winRelease.windowsInstallerName,
+      );
+      if (ok) setExeStarted(true);
+    }
+  };
 
   const cachedSizeLabel = cacheStats
     ? formatBytesHuman(cacheStats.totalBytes)
@@ -237,17 +270,62 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </div>
           )}
 
-          {!isDesktopApp() && !isStandalone && isInstallable && (
-            <div className="pt-3 border-t border-[#DAC8A8]/15">
-              <button
-                type="button"
-                onClick={() => void install()}
-                className="w-full min-h-[44px] py-2.5 px-4 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/40 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-[#C89B3C] shrink-0" />
-                <span>აპლიკაციის დაინსტალება</span>
-              </button>
+          {showWindowsDesktopDownload ? (
+            <div className="pt-3 border-t border-[#DAC8A8]/15 space-y-2">
+              {winRelease?.available && winRelease.windowsInstallerUrl ? (
+                <button
+                  type="button"
+                  onClick={handleWindowsExeDownload}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/45 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Monitor className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                  <span>
+                    {isStandalone
+                      ? 'გადადი სრულ Windows აპზე (.exe)'
+                      : 'ჩამოტვირთე Windows (.exe)'}
+                  </span>
+                </button>
+              ) : (
+                <a
+                  href={winRelease?.releasesPageUrl || GITHUB_RELEASES_PAGE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/40 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <Monitor className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                  <span>Windows დესკტოპ ვერსია (GitHub)</span>
+                </a>
+              )}
+              {exeStarted ? (
+                <div className="flex items-center justify-center gap-1.5 text-[11px] text-[#C89B3C]">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>გახსენით ჩამოტვირთული .exe — ავტომატურად დაყენდება</span>
+                </div>
+              ) : winRelease?.version ? (
+                <div className="text-[11px] text-[#B8AA92] text-center font-numeric">
+                  v{winRelease.version}
+                  {winRelease.windowsInstallerSize
+                    ? ` · ${formatBytesHuman(winRelease.windowsInstallerSize)}`
+                    : ''}
+                  {' · მყარი დისკი და ავტო-განახლება'}
+                </div>
+              ) : null}
             </div>
+          ) : (
+            !isDesktopApp() &&
+            !isStandalone &&
+            isInstallable && (
+              <div className="pt-3 border-t border-[#DAC8A8]/15">
+                <button
+                  type="button"
+                  onClick={() => void install()}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/40 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                  <span>აპლიკაციის დაინსტალება</span>
+                </button>
+              </div>
+            )
           )}
         </div>
       </div>

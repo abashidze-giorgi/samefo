@@ -1,7 +1,24 @@
-import React, { useState } from 'react';
-import { Download, Share, PlusSquare, ShieldCheck, CheckCircle2, MoreVertical } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Download,
+  Share,
+  PlusSquare,
+  ShieldCheck,
+  CheckCircle2,
+  MoreVertical,
+  Monitor,
+  ExternalLink,
+  RefreshCw,
+} from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { isDesktopApp } from '../desktop/desktopBridge.ts';
+import {
+  fetchLatestDesktopRelease,
+  GITHUB_RELEASES_PAGE_URL,
+  triggerDirectExeDownload,
+  type DesktopReleaseInfo,
+} from '../desktop/releaseInfo.ts';
+import { formatBytesHuman } from '../game/assetDownloader.ts';
 
 interface InstallPromptGateProps {
   isAdmin: boolean;
@@ -21,6 +38,7 @@ export const InstallPromptGate: React.FC<InstallPromptGateProps> = ({
     isStandalone,
     justInstalled,
     isIOS,
+    isWindows,
     isDevOrPreview,
     install,
   } = usePWAInstall();
@@ -29,8 +47,31 @@ export const InstallPromptGate: React.FC<InstallPromptGateProps> = ({
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminDeniedNote, setAdminDeniedNote] = useState<string | null>(null);
 
+  const [releaseInfo, setReleaseInfo] = useState<DesktopReleaseInfo | null>(null);
+  const [releaseLoading, setReleaseLoading] = useState(false);
+  const [exeDownloadStarted, setExeDownloadStarted] = useState(false);
+
+  const shouldShowGate =
+    !isDesktopApp() && !isStandalone && !isDevOrPreview && !isAdmin;
+
+  useEffect(() => {
+    if (!shouldShowGate || !isWindows) return;
+    let active = true;
+    setReleaseLoading(true);
+    void fetchLatestDesktopRelease()
+      .then((info) => {
+        if (active) setReleaseInfo(info);
+      })
+      .finally(() => {
+        if (active) setReleaseLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [shouldShowGate, isWindows]);
+
   // Allow entry when running as Electron Desktop app, installed PWA, dev/preview host, or authenticated Admin
-  if (isDesktopApp() || isStandalone || isDevOrPreview || isAdmin) {
+  if (!shouldShowGate) {
     return <>{children}</>;
   }
 
@@ -38,6 +79,28 @@ export const InstallPromptGate: React.FC<InstallPromptGateProps> = ({
     const outcome = await install();
     if (outcome === 'unavailable') {
       setShowManualSteps(true);
+    }
+  };
+
+  const handleWindowsExeDownload = () => {
+    const url = releaseInfo?.windowsInstallerUrl;
+    if (!url) return;
+    const triggered = triggerDirectExeDownload(
+      url,
+      releaseInfo?.windowsInstallerName,
+    );
+    if (triggered) {
+      setExeDownloadStarted(true);
+    }
+  };
+
+  const handleRefreshRelease = async () => {
+    setReleaseLoading(true);
+    try {
+      const info = await fetchLatestDesktopRelease(true);
+      setReleaseInfo(info);
+    } finally {
+      setReleaseLoading(false);
     }
   };
 
@@ -52,6 +115,11 @@ export const InstallPromptGate: React.FC<InstallPromptGateProps> = ({
       setAdminBusy(false);
     }
   };
+
+  const releaseSizeLabel =
+    releaseInfo?.windowsInstallerSize && releaseInfo.windowsInstallerSize > 0
+      ? formatBytesHuman(releaseInfo.windowsInstallerSize)
+      : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1B241E] text-[#F2E9D8] p-4 sm:p-6 overflow-y-auto">
@@ -82,8 +150,9 @@ export const InstallPromptGate: React.FC<InstallPromptGateProps> = ({
               ფეოდალები
             </h1>
             <p className="text-sm text-[#D6C9B4] leading-relaxed">
-              თამაშის გასაშვებად და სპრაიტების, აუდიოსა და კონფიგურაციების
-              მოწყობილობაზე შესანახად დააინსტალირეთ აპლიკაცია.
+              {isWindows
+                ? 'ჩამოტვირთეთ Windows-ის სრულფასოვანი დესკტოპ აპლიკაცია — მყარი დისკის შენახვით, GPU აჩქარებით და ავტომატური განახლებით.'
+                : 'თამაშის გასაშვებად და სპრაიტების, აუდიოსა და კონფიგურაციების მოწყობილობაზე შესანახად დააინსტალირეთ აპლიკაცია.'}
             </p>
           </div>
         </div>
@@ -100,6 +169,113 @@ export const InstallPromptGate: React.FC<InstallPromptGateProps> = ({
               დახურეთ ეს ბრაუზერის ფანჯარა და გახსენით „ფეოდალები“ პირდაპირ
               მოწყობილობის მთავარი ეკრანიდან.
             </p>
+          </div>
+        ) : isWindows ? (
+          <div className="space-y-4">
+            {exeDownloadStarted ? (
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-center gap-2 text-[#C89B3C] font-semibold text-sm">
+                  <CheckCircle2 className="w-5 h-5 shrink-0" />
+                  <span>ჩამოტვირთვა დაწყებულია</span>
+                </div>
+                <ol className="space-y-2 text-xs text-[#D6C9B4] leading-relaxed">
+                  <li>
+                    <strong className="text-[#F2E9D8]">1.</strong> გახსენით
+                    ჩამოტვირთული ფაილი{' '}
+                    <span className="font-numeric text-[#F2E9D8]">
+                      {releaseInfo?.windowsInstallerName ?? 'Feodalebi-Setup.exe'}
+                    </span>{' '}
+                    ბრაუზერის ჩამოტვირთვებიდან.
+                  </li>
+                  <li>
+                    <strong className="text-[#F2E9D8]">2.</strong> ინსტალერი
+                    წამებში დააყენებს და ავტომატურად გახსნის თამაშს. შემდეგი
+                    განახლებები აპის შიგნით ავტომატურად ჩამოიტვირთება.
+                  </li>
+                </ol>
+                <button
+                  type="button"
+                  onClick={handleWindowsExeDownload}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/40 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                  <span>ხელახლა ჩამოტვირთვა</span>
+                </button>
+              </div>
+            ) : releaseInfo?.available && releaseInfo.windowsInstallerUrl ? (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={handleWindowsExeDownload}
+                  className="w-full min-h-[48px] py-3 px-5 rounded-lg bg-[#9E2A2B] hover:bg-[#B43435] active:scale-[0.98] text-[#F2E9D8] font-semibold text-sm flex items-center justify-center gap-2.5 transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <Monitor className="w-4 h-4 shrink-0" />
+                  <span>ჩამოტვირთე Windows (.exe)</span>
+                </button>
+
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-[#B8AA92] font-numeric">
+                  <span>Windows 10/11 64-bit</span>
+                  {releaseInfo.version && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>v{releaseInfo.version}</span>
+                    </>
+                  )}
+                  {releaseSizeLabel && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{releaseSizeLabel}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <a
+                  href={releaseInfo?.releasesPageUrl || GITHUB_RELEASES_PAGE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[48px] py-3 px-5 rounded-lg bg-[#9E2A2B] hover:bg-[#B43435] text-[#F2E9D8] font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                  <span>
+                    {releaseLoading
+                      ? 'უახლესი ვერსიის შემოწმება...'
+                      : 'გახსენი GitHub Releases (.exe)'}
+                  </span>
+                </a>
+
+                <div className="text-xs text-[#B8AA92] text-center leading-relaxed">
+                  {releaseLoading
+                    ? 'ვამოწმებთ GitHub-ზე ატვირთულ Windows ინსტალერს...'
+                    : 'პირველი Windows .exe რელიზი ჯერ არ არის გამოქვეყნებული GitHub Releases-ზე.'}
+                </div>
+
+                <div className="flex items-center justify-center gap-4 pt-1">
+                  <button
+                    type="button"
+                    disabled={releaseLoading}
+                    onClick={() => void handleRefreshRelease()}
+                    className="inline-flex items-center gap-1.5 text-xs text-[#C89B3C] hover:text-[#F2E9D8] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 shrink-0 ${releaseLoading ? 'animate-spin' : ''}`}
+                    />
+                    <span>ხელახლა შემოწმება</span>
+                  </button>
+                  {isInstallable && (
+                    <button
+                      type="button"
+                      onClick={() => void handleInstallClick()}
+                      className="inline-flex items-center gap-1.5 text-xs text-[#D6C9B4] hover:text-[#F2E9D8] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>დროებითი ბრაუზერის აპი</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         ) : isIOS ? (
           <div className="space-y-3 text-sm text-[#D6C9B4]">

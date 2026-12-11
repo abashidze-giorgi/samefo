@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Cpu,
+  Download,
   FileCode2,
   Film,
   FolderInput,
@@ -30,6 +31,7 @@ import {
   saveHardwareSettings,
 } from '../desktop/desktopBridge.ts';
 import type {
+  DesktopAutoUpdateState,
   DesktopHardwareSettings,
   DesktopRenderQuality,
   DesktopSystemInfo,
@@ -87,6 +89,8 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
   );
   const [systemInfo, setSystemInfo] = useState<DesktopSystemInfo | null>(null);
   const [requiresRestart, setRequiresRestart] = useState(false);
+  const [desktopUpdate, setDesktopUpdate] =
+    useState<DesktopAutoUpdateState | null>(null);
 
   const gpuName = useMemo(() => detectGpuRendererName(), []);
 
@@ -99,7 +103,10 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
     void loadHardwareSettings().then(setHwSettings);
     if (desktop) {
       void desktop.getSystemInfo().then(setSystemInfo).catch(() => {});
+      void desktop.getAutoUpdateState().then(setDesktopUpdate).catch(() => {});
+      return desktop.onAutoUpdateState(setDesktopUpdate);
     }
+    return undefined;
   }, [open, desktop]);
 
   if (!open) return null;
@@ -717,6 +724,77 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
                       </>
                     )}
                   </button>
+
+                  {/* Native GitHub Releases Auto-Updater Control */}
+                  <div className="border-t border-[#DAC8A8]/15 pt-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[#F2E9D8]">
+                        დესკტოპის ავტო-განახლება (GitHub)
+                      </span>
+                      <span className="font-numeric text-[#B8AA92]">
+                        v{desktopUpdate?.currentVersion ?? systemInfo?.appVersion ?? '2.1.0'}
+                      </span>
+                    </div>
+
+                    {desktopUpdate?.status === 'downloading' ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-[#C89B3C] font-numeric">
+                          <span>
+                            იტვირთება v{desktopUpdate.latestVersion}...
+                          </span>
+                          <span>{Math.round(desktopUpdate.downloadPercent)}%</span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[#1B241E] overflow-hidden">
+                          <div
+                            className="h-full bg-[#C89B3C] transition-all duration-200"
+                            style={{
+                              width: `${Math.max(4, Math.min(100, desktopUpdate.downloadPercent))}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : desktopUpdate?.status === 'downloaded' ? (
+                      <button
+                        type="button"
+                        onClick={() => void desktop.installDownloadedUpdate()}
+                        className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-[#9E2A2B] hover:bg-[#B43435] border border-[#C89B3C]/50 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Download className="w-4 h-4 shrink-0" />
+                        <span>
+                          განახლება და გადატვირთვა (v{desktopUpdate.latestVersion})
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={
+                          desktopUpdate?.status === 'checking' ||
+                          desktopUpdate?.status === 'installing'
+                        }
+                        onClick={() => void desktop.checkDesktopUpdate()}
+                        className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/35 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 text-[#C89B3C] shrink-0 ${
+                            desktopUpdate?.status === 'checking' ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>
+                          {desktopUpdate?.status === 'checking'
+                            ? 'შემოწმება GitHub-ზე...'
+                            : desktopUpdate?.status === 'up-to-date'
+                              ? 'უახლესი ვერსიაა (ხელახლა შემოწმება)'
+                              : 'შეამოწმე აპლიკაციის განახლება'}
+                        </span>
+                      </button>
+                    )}
+
+                    {desktopUpdate?.error && (
+                      <p className="text-[11px] text-[#F4B4B4]">
+                        {desktopUpdate.error}
+                      </p>
+                    )}
+                  </div>
                 </div>
               )}
             </>

@@ -30,6 +30,20 @@ function detectIOS(): boolean {
   return isClassicIOS || isIPadOS;
 }
 
+function detectWindows(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = window.navigator as Navigator & {
+    userAgentData?: { platform?: string };
+  };
+  const uaPlatform = nav.userAgentData?.platform?.toLowerCase() ?? '';
+  if (uaPlatform) {
+    return uaPlatform.includes('win');
+  }
+  const ua = nav.userAgent.toLowerCase();
+  const platform = (nav.platform || '').toLowerCase();
+  return ua.includes('windows') || platform.includes('win');
+}
+
 function detectDevOrPreview(): boolean {
   if (typeof window === 'undefined') return false;
   const host = window.location.hostname.toLowerCase();
@@ -64,6 +78,7 @@ export function usePWAInstall() {
   );
   const [justInstalled, setJustInstalled] = useState<boolean>(false);
   const [isIOS] = useState<boolean>(() => detectIOS());
+  const [isWindows] = useState<boolean>(() => detectWindows());
   const [isDevOrPreview] = useState<boolean>(() => detectDevOrPreview());
 
   useEffect(() => {
@@ -146,6 +161,7 @@ export function usePWAInstall() {
     isStandalone,
     justInstalled,
     isIOS,
+    isWindows,
     isDevOrPreview,
     install,
   };

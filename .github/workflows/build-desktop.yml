@@ -3,6 +3,14 @@ name: Build Feodalebi Desktop Installer (.exe)
 on:
   workflow_dispatch:
     inputs:
+      publish_release:
+        description: 'Publish .exe to GitHub Releases immediately (enables 1-click download & auto-update)'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
       build_all_os:
         description: 'Build macOS and Linux in addition to Windows .exe'
         required: false
@@ -20,7 +28,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Windows (.exe NSIS + Portable)
+    name: Windows (.exe One-Click NSIS + Portable)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -44,6 +52,18 @@ jobs:
       - name: Package Windows .exe installer and portable build
         run: npm run desktop:dist:win
 
+      - name: Resolve release tag
+        id: release_tag
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+            $tag = "v$($pkg.version)"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Upload Windows .exe artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -51,14 +71,19 @@ jobs:
           path: |
             release/*.exe
             release/*.blockmap
+            release/latest.yml
           if-no-files-found: error
 
-      - name: Attach .exe to GitHub Release (on v* tag)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish .exe to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          name: Feodalebi ${{ steps.release_tag.outputs.tag }}
+          make_latest: true
           files: |
             release/*.exe
+            release/latest.yml
 
   build-macos-linux:
     name: Build ${{ matrix.os }}

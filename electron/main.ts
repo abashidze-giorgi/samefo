@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { DesktopDiskManager } from './diskManager.ts';
+import { DesktopAutoUpdater } from './autoUpdater.ts';
 import type {
   DesktopChooseDataDirResult,
   DesktopHardwareSettings,
@@ -19,6 +20,13 @@ const diskManager = new DesktopDiskManager(
   app.getPath('userData'),
   app.getPath('documents'),
 );
+const autoUpdater = new DesktopAutoUpdater({
+  currentVersion: app.getVersion(),
+  tempRootDir: app.getPath('temp'),
+  onQuitForInstall: () => {
+    app.quit();
+  },
+});
 let currentSettings: DesktopHardwareSettings = diskManager.readHardwareSettingsSync();
 const hardwareAccelerationAtLaunch = currentSettings.hardwareAcceleration;
 
@@ -313,6 +321,18 @@ function registerIpcHandlers(): void {
     app.exit(0);
   });
 
+  ipcMain.handle('feodalebi:getAutoUpdateState', () => {
+    return autoUpdater.getState();
+  });
+
+  ipcMain.handle('feodalebi:checkDesktopUpdate', () => {
+    return autoUpdater.checkAndDownloadUpdate();
+  });
+
+  ipcMain.handle('feodalebi:installDownloadedUpdate', () => {
+    return autoUpdater.installDownloadedUpdate();
+  });
+
   ipcMain.handle(
     'feodalebi:writeAsset',
     (_evt, relPath: string, bytes: Uint8Array) => {
@@ -387,9 +407,15 @@ app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   registerIpcHandlers();
+  autoUpdater.subscribe((state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('feodalebi:autoUpdateState', state);
+    }
+  });
   try {
     const serverUrl = await startEmbeddedSimulationWorker();
     mainWindow = createMainWindow(serverUrl);
+    autoUpdater.startAutoChecks(app.isPackaged);
   } catch (err) {
     dialog.showErrorBox(
       'ფეოდალები — გაშვების შეცდომა',
@@ -412,6 +438,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  autoUpdater.stopAutoChecks();
   if (serverWorker) {
     try {
       serverWorker.postMessage({ type: 'shutdown' });

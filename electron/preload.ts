@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  DesktopAutoUpdateState,
   DesktopHardwareSettings,
   DesktopManifestState,
   FeodalebiDesktopBridge,
@@ -17,6 +18,20 @@ const bridge: FeodalebiDesktopBridge = {
     ipcRenderer.invoke('feodalebi:updateHardwareSettings', partial),
   toggleFullscreen: () => ipcRenderer.invoke('feodalebi:toggleFullscreen'),
   relaunchApp: () => ipcRenderer.invoke('feodalebi:relaunchApp'),
+
+  getAutoUpdateState: () => ipcRenderer.invoke('feodalebi:getAutoUpdateState'),
+  checkDesktopUpdate: () => ipcRenderer.invoke('feodalebi:checkDesktopUpdate'),
+  installDownloadedUpdate: () =>
+    ipcRenderer.invoke('feodalebi:installDownloadedUpdate'),
+  onAutoUpdateState: (listener: (state: DesktopAutoUpdateState) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, state: DesktopAutoUpdateState) => {
+      listener(state);
+    };
+    ipcRenderer.on('feodalebi:autoUpdateState', wrapped);
+    return () => {
+      ipcRenderer.removeListener('feodalebi:autoUpdateState', wrapped);
+    };
+  },
 
   writeAsset: (relPath: string, bytes: Uint8Array) =>
     ipcRenderer.invoke('feodalebi:writeAsset', relPath, bytes),

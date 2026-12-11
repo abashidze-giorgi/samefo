@@ -33,6 +33,12 @@ import {
   verifyFirebaseIdToken,
   verifySignedEstateSnapshot,
 } from './src/server/estateSecurity.ts';
+import {
+  GITHUB_RELEASES_API_LATEST,
+  GITHUB_RELEASES_API_LIST,
+  parseGitHubReleaseToDesktopInfo,
+  type GitHubReleaseRaw,
+} from './src/desktop/releaseInfo.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
@@ -136,7 +142,80 @@ app.get('/api/version', (_req, res) => {
   });
 });
 
+// REST API: Cached latest Windows Desktop .exe release metadata from GitHub Releases
+let desktopReleaseCache: {
+  fetchedAt: number;
+  data: ReturnType<typeof parseGitHubReleaseToDesktopInfo>;
+} | null = null;
+const DESKTOP_RELEASE_CACHE_TTL_MS = 5 * 60 * 1000;
 
+async function resolveLatestDesktopReleaseFromGitHub() {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'feodalebi-rts-server',
+  };
+  const ghToken = process.env.GITHUB_TOKEN?.trim();
+  if (ghToken) {
+    headers.Authorization = `Bearer ${ghToken}`;
+  }
+
+  try {
+    const latestRes = await fetch(GITHUB_RELEASES_API_LATEST, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (latestRes.ok) {
+      const parsed = parseGitHubReleaseToDesktopInfo(
+        (await latestRes.json()) as GitHubReleaseRaw,
+      );
+      if (parsed.available) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fall back to release list check below
+  }
+
+  try {
+    const listRes = await fetch(GITHUB_RELEASES_API_LIST, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (listRes.ok) {
+      const releases = (await listRes.json()) as GitHubReleaseRaw[];
+      if (Array.isArray(releases)) {
+        for (const rel of releases) {
+          const parsed = parseGitHubReleaseToDesktopInfo(rel);
+          if (parsed.available) {
+            return parsed;
+          }
+        }
+      }
+    }
+  } catch {
+    // Offline or GitHub API unreachable
+  }
+
+  return parseGitHubReleaseToDesktopInfo(null);
+}
+
+app.get('/api/desktop-release', async (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=120');
+  const force = req.query.force === '1';
+  const now = Date.now();
+  if (
+    !force &&
+    desktopReleaseCache &&
+    now - desktopReleaseCache.fetchedAt < DESKTOP_RELEASE_CACHE_TTL_MS
+  ) {
+    res.json(desktopReleaseCache.data);
+    return;
+  }
+
+  const data = await resolveLatestDesktopReleaseFromGitHub();
+  desktopReleaseCache = { fetchedAt: now, data };
+  res.json(data);
+});
 
 // REST API: Active rooms summary (online/raid indicators)
 app.get('/api/sectors/live', (_req, res) => {

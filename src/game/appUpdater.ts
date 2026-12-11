@@ -1,5 +1,6 @@
 import { registerSW } from 'virtual:pwa-register';
 import { APP_BUILD_ID } from '../core/buildInfo.ts';
+import { isDesktopApp } from '../desktop/desktopBridge.ts';
 
 export interface AppUpdateState {
   updateAvailable: boolean;
@@ -122,7 +123,7 @@ export async function applyAppUpdate(): Promise<void> {
 }
 
 export async function checkServerBuildVersion(force = false): Promise<void> {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isDesktopApp()) return;
   const now = Date.now();
   if (!force && now - lastVersionCheckMs < 40_000) return;
   lastVersionCheckMs = now;
@@ -170,6 +171,11 @@ export async function checkServerBuildVersion(force = false): Promise<void> {
 export function initAppUpdater(): void {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
+
+  // Electron Desktop app uses its native GitHub Releases .exe auto-updater instead of browser SW
+  if (isDesktopApp()) {
+    return;
+  }
 
   if (import.meta.env.PROD) {
     const hadController =

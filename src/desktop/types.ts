@@ -87,6 +87,28 @@ export interface DesktopManifestState {
   files: Record<string, DesktopStoredFileMeta>;
 }
 
+export type DesktopAutoUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'downloading'
+  | 'downloaded'
+  | 'installing'
+  | 'error';
+
+export interface DesktopAutoUpdateState {
+  status: DesktopAutoUpdateStatus;
+  currentVersion: string;
+  latestVersion: string | null;
+  downloadPercent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  installerPath: string | null;
+  releaseUrl: string | null;
+  error: string | null;
+  checkedAt: number | null;
+}
+
 export interface FeodalebiDesktopBridge {
   readonly isDesktop: true;
   getSystemInfo(): Promise<DesktopSystemInfo>;
@@ -102,6 +124,12 @@ export interface FeodalebiDesktopBridge {
   }>;
   toggleFullscreen(): Promise<boolean>;
   relaunchApp(): Promise<void>;
+
+  // Native GitHub Releases Desktop Auto-Updater
+  getAutoUpdateState(): Promise<DesktopAutoUpdateState>;
+  checkDesktopUpdate(): Promise<DesktopAutoUpdateState>;
+  installDownloadedUpdate(): Promise<{ ok: boolean; error?: string }>;
+  onAutoUpdateState(listener: (state: DesktopAutoUpdateState) => void): () => void;
 
   // Hard-disk game assets (assets/)
   writeAsset(
