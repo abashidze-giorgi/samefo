@@ -1,12 +1,12 @@
 {
-  "version": "2.1.0-d81ecaf7",
-  "buildId": "2.1.0-f924cc73",
-  "baseVersion": "2.1.0",
-  "buildTimestamp": 1796918704618,
+  "version": "2.1.6-02065219",
+  "buildId": "2.1.6-b305c6a3",
+  "baseVersion": "2.1.6",
+  "buildTimestamp": 1796998275702,
   "minClientVersion": "1.0.0",
   "githubBaseUrl": "https://raw.githubusercontent.com/abashidze-giorgi/samefo/main",
-  "totalBytes": 14793384,
-  "assetCount": 26,
+  "totalBytes": 21257819,
+  "assetCount": 45,
   "assets": [
     {
       "id": "sprite:adjara/buildings/academy/active/sprite.jpg",
@@ -177,12 +177,140 @@
       "hash": "c8b6bb8e9db0c4f2"
     },
     {
+      "id": "sprite:adjara/units/worker_female/walk/e/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/walk/e/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/walk/e/sprite.png",
+      "size": 320105,
+      "hash": "7128bbb6da7d4d0d"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/walk/n/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/walk/n/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/walk/n/sprite.png",
+      "size": 54812,
+      "hash": "380676165ddd2b70"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/walk/ne/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/walk/ne/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/walk/ne/sprite.png",
+      "size": 263566,
+      "hash": "02f46d6d6d69c790"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/walk/nw/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/walk/nw/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/walk/nw/sprite.png",
+      "size": 294752,
+      "hash": "5ed754daf95a9f72"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/walk/s/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/walk/s/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/walk/s/sprite.png",
+      "size": 102764,
+      "hash": "979ac6b859cc35f8"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/walk/se/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/walk/se/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/walk/se/sprite.png",
+      "size": 333806,
+      "hash": "f644976541b42125"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/walk/sw/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/walk/sw/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/walk/sw/sprite.png",
+      "size": 333878,
+      "hash": "7afbd9de88b2e45d"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/walk/w/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/walk/w/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/walk/w/sprite.png",
+      "size": 320037,
+      "hash": "db5341ce1d8a6ec1"
+    },
+    {
       "id": "sprite:adjara/units/worker_male/idle/sprite.jpg",
       "category": "image",
       "url": "/assets/sprites/adjara/units/worker_male/idle/sprite.jpg",
       "githubPath": "public/assets/sprites/adjara/units/worker_male/idle/sprite.jpg",
       "size": 306021,
       "hash": "7771f67f92f59db8"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/walk/e/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/walk/e/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/walk/e/sprite.png",
+      "size": 263041,
+      "hash": "7c7113b1e17ad8ab"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/walk/n/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/walk/n/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/walk/n/sprite.png",
+      "size": 60407,
+      "hash": "5c15871b533825ca"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/walk/ne/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/walk/ne/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/walk/ne/sprite.png",
+      "size": 276473,
+      "hash": "63d517889616ab35"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/walk/nw/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/walk/nw/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/walk/nw/sprite.png",
+      "size": 276359,
+      "hash": "e83879d6c8e3abec"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/walk/s/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/walk/s/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/walk/s/sprite.png",
+      "size": 97863,
+      "hash": "f2d2e592aed593d8"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/walk/se/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/walk/se/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/walk/se/sprite.png",
+      "size": 291366,
+      "hash": "afda5909917adfc1"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/walk/sw/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/walk/sw/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/walk/sw/sprite.png",
+      "size": 291620,
+      "hash": "37aa0aa0518903dd"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/walk/w/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/walk/w/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/walk/w/sprite.png",
+      "size": 263316,
+      "hash": "558a1ff3199a9b9c"
     },
     {
       "id": "image:adjara_landscape_concept_1796535406730.jpg",
@@ -209,12 +337,36 @@
       "hash": "619a11375a56472a"
     },
     {
+      "id": "image:river_bridge_scene_1796982168506.jpg",
+      "category": "image",
+      "url": "/src/assets/images/river_bridge_scene_1796982168506.jpg",
+      "githubPath": "src/assets/images/river_bridge_scene_1796982168506.jpg",
+      "size": 880959,
+      "hash": "8ae964f2548e211b"
+    },
+    {
+      "id": "image:stone_bridge_variants_1796982149525.jpg",
+      "category": "image",
+      "url": "/src/assets/images/stone_bridge_variants_1796982149525.jpg",
+      "githubPath": "src/assets/images/stone_bridge_variants_1796982149525.jpg",
+      "size": 862061,
+      "hash": "29a206cd7a7ff2b8"
+    },
+    {
+      "id": "image:wooden_bridge_variants_1796982147149.jpg",
+      "category": "image",
+      "url": "/src/assets/images/wooden_bridge_variants_1796982147149.jpg",
+      "githubPath": "src/assets/images/wooden_bridge_variants_1796982147149.jpg",
+      "size": 876023,
+      "hash": "bd51dcce7be1d3fe"
+    },
+    {
       "id": "config:game-parameters.json",
       "category": "config",
       "url": "/config/game-parameters.json",
       "githubPath": "config/game-parameters.json",
-      "size": 39608,
-      "hash": "5949fbcd7deb0619"
+      "size": 40835,
+      "hash": "0f2b5719621aff15"
     }
   ]
 }

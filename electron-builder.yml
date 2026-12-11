@@ -4,6 +4,7 @@ copyright: Copyright © 2026 Feodalebi
 directories:
   output: release
   buildResources: public
+npmRebuild: false
 files:
   - dist/**/*
   - dist-electron/**/*
@@ -12,67 +13,13 @@ files:
   - public/pwa-512x512.png
   - public/favicon.ico
   - package.json
-  - node_modules/express/**/*
-  - node_modules/ws/**/*
-  - node_modules/dotenv/**/*
-  - node_modules/firebase-admin/**/*
-  - node_modules/@google/genai/**/*
-  - node_modules/@firebase/**/*
-  - node_modules/@google-cloud/**/*
-  - node_modules/google-gax/**/*
-  - node_modules/body-parser/**/*
-  - node_modules/content-type/**/*
-  - node_modules/cookie/**/*
-  - node_modules/depd/**/*
-  - node_modules/destroy/**/*
-  - node_modules/ee-first/**/*
-  - node_modules/encodeurl/**/*
-  - node_modules/escape-html/**/*
-  - node_modules/etag/**/*
-  - node_modules/finalhandler/**/*
-  - node_modules/fresh/**/*
-  - node_modules/http-errors/**/*
-  - node_modules/iconv-lite/**/*
-  - node_modules/inherits/**/*
-  - node_modules/ipaddr.js/**/*
-  - node_modules/media-typer/**/*
-  - node_modules/merge-descriptors/**/*
-  - node_modules/methods/**/*
-  - node_modules/mime/**/*
-  - node_modules/mime-types/**/*
-  - node_modules/ms/**/*
-  - node_modules/negotiator/**/*
-  - node_modules/on-finished/**/*
-  - node_modules/parseurl/**/*
-  - node_modules/path-to-regexp/**/*
-  - node_modules/proxy-addr/**/*
-  - node_modules/qs/**/*
-  - node_modules/range-parser/**/*
-  - node_modules/raw-body/**/*
-  - node_modules/safe-buffer/**/*
-  - node_modules/safer-buffer/**/*
-  - node_modules/send/**/*
-  - node_modules/serve-static/**/*
-  - node_modules/setprototypeof/**/*
-  - node_modules/side-channel/**/*
-  - node_modules/statuses/**/*
-  - node_modules/toidentifier/**/*
-  - node_modules/type-is/**/*
-  - node_modules/undici/**/*
-  - node_modules/utils-merge/**/*
-  - node_modules/vary/**/*
-  - "!node_modules/vite/**"
-  - "!node_modules/vite-plugin-pwa/**"
-  - "!node_modules/eslint/**"
-  - "!node_modules/@firebase/eslint-plugin-security-rules/**"
-  - "!node_modules/typescript/**"
-  - "!node_modules/tsx/**"
-  - "!node_modules/@tailwindcss/**"
-  - "!node_modules/tailwindcss/**"
-  - "!node_modules/@vitejs/**"
+  - "!node_modules/**/*"
 asar: true
 asarUnpack:
+  - dist/**/*
   - dist-electron/serverWorker.cjs
+  - config/game-parameters.json
+  - firebase-applet-config.json
 publish:
   - provider: github
     owner: abashidze-giorgi

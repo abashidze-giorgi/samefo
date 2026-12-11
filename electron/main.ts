@@ -56,6 +56,13 @@ function resolveAppResourcesRoot(): string {
   return path.resolve(__dirname, '..');
 }
 
+function resolveUnpackedResourcesRoot(): string {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'app.asar.unpacked');
+  }
+  return path.resolve(__dirname, '..');
+}
+
 function startEmbeddedSimulationWorker(): Promise<string> {
   return new Promise((resolve, reject) => {
     const devExternalUrl = process.env.FEODALEBI_DESKTOP_DEV_URL?.trim();
@@ -66,15 +73,17 @@ function startEmbeddedSimulationWorker(): Promise<string> {
       return;
     }
 
-    const appRoot = resolveAppResourcesRoot();
-    const distDir = path.join(appRoot, 'dist');
-    const workerScriptPath = path.join(__dirname, 'serverWorker.cjs');
+    const unpackedRoot = resolveUnpackedResourcesRoot();
+    const distDir = path.join(unpackedRoot, 'dist');
+    const workerScriptPath = app.isPackaged
+      ? path.join(unpackedRoot, 'dist-electron', 'serverWorker.cjs')
+      : path.join(__dirname, 'serverWorker.cjs');
 
     const worker = new Worker(workerScriptPath, {
       workerData: {
         dataDir: diskManager.getDataDir(),
         distDir,
-        appRoot,
+        appRoot: unpackedRoot,
         preferredPort: Number(process.env.PORT) || 3000,
       },
     });
