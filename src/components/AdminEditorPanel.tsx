@@ -2000,6 +2000,81 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                     </div>
                   </div>
 
+                  {/* Section 1.5: Farm Economy & Sowing Parameters (only for Farm building) */}
+                  {selectedBuildingId === 'farm' && (
+                    <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                      <div>
+                        <div className="text-xs font-semibold text-[#FDBA74]">
+                          ფერმის ეკონომიკა და დათესვის პარამეტრები
+                        </div>
+                        <div className="text-[11px] text-[#8E8270]">
+                          სინქრონიზებულია „ლიმიტები“ ჩანართის ფერმის ეკონომიკის პარამეტრებთან.
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                        <NumberField
+                          label="ფერმის მარაგი"
+                          value={draft.mapGeneration.farmEconomy.initialFoodReserve}
+                          min={50}
+                          max={20000}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.mapGeneration.farmEconomy.initialFoodReserve = v;
+                            })
+                          }
+                        />
+                        <NumberField
+                          label="დათესვა (ხე)"
+                          value={draft.mapGeneration.farmEconomy.reseedWoodCost}
+                          min={0}
+                          max={2000}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.mapGeneration.farmEconomy.reseedWoodCost = v;
+                            })
+                          }
+                        />
+                        <NumberField
+                          label="მუშის დათესვის დრო (წმ)"
+                          value={draft.mapGeneration.farmEconomy.sowTimeSec ?? 3}
+                          min={0.5}
+                          max={60}
+                          step={0.5}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.mapGeneration.farmEconomy.sowTimeSec = v;
+                            })
+                          }
+                        />
+                        <NumberField
+                          label="მოსავლის გაზრდის დრო (წმ)"
+                          value={draft.mapGeneration.farmEconomy.reseedTimeSec}
+                          min={0.5}
+                          max={60}
+                          step={0.5}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.mapGeneration.farmEconomy.reseedTimeSec = v;
+                            })
+                          }
+                        />
+                        <NumberField
+                          label="ძებნის ინტერვალი (წმ)"
+                          value={
+                            draft.mapGeneration.farmEconomy.farmRetryIntervalSec ?? 5
+                          }
+                          min={1}
+                          max={60}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.mapGeneration.farmEconomy.farmRetryIntervalSec = v;
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {/* Section 2: Construction Cost */}
                   <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
                     <div className="text-xs font-semibold text-[#C89B3C]">
