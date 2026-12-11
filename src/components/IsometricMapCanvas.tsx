@@ -41,6 +41,12 @@ import {
   isValidBridgeBankTerrain,
   planBridgeBlueprint,
 } from '../core/map/bridges.ts';
+import {
+  getCachedHardwareSettings,
+  isDesktopApp,
+  resolveEffectiveDpr,
+  subscribeHardwareSettings,
+} from '../desktop/desktopBridge.ts';
 
 export type TouchInteractionMode = 'pan' | 'box' | 'order';
 
@@ -280,21 +286,44 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Render loop
+  const hardwareSettingsRef = useRef(getCachedHardwareSettings());
+  useEffect(() => {
+    return subscribeHardwareSettings((next) => {
+      hardwareSettingsRef.current = next;
+    });
+  }, []);
+
+  // Render loop (GPU-accelerated desynchronized canvas + live FPS cap & DPR quality control)
   useEffect(() => {
     let rafId = 0;
-    const draw = () => {
+    let lastPaintedMs = 0;
+    const useDesynchronized = isDesktopApp();
+
+    const draw = (nowMs: number) => {
+      rafId = requestAnimationFrame(draw);
+
+      const hw = hardwareSettingsRef.current;
+      if (hw.targetFps > 0 && lastPaintedMs > 0) {
+        const minIntervalMs = 1000 / hw.targetFps - 1.5;
+        if (nowMs - lastPaintedMs < minIntervalMs) {
+          return;
+        }
+      }
+      lastPaintedMs = nowMs;
+
       const canvas = canvasRef.current;
       if (canvas) {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        if (
-          canvas.width !== Math.floor(size.width * dpr) ||
-          canvas.height !== Math.floor(size.height * dpr)
-        ) {
-          canvas.width = Math.floor(size.width * dpr);
-          canvas.height = Math.floor(size.height * dpr);
+        const dpr = resolveEffectiveDpr(hw.renderQuality);
+        const targetW = Math.max(1, Math.floor(size.width * dpr));
+        const targetH = Math.max(1, Math.floor(size.height * dpr));
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
         }
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', {
+          alpha: false,
+          desynchronized: useDesynchronized,
+        });
         if (ctx) {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
@@ -580,8 +609,6 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           mctx.stroke();
         }
       }
-
-      rafId = requestAnimationFrame(draw);
     };
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);

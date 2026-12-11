@@ -24,6 +24,7 @@ import {
   loadAllGlobalSectorsFromFirestore,
   loadEstateFromBrowser,
   loadEstateFromFirestore,
+  loadEstateFromLocalDisk,
   loadLiveGameConfigFromFirestore,
   loadLocalLiveGameConfig,
   loadLocalUserProfile,
@@ -115,6 +116,7 @@ import { AssetLoaderScreen } from './components/AssetLoaderScreen.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { AppUpdateBanner } from './components/AppUpdateBanner.tsx';
 import { StorageManagerModal } from './components/StorageManagerModal.tsx';
+import { loadHardwareSettings } from './desktop/desktopBridge.ts';
 import { checkServerBuildVersion } from './game/appUpdater.ts';
 import {
   checkAndDownloadAssets,
@@ -512,10 +514,15 @@ export default function App() {
     }
   }, []);
 
-  // Pick newest server-signed estate between Browser localStorage & Firestore
+  // Hydrate desktop hardware/graphics preferences once on boot
+  useEffect(() => {
+    void loadHardwareSettings();
+  }, []);
+
+  // Pick newest server-signed estate between Hard Disk / Browser localStorage & Firestore
   const loadBestSavedEstate = useCallback(
     async (sectorId: string): Promise<SavedEstateSnapshot | null> => {
-      const local = loadEstateFromBrowser(sectorId);
+      const local = await loadEstateFromLocalDisk(sectorId);
       const cloud = await loadEstateFromFirestore(sectorId);
       if (local && cloud) {
         const localSigned = Boolean(local.proof?.sig);
@@ -3241,6 +3248,10 @@ export default function App() {
         onCheckUpdates={() => runAssetSync(true)}
         onRequestPersistentStorage={handleRequestPersistentStorage}
         onClearStorage={handleClearLocalStorage}
+        onRefreshStats={async () => {
+          const fresh = await getLocalCacheStats();
+          setCacheStats(fresh);
+        }}
       />
       <PlayerIdentityModal
         open={identityModalOpen}

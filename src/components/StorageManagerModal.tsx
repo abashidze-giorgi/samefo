@@ -1,19 +1,40 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Cpu,
+  FileCode2,
+  Film,
+  FolderInput,
+  FolderOpen,
   HardDrive,
+  Image as ImageIcon,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  Music,
   RefreshCw,
+  RotateCcw,
+  Save,
   ShieldCheck,
   Trash2,
   X,
-  Image as ImageIcon,
-  Music,
-  Film,
-  FileCode2,
 } from 'lucide-react';
 import {
   formatBytesHuman,
   type LocalCacheStats,
 } from '../game/assetDownloader.ts';
+import {
+  detectGpuRendererName,
+  getCachedHardwareSettings,
+  getDesktopBridge,
+  loadHardwareSettings,
+  saveHardwareSettings,
+} from '../desktop/desktopBridge.ts';
+import type {
+  DesktopHardwareSettings,
+  DesktopRenderQuality,
+  DesktopSystemInfo,
+  DesktopTargetFps,
+} from '../desktop/types.ts';
 
 interface StorageManagerModalProps {
   open: boolean;
@@ -23,7 +44,10 @@ interface StorageManagerModalProps {
   onCheckUpdates: () => Promise<void>;
   onRequestPersistentStorage: () => Promise<boolean>;
   onClearStorage: () => Promise<void>;
+  onRefreshStats?: () => Promise<void>;
 }
+
+type ModalTab = 'disk' | 'hardware';
 
 function formatSyncedTimeKa(timestamp: number | null): string {
   if (!timestamp) return 'ჯერ არ სინქრონიზებულა';
@@ -47,20 +71,40 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
   onCheckUpdates,
   onRequestPersistentStorage,
   onClearStorage,
+  onRefreshStats,
 }) => {
+  const desktop = getDesktopBridge();
+  const isDesktop = Boolean(desktop);
+
+  const [activeTab, setActiveTab] = useState<ModalTab>('disk');
   const [confirmClear, setConfirmClear] = useState(false);
-  const [busyAction, setBusyAction] = useState<'persist' | 'clear' | null>(null);
+  const [busyAction, setBusyAction] = useState<
+    'persist' | 'clear' | 'migrate' | 'hw' | null
+  >(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [hwSettings, setHwSettings] = useState<DesktopHardwareSettings>(
+    getCachedHardwareSettings,
+  );
+  const [systemInfo, setSystemInfo] = useState<DesktopSystemInfo | null>(null);
+  const [requiresRestart, setRequiresRestart] = useState(false);
+
+  const gpuName = useMemo(() => detectGpuRendererName(), []);
 
   useEffect(() => {
     if (!open) {
       setConfirmClear(false);
       setFeedback(null);
+      return;
     }
-  }, [open]);
+    void loadHardwareSettings().then(setHwSettings);
+    if (desktop) {
+      void desktop.getSystemInfo().then(setSystemInfo).catch(() => {});
+    }
+  }, [open, desktop]);
 
   if (!open) return null;
 
+  const desktopDisk = stats?.desktopDisk;
   const quota = stats?.quota;
   const usageBytes = quota?.usageBytes ?? 0;
   const quotaBytes = quota?.quotaBytes ?? 0;
@@ -80,10 +124,42 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
       setFeedback(
         granted
           ? 'მუდმივი შენახვის დაცვა ჩართულია — სისტემა აღარ წაშლის თამაშის ფაილებს.'
-          : 'ბრაუზერმა დროებით სტანდარტული რეჟიმი დატოვა (დაინსტალირებულ PWA-ში ავტომატურად ირთვება).',
+          : 'ბრაუზერმა დროებით სტანდარტული რეჟიმი დატოვა (დაინსტალირებულ აპლიკაციაში ავტომატურად ირთვება).',
       );
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleChooseDataDir = async () => {
+    if (!desktop) return;
+    setBusyAction('migrate');
+    setFeedback(null);
+    try {
+      const res = await desktop.chooseDataDir(true);
+      if (res.canceled) return;
+      if (res.error) {
+        setFeedback(`საქაღალდის შეცვლა ვერ მოხერხდა: ${res.error}`);
+        return;
+      }
+      if (onRefreshStats) {
+        await onRefreshStats();
+      }
+      const migratedText =
+        (res.migratedFiles ?? 0) > 0
+          ? ` გადატანილია ${res.migratedFiles} ფაილი (${formatBytesHuman(res.migratedBytes ?? 0)}).`
+          : '';
+      setFeedback(`მყარი დისკის საქაღალდე განახლდა: ${res.dataDir}.${migratedText}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenDataDir = async () => {
+    if (!desktop) return;
+    const res = await desktop.openDataDir();
+    if (!res.ok && res.error) {
+      setFeedback(`საქაღალდე ვერ გაიხსნა: ${res.error}`);
     }
   };
 
@@ -94,11 +170,36 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
       await onClearStorage();
       setConfirmClear(false);
       setFeedback(
-        'ლოკალური OPFS დისკი და ქეში გასუფთავდა. განახლებაზე დაჭერით ფაილები ხელახლა ჩამოიტვირთება.',
+        isDesktop
+          ? 'მყარ დისკზე არსებული ასეტების ქეში გასუფთავდა (სამფლობელოს სეივები უცვლელად შენახულია).'
+          : 'ლოკალური OPFS დისკი და ქეში გასუფთავდა. განახლებაზე დაჭერით ფაილები ხელახლა ჩამოიტვირთება.',
       );
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleUpdateHardware = async (
+    partial: Partial<DesktopHardwareSettings>,
+  ) => {
+    setBusyAction('hw');
+    setFeedback(null);
+    try {
+      const res = await saveHardwareSettings(partial);
+      setHwSettings(res.settings);
+      if (res.requiresRestart) {
+        setRequiresRestart(true);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleFullscreen = async () => {
+    if (!desktop) return;
+    const isFs = await desktop.toggleFullscreen();
+    setHwSettings((prev) => ({ ...prev, fullscreen: isFs }));
+    setSystemInfo((prev) => (prev ? { ...prev, isFullscreen: isFs } : prev));
   };
 
   const categoryRows = [
@@ -118,18 +219,41 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
     },
     {
       key: 'video',
-      label: 'ვიდეო რესურსები (OPFS)',
+      label: isDesktop ? 'ვიდეო რესურსები' : 'ვიდეო რესურსები (OPFS)',
       icon: Film,
       count: categories?.video.count ?? 0,
       bytes: categories?.video.bytes ?? 0,
     },
+    ...(desktopDisk
+      ? [
+          {
+            key: 'saves',
+            label: 'სამფლობელოს სეივები (saves/)',
+            icon: Save,
+            count: desktopDisk.savesCount,
+            bytes: desktopDisk.savesBytes,
+          },
+        ]
+      : []),
     {
       key: 'config',
       label: 'კონფიგურაცია',
       icon: FileCode2,
       count: categories?.config.count ?? 0,
-      bytes: categories?.config.bytes ?? 0,
+      bytes: desktopDisk ? desktopDisk.configBytes : (categories?.config.bytes ?? 0),
     },
+  ];
+
+  const fpsOptions: Array<{ value: DesktopTargetFps; label: string }> = [
+    { value: 60, label: '60 FPS' },
+    { value: 120, label: '120 FPS' },
+    { value: 0, label: 'შეუზღუდავი' },
+  ];
+
+  const qualityOptions: Array<{ value: DesktopRenderQuality; label: string }> = [
+    { value: 'high', label: 'მაღალი' },
+    { value: 'balanced', label: 'დაბალანსებული' },
+    { value: 'performance', label: 'სწრაფი' },
   ];
 
   return (
@@ -142,7 +266,7 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto bg-[#24201B] border border-[#DAC8A8]/25 rounded-xl shadow-2xl text-[#F2E9D8]">
+      <div className="w-full max-w-xl max-h-[92dvh] overflow-y-auto bg-[#24201B] border border-[#DAC8A8]/25 rounded-xl shadow-2xl text-[#F2E9D8]">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#DAC8A8]/15">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -152,16 +276,14 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
                 id="storage-manager-title"
                 className="font-display text-base sm:text-lg font-bold text-[#F2E9D8] truncate"
               >
-                ლოკალური დისკის საცავი
+                {isDesktop ? 'მყარი დისკი და აპარატურა' : 'ლოკალური დისკი და გრაფიკა'}
               </h2>
               <p className="text-[11px] text-[#B8AA92] truncate">
-                {stats?.opfsActive
-                  ? 'OPFS ფაილური დისკი + Cache Storage'
-                  : 'Cache Storage + IndexedDB'}
-                {' · '}
-                {stats?.persistentGranted
-                  ? 'მუდმივი დაცვა: ჩართულია'
-                  : 'მუდმივი დაცვა: სტანდარტული'}
+                {isDesktop
+                  ? 'დესკტოპ რეჟიმი · პირდაპირი ჩაწერა მყარ დისკზე'
+                  : stats?.opfsActive
+                    ? 'OPFS ფაილური დისკი + Cache Storage'
+                    : 'Cache Storage + IndexedDB'}
               </p>
             </div>
           </div>
@@ -176,157 +298,429 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-5">
-          {/* Disk quota overview */}
-          <div className="space-y-2.5">
-            <div className="flex items-baseline justify-between gap-3 text-xs">
-              <span className="text-[#D6C9B4] font-medium">
-                თამაშის ფაილები დისკზე
-              </span>
-              <span className="font-numeric text-sm font-semibold text-[#C89B3C]">
-                {formatBytesHuman(stats?.totalBytes ?? 0)}
-                {' · '}
-                {stats?.cachedFileCount ?? 0} ფაილი
-              </span>
-            </div>
-
-            {quotaBytes > 0 && (
-              <>
-                <div className="w-full h-2.5 rounded-full bg-[#151814] border border-[#DAC8A8]/15 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#9E2A2B] to-[#C89B3C] transition-[width] duration-200"
-                    style={{ width: `${usagePct}%` }}
-                  />
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#B8AA92] font-numeric">
-                  <span>
-                    დაკავებულია: {formatBytesHuman(usageBytes)} /{' '}
-                    {formatBytesHuman(quotaBytes)}
-                  </span>
-                  <span>თავისუფალია: {formatBytesHuman(availableBytes)}</span>
-                </div>
-              </>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#B8AA92]">
-              <span className="font-numeric">
-                ვერსია: {stats?.version ? `v${stats.version}` : '—'}
-              </span>
-              <span>განახლდა: {formatSyncedTimeKa(stats?.lastSyncedAt ?? null)}</span>
-            </div>
-          </div>
-
-          {/* Category breakdown */}
-          <div className="border-t border-[#DAC8A8]/15 pt-4 space-y-1">
-            <div className="text-xs font-semibold text-[#C89B3C] pb-1.5">
-              კატეგორიების განაწილება დისკზე
-            </div>
-            <div className="divide-y divide-[#DAC8A8]/10">
-              {categoryRows.map((row) => {
-                const Icon = row.icon;
-                return (
-                  <div
-                    key={row.key}
-                    className="py-2 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="flex items-center gap-2 text-[#D6C9B4] min-w-0">
-                      <Icon className="w-3.5 h-3.5 text-[#B8AA92] shrink-0" />
-                      <span className="truncate">{row.label}</span>
-                    </div>
-                    <div className="font-numeric text-[#F2E9D8] whitespace-nowrap shrink-0">
-                      <span>{row.count} ფაილი</span>
-                      <span className="text-[#8E8270] mx-1.5">·</span>
-                      <span className="text-[#C89B3C]">
-                        {formatBytesHuman(row.bytes)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {feedback && (
-            <div className="p-3 rounded-lg bg-[#1D1915] border border-[#C89B3C]/35 text-xs text-[#F2E9D8] leading-relaxed">
-              {feedback}
-            </div>
-          )}
-
-          {/* Action buttons */}
-          <div className="border-t border-[#DAC8A8]/15 pt-4 space-y-2.5">
+        {/* Segmented Tab Bar */}
+        <div className="px-5 pt-4">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#1A1714] border border-[#DAC8A8]/15">
             <button
               type="button"
-              disabled={syncingAssets || busyAction !== null}
-              onClick={() => {
-                onClose();
-                void onCheckUpdates();
-              }}
-              className="w-full min-h-[46px] py-2.5 px-4 rounded-lg bg-[#9E2A2B] hover:bg-[#B43435] text-[#F2E9D8] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+              onClick={() => setActiveTab('disk')}
+              className={`min-h-[40px] px-3 py-2 rounded-md text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'disk'
+                  ? 'bg-[#2E2923] text-[#F2E9D8] border border-[#C89B3C]/40'
+                  : 'text-[#B8AA92] hover:text-[#F2E9D8]'
+              }`}
             >
-              <RefreshCw
-                className={`w-4 h-4 shrink-0 ${syncingAssets ? 'animate-spin' : ''}`}
-              />
-              <span>
-                {syncingAssets
-                  ? 'სინქრონიზაცია მიმდინარეობს...'
-                  : 'განახლების შემოწმება და სინქრონიზაცია'}
-              </span>
+              <HardDrive className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
+              <span>{isDesktop ? 'მყარი დისკი' : 'ლოკალური საცავი'}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('hardware')}
+              className={`min-h-[40px] px-3 py-2 rounded-md text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'hardware'
+                  ? 'bg-[#2E2923] text-[#F2E9D8] border border-[#C89B3C]/40'
+                  : 'text-[#B8AA92] hover:text-[#F2E9D8]'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
+              <span>გრაფიკა და აპარატურა</span>
+            </button>
+          </div>
+        </div>
 
-            {!stats?.persistentGranted && (
-              <button
-                type="button"
-                disabled={busyAction !== null || syncingAssets}
-                onClick={() => void handleRequestPersist()}
-                className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/40 text-[#F2E9D8] font-medium text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
-              >
-                <ShieldCheck className="w-4 h-4 text-[#C89B3C] shrink-0" />
-                <span>
-                  {busyAction === 'persist'
-                    ? 'მოთხოვნა იგზავნება...'
-                    : 'მუდმივი დისკის დაცვის ჩართვა'}
-                </span>
-              </button>
-            )}
+        <div className="p-5 space-y-5">
+          {activeTab === 'disk' ? (
+            <>
+              {/* Desktop Hard-Disk Folder Selection */}
+              {isDesktop && desktopDisk && (
+                <div className="space-y-2.5 pb-4 border-b border-[#DAC8A8]/15">
+                  <div className="text-xs font-semibold text-[#C89B3C]">
+                    თამაშის საქაღალდე მყარ დისკზე
+                  </div>
+                  <div
+                    className="px-3 py-2.5 rounded-lg bg-[#1A1714] border border-[#DAC8A8]/15 text-xs font-mono text-[#E6DCCB] break-all select-all"
+                    title={desktopDisk.dataDir}
+                  >
+                    {desktopDisk.dataDir}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={busyAction !== null || syncingAssets}
+                      onClick={() => void handleChooseDataDir()}
+                      className="min-h-[42px] py-2 px-3 rounded-lg bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/40 text-[#F2E9D8] text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <FolderInput className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                      <span>
+                        {busyAction === 'migrate'
+                          ? 'გადატანა...'
+                          : 'საქაღალდის შეცვლა'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleOpenDataDir()}
+                      className="min-h-[42px] py-2 px-3 rounded-lg bg-[#1D1915] hover:bg-[#2E2923] border border-[#DAC8A8]/20 text-[#D6C9B4] hover:text-[#F2E9D8] text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <FolderOpen className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                      <span>საქაღალდის გახსნა</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
-            {!confirmClear ? (
-              <button
-                type="button"
-                disabled={
-                  busyAction !== null ||
-                  syncingAssets ||
-                  (stats?.cachedFileCount ?? 0) === 0
-                }
-                onClick={() => setConfirmClear(true)}
-                className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-[#1D1915] hover:bg-[#2E2923] border border-[#DAC8A8]/18 text-[#B8AA92] hover:text-[#F2E9D8] text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40"
-              >
-                <Trash2 className="w-4 h-4 shrink-0" />
-                <span>ლოკალური დისკის გასუფთავება</span>
-              </button>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
+              {/* Disk capacity overview */}
+              <div className="space-y-2.5">
+                <div className="flex items-baseline justify-between gap-3 text-xs">
+                  <span className="text-[#D6C9B4] font-medium">
+                    თამაშის ფაილები დისკზე
+                  </span>
+                  <span className="font-numeric text-sm font-semibold text-[#C89B3C]">
+                    {formatBytesHuman(
+                      desktopDisk
+                        ? desktopDisk.totalGameBytes
+                        : (stats?.totalBytes ?? 0),
+                    )}
+                    {' · '}
+                    {stats?.cachedFileCount ?? 0} ასეტი
+                  </span>
+                </div>
+
+                {quotaBytes > 0 && (
+                  <>
+                    <div className="w-full h-2.5 rounded-full bg-[#151814] border border-[#DAC8A8]/15 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#9E2A2B] to-[#C89B3C] transition-[width] duration-200"
+                        style={{ width: `${usagePct}%` }}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#B8AA92] font-numeric">
+                      <span>
+                        {isDesktop ? 'დისკი დაკავებულია' : 'დაკავებულია'}:{' '}
+                        {formatBytesHuman(usageBytes)} /{' '}
+                        {formatBytesHuman(quotaBytes)}
+                      </span>
+                      <span>
+                        თავისუფალია: {formatBytesHuman(availableBytes)}
+                      </span>
+                    </div>
+                  </>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#B8AA92]">
+                  <span className="font-numeric">
+                    ვერსია: {stats?.version ? `v${stats.version}` : '—'}
+                  </span>
+                  <span>
+                    განახლდა: {formatSyncedTimeKa(stats?.lastSyncedAt ?? null)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Category breakdown */}
+              <div className="border-t border-[#DAC8A8]/15 pt-4 space-y-1">
+                <div className="text-xs font-semibold text-[#C89B3C] pb-1.5">
+                  კატეგორიების განაწილება დისკზე
+                </div>
+                <div className="divide-y divide-[#DAC8A8]/10">
+                  {categoryRows.map((row) => {
+                    const Icon = row.icon;
+                    return (
+                      <div
+                        key={row.key}
+                        className="py-2 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="flex items-center gap-2 text-[#D6C9B4] min-w-0">
+                          <Icon className="w-3.5 h-3.5 text-[#B8AA92] shrink-0" />
+                          <span className="truncate">{row.label}</span>
+                        </div>
+                        <div className="font-numeric text-[#F2E9D8] whitespace-nowrap shrink-0">
+                          <span>{row.count} ფაილი</span>
+                          <span className="text-[#8E8270] mx-1.5">·</span>
+                          <span className="text-[#C89B3C]">
+                            {formatBytesHuman(row.bytes)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {feedback && (
+                <div className="p-3 rounded-lg bg-[#1D1915] border border-[#C89B3C]/35 text-xs text-[#F2E9D8] leading-relaxed">
+                  {feedback}
+                </div>
+              )}
+
+              {/* Action buttons */}
+              <div className="border-t border-[#DAC8A8]/15 pt-4 space-y-2.5">
                 <button
                   type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleConfirmClear()}
-                  className="min-h-[44px] py-2.5 px-3 rounded-lg bg-[#7F1D1D] hover:bg-[#991B1B] border border-[#EF4444]/60 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  disabled={syncingAssets || busyAction !== null}
+                  onClick={() => {
+                    onClose();
+                    void onCheckUpdates();
+                  }}
+                  className="w-full min-h-[46px] py-2.5 px-4 rounded-lg bg-[#9E2A2B] hover:bg-[#B43435] text-[#F2E9D8] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
-                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <RefreshCw
+                    className={`w-4 h-4 shrink-0 ${syncingAssets ? 'animate-spin' : ''}`}
+                  />
                   <span>
-                    {busyAction === 'clear' ? 'იშლება...' : 'დადასტურება: წაშლა'}
+                    {syncingAssets
+                      ? 'სინქრონიზაცია მიმდინარეობს...'
+                      : 'განახლების შემოწმება და სინქრონიზაცია'}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => setConfirmClear(false)}
-                  className="min-h-[44px] py-2.5 px-3 rounded-lg bg-[#2E2923] hover:bg-[#3A342C] text-[#F2E9D8] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  გაუქმება
-                </button>
+
+                {!isDesktop && !stats?.persistentGranted && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null || syncingAssets}
+                    onClick={() => void handleRequestPersist()}
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/40 text-[#F2E9D8] font-medium text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                    <span>
+                      {busyAction === 'persist'
+                        ? 'მოთხოვნა იგზავნება...'
+                        : 'მუდმივი დისკის დაცვის ჩართვა'}
+                    </span>
+                  </button>
+                )}
+
+                {!confirmClear ? (
+                  <button
+                    type="button"
+                    disabled={
+                      busyAction !== null ||
+                      syncingAssets ||
+                      (stats?.cachedFileCount ?? 0) === 0
+                    }
+                    onClick={() => setConfirmClear(true)}
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-[#1D1915] hover:bg-[#2E2923] border border-[#DAC8A8]/18 text-[#B8AA92] hover:text-[#F2E9D8] text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40"
+                  >
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      {isDesktop
+                        ? 'ასეტების გასუფთავება (სეივები შენარჩუნდება)'
+                        : 'ლოკალური დისკის გასუფთავება'}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleConfirmClear()}
+                      className="min-h-[44px] py-2.5 px-3 rounded-lg bg-[#7F1D1D] hover:bg-[#991B1B] border border-[#EF4444]/60 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {busyAction === 'clear'
+                          ? 'იშლება...'
+                          : 'დადასტურება: წაშლა'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => setConfirmClear(false)}
+                      className="min-h-[44px] py-2.5 px-3 rounded-lg bg-[#2E2923] hover:bg-[#3A342C] text-[#F2E9D8] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      გაუქმება
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            </>
+          ) : (
+            <>
+              {/* Detected Hardware Overview */}
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-[#C89B3C] pb-1.5">
+                  კომპიუტერის აპარატურა
+                </div>
+                <div className="divide-y divide-[#DAC8A8]/10 text-xs">
+                  <div className="py-2 flex items-center justify-between gap-3">
+                    <span className="text-[#B8AA92] shrink-0">ვიდეობარათი (GPU)</span>
+                    <span
+                      className="text-[#F2E9D8] text-right truncate max-w-[300px]"
+                      title={gpuName}
+                    >
+                      {gpuName}
+                    </span>
+                  </div>
+                  {systemInfo && (
+                    <>
+                      <div className="py-2 flex items-center justify-between gap-3">
+                        <span className="text-[#B8AA92] shrink-0">პროცესორი (CPU)</span>
+                        <span className="text-[#F2E9D8] text-right font-numeric truncate max-w-[300px]">
+                          {systemInfo.cpuCores} ნაკადი · {systemInfo.cpuModel}
+                        </span>
+                      </div>
+                      <div className="py-2 flex items-center justify-between gap-3">
+                        <span className="text-[#B8AA92] shrink-0">
+                          ოპერატიული მეხსიერება
+                        </span>
+                        <span className="text-[#F2E9D8] font-numeric">
+                          {formatBytesHuman(systemInfo.totalMemoryBytes)} (თავისუფალი:{' '}
+                          {formatBytesHuman(systemInfo.freeMemoryBytes)})
+                        </span>
+                      </div>
+                      <div className="py-2 flex items-center justify-between gap-3">
+                        <span className="text-[#B8AA92] shrink-0">
+                          სიმულაციის ძრავა
+                        </span>
+                        <span className="text-[#C89B3C] font-medium">
+                          {systemInfo.simulationWorkerActive
+                            ? 'ცალკე CPU ნაკადი (Worker Thread)'
+                            : 'ლოკალური სერვერი'}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* FPS Cap Control */}
+              <div className="border-t border-[#DAC8A8]/15 pt-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#F2E9D8]">
+                    კადრების სიხშირე (FPS ლიმიტი)
+                  </span>
+                  <span className="text-[11px] text-[#B8AA92]">
+                    ძალაში შედის მყისიერად
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {fpsOptions.map((opt) => {
+                    const active = hwSettings.targetFps === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={busyAction === 'hw'}
+                        onClick={() =>
+                          void handleUpdateHardware({ targetFps: opt.value })
+                        }
+                        className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold font-numeric transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#9E2A2B] text-[#F2E9D8] border border-[#C89B3C]/60'
+                            : 'bg-[#1D1915] hover:bg-[#2E2923] text-[#D6C9B4] border border-[#DAC8A8]/15'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Render Quality Control */}
+              <div className="border-t border-[#DAC8A8]/15 pt-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#F2E9D8]">
+                    რენდერის ხარისხი (DPI მასშტაბი)
+                  </span>
+                  <span className="text-[11px] text-[#B8AA92]">
+                    ძალაში შედის მყისიერად
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {qualityOptions.map((opt) => {
+                    const active = hwSettings.renderQuality === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={busyAction === 'hw'}
+                        onClick={() =>
+                          void handleUpdateHardware({ renderQuality: opt.value })
+                        }
+                        className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#9E2A2B] text-[#F2E9D8] border border-[#C89B3C]/60'
+                            : 'bg-[#1D1915] hover:bg-[#2E2923] text-[#D6C9B4] border border-[#DAC8A8]/15'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Desktop-Only GPU Acceleration & Fullscreen Controls */}
+              {isDesktop && desktop && (
+                <div className="border-t border-[#DAC8A8]/15 pt-4 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#F2E9D8] flex items-center gap-1.5">
+                        <Monitor className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
+                        <span>GPU აპარატურული აჩქარება</span>
+                      </div>
+                      <p className="text-[11px] text-[#B8AA92] mt-0.5">
+                        იყენებს დისკრეტულ ვიდეობარათს და zero-copy GPU რასტერიზაციას
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyAction === 'hw'}
+                      onClick={() =>
+                        void handleUpdateHardware({
+                          hardwareAcceleration: !hwSettings.hardwareAcceleration,
+                        })
+                      }
+                      className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        hwSettings.hardwareAcceleration
+                          ? 'bg-[#2E2923] border border-[#C89B3C]/60 text-[#C89B3C]'
+                          : 'bg-[#1D1915] border border-[#DAC8A8]/20 text-[#B8AA92]'
+                      }`}
+                    >
+                      {hwSettings.hardwareAcceleration ? 'ჩართულია' : 'გამორთულია'}
+                    </button>
+                  </div>
+
+                  {requiresRestart && (
+                    <div className="p-3 rounded-lg bg-[#1D1915] border border-[#C89B3C]/40 flex items-center justify-between gap-3">
+                      <span className="text-xs text-[#E6DCCB]">
+                        GPU პარამეტრის ასამოქმედებლად საჭიროა აპლიკაციის გადატვირთვა.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void desktop.relaunchApp()}
+                        className="min-h-[40px] px-3 py-2 rounded-lg bg-[#9E2A2B] hover:bg-[#B43435] text-[#F2E9D8] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                        <span>გადატვირთვა</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleFullscreen()}
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-[#2E2923] hover:bg-[#3A342C] border border-[#DAC8A8]/20 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {hwSettings.fullscreen ? (
+                      <>
+                        <Minimize2 className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                        <span>ფანჯრის რეჟიმზე დაბრუნება (F11)</span>
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                        <span>სრულეკრანიანი რეჟიმი (F11)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
     </div>

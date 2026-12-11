@@ -1,8 +1,9 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.0.0",
+  "version": "2.1.0",
   "type": "module",
+  "main": "dist-electron/main.cjs",
   "engines": {
     "node": ">=22.18.0"
   },
@@ -11,8 +12,15 @@
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "clean": "rm -rf dist dist-electron release server.js",
+    "lint": "tsc --noEmit",
+    "desktop:compile": "node scripts/build-electron.mjs",
+    "desktop:build": "npm run build && npm run desktop:compile",
+    "desktop:dev": "npm run desktop:build && electron .",
+    "desktop:pack": "npm run desktop:build && electron-builder --dir",
+    "desktop:dist:win": "npm run desktop:build && electron-builder --win",
+    "desktop:dist:mac": "npm run desktop:build && electron-builder --mac",
+    "desktop:dist:linux": "npm run desktop:build && electron-builder --linux"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -42,6 +50,8 @@
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
     "typescript": "^7.0.2"
   }
 }

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Share, PlusSquare, ShieldCheck, CheckCircle2, MoreVertical } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
+import { isDesktopApp } from '../desktop/desktopBridge.ts';
 
 interface InstallPromptGateProps {
   isAdmin: boolean;
@@ -28,8 +29,8 @@ export const InstallPromptGate: React.FC<InstallPromptGateProps> = ({
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminDeniedNote, setAdminDeniedNote] = useState<string | null>(null);
 
-  // Allow entry ONLY when running as an installed PWA, in dev/preview host, or as authenticated Admin
-  if (isStandalone || isDevOrPreview || isAdmin) {
+  // Allow entry when running as Electron Desktop app, installed PWA, dev/preview host, or authenticated Admin
+  if (isDesktopApp() || isStandalone || isDevOrPreview || isAdmin) {
     return <>{children}</>;
   }
 

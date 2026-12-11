@@ -23,6 +23,8 @@ import {
   writeStreamToOpfs,
   type StorageQuotaInfo,
 } from './opfsStorage.ts';
+import { getDesktopBridge } from '../desktop/desktopBridge.ts';
+import type { DesktopDiskStats } from '../desktop/types.ts';
 
 export { formatBytesHuman, requestPersistentStorage, type StorageQuotaInfo };
 
@@ -60,7 +62,7 @@ const LARGE_OPFS_ONLY_BYTES = 25 * 1024 * 1024;
 
 export type AssetCategory = 'image' | 'audio' | 'video' | 'config';
 export type SyncSource = 'cache' | 'server' | 'github' | 'hybrid';
-export type StorageEngineMode = 'opfs+cache' | 'cache';
+export type StorageEngineMode = 'desktop-disk' | 'opfs+cache' | 'cache';
 
 export type CategoryStorageBreakdown = Record<
   AssetCategory,
@@ -118,6 +120,8 @@ export interface LocalCacheStats {
   lastSyncedAt: number | null;
   persistentGranted: boolean;
   opfsActive: boolean;
+  desktopDiskActive?: boolean;
+  desktopDisk?: DesktopDiskStats;
   storageMode: StorageEngineMode;
   quota: StorageQuotaInfo;
   categories: CategoryStorageBreakdown;
@@ -422,30 +426,48 @@ function categoryLabelKa(category: AssetCategory): string {
 }
 
 export async function loadCachedGameParameters<T = unknown>(): Promise<T | null> {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    const fromDisk = await desktop.readConfigJson<T>('game-parameters').catch(() => null);
+    if (fromDisk) return fromDisk;
+  }
   return idbGet<T>(STORE_CONFIGS, 'game-parameters');
 }
 
 /**
- * Reads an asset directly from local OPFS disk (zero-copy ObjectURL) or Cache Storage.
+ * Reads an asset directly from local hard disk (Desktop Electron), OPFS (zero-copy ObjectURL), or Cache Storage.
  * Ideal for large videos, background music, and high-res textures.
- * Callers should revoke the returned ObjectURL via URL.revokeObjectURL() when done.
+ * Callers should only revoke returned URLs when they start with 'blob:'.
  */
 export async function readLocalAssetUrl(
   url: string,
   category?: AssetCategory,
 ): Promise<string | null> {
+  const inferredCategory: AssetCategory =
+    category ??
+    (/\.(mp4|webm|mov)$/i.test(url)
+      ? 'video'
+      : /\.(mp3|ogg|wav|m4a)$/i.test(url)
+        ? 'audio'
+        : /\.json$/i.test(url)
+          ? 'config'
+          : 'image');
+  const relPath = getOpfsRelativePath(inferredCategory, url);
+
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    const existsOnDisk = await desktop.hasAsset(relPath).catch(() => false);
+    if (existsOnDisk) {
+      const encodedRel = relPath
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+      return `/desktop-assets/${encodedRel}`;
+    }
+  }
+
   const opfsActive = await isOpfsSupported();
   if (opfsActive) {
-    const inferredCategory: AssetCategory =
-      category ??
-      (/\.(mp4|webm|mov)$/i.test(url)
-        ? 'video'
-        : /\.(mp3|ogg|wav|m4a)$/i.test(url)
-          ? 'audio'
-          : /\.json$/i.test(url)
-            ? 'config'
-            : 'image');
-    const relPath = getOpfsRelativePath(inferredCategory, url);
     const opfsUrl = await getOpfsObjectUrl(relPath);
     if (opfsUrl) return opfsUrl;
   }
@@ -502,6 +524,38 @@ export async function readLocalAssetBlob(
 }
 
 export async function getLocalCacheStats(): Promise<LocalCacheStats> {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    const [diskStats, manifestState] = await Promise.all([
+      desktop.getDiskStats(),
+      desktop.readManifestState().catch(() => null),
+    ]);
+    const quota: StorageQuotaInfo = {
+      usageBytes: diskStats.diskUsedBytes,
+      quotaBytes: diskStats.diskTotalBytes,
+      availableBytes: diskStats.diskFreeBytes,
+      usagePercent:
+        diskStats.diskTotalBytes > 0
+          ? Math.min(100, (diskStats.diskUsedBytes / diskStats.diskTotalBytes) * 100)
+          : 0,
+      persistentGranted: true,
+      opfsSupported: false,
+    };
+    return {
+      version: manifestState?.version ?? null,
+      cachedFileCount: diskStats.assetsCount,
+      totalBytes: diskStats.assetsBytes,
+      lastSyncedAt: manifestState?.lastSyncedAt ?? null,
+      persistentGranted: true,
+      opfsActive: false,
+      desktopDiskActive: true,
+      desktopDisk: diskStats,
+      storageMode: 'desktop-disk',
+      quota,
+      categories: diskStats.categories,
+    };
+  }
+
   const [stored, quota] = await Promise.all([
     idbGet<StoredManifestMeta>(STORE_META, 'manifest'),
     getStorageQuotaInfo(),
@@ -555,7 +609,9 @@ export async function getLocalCacheStats(): Promise<LocalCacheStats> {
 }
 
 export async function clearLocalAssetCache(): Promise<void> {
+  const desktop = getDesktopBridge();
   await Promise.all([
+    desktop ? desktop.clearAssets().catch(() => {}) : Promise.resolve(),
     typeof caches !== 'undefined'
       ? caches.delete(ASSET_CACHE_NAME).catch(() => {})
       : Promise.resolve(),
@@ -569,19 +625,65 @@ export async function checkAndDownloadAssets(
   onProgress: (progress: SyncProgress) => void,
   options?: { forceCheck?: boolean },
 ): Promise<SyncProgress> {
-  void requestPersistentStorage();
+  const desktop = getDesktopBridge();
+  if (!desktop) {
+    void requestPersistentStorage();
+  }
 
-  const [storedMeta, quotaBefore] = await Promise.all([
-    idbGet<StoredManifestMeta>(STORE_META, 'manifest'),
-    getStorageQuotaInfo(),
-  ]);
+  const [storedMeta, quotaBefore] = desktop
+    ? await Promise.all([
+        desktop
+          .readManifestState()
+          .then((m) =>
+            m
+              ? ({
+                  version: m.version,
+                  lastSyncedAt: m.lastSyncedAt,
+                  totalBytes: m.totalBytes,
+                  files: Object.fromEntries(
+                    Object.entries(m.files).map(([k, v]) => [
+                      k,
+                      {
+                        hash: v.hash,
+                        size: v.size,
+                        cachedAt: v.cachedAt,
+                        source: v.source,
+                        category: v.category,
+                        opfsPath: v.diskPath,
+                      },
+                    ]),
+                  ),
+                } satisfies StoredManifestMeta)
+              : null,
+          )
+          .catch(() => null),
+        desktop.getDiskStats().then((d) => ({
+          usageBytes: d.diskUsedBytes,
+          quotaBytes: d.diskTotalBytes,
+          availableBytes: d.diskFreeBytes,
+          usagePercent:
+            d.diskTotalBytes > 0 ? (d.diskUsedBytes / d.diskTotalBytes) * 100 : 0,
+          persistentGranted: true,
+          opfsSupported: false,
+        })),
+      ])
+    : await Promise.all([
+        idbGet<StoredManifestMeta>(STORE_META, 'manifest'),
+        getStorageQuotaInfo(),
+      ]);
 
-  const opfsSupported = quotaBefore.opfsSupported;
-  const storageMode: StorageEngineMode = opfsSupported ? 'opfs+cache' : 'cache';
+  const opfsSupported = !desktop && quotaBefore.opfsSupported;
+  const storageMode: StorageEngineMode = desktop
+    ? 'desktop-disk'
+    : opfsSupported
+      ? 'opfs+cache'
+      : 'cache';
   const previousFiles = storedMeta?.files ?? {};
 
   onProgress({
-    statusText: 'ვერსიისა და ლოკალური დისკის შემოწმება...',
+    statusText: desktop
+      ? 'ვერსიისა და მყარი დისკის შემოწმება...'
+      : 'ვერსიისა და ლოკალური დისკის შემოწმება...',
     progressPercent: 4,
     downloadedBytes: 0,
     totalBytes: storedMeta?.totalBytes ?? 0,
@@ -655,7 +757,7 @@ export async function checkAndDownloadAssets(
   const githubBaseUrl = manifest.githubBaseUrl || DEFAULT_GITHUB_RAW_BASE;
 
   const cache =
-    typeof caches !== 'undefined'
+    !desktop && typeof caches !== 'undefined'
       ? await caches.open(ASSET_CACHE_NAME).catch(() => null)
       : null;
 
@@ -672,7 +774,9 @@ export async function checkAndDownloadAssets(
     let intact = false;
 
     if (!options?.forceCheck && prev && prev.hash === asset.hash) {
-      if (opfsOnly) {
+      if (desktop) {
+        intact = await desktop.hasAsset(opfsPath).catch(() => false);
+      } else if (opfsOnly) {
         intact = await hasOpfsFile(opfsPath);
       } else {
         const hasCache = cache
@@ -686,9 +790,9 @@ export async function checkAndDownloadAssets(
     if (intact && prev) {
       nextFiles[asset.url] = {
         ...prev,
-        opfsPath: opfsSupported ? opfsPath : prev.opfsPath,
+        opfsPath: desktop || opfsSupported ? opfsPath : prev.opfsPath,
         storedInOpfs: opfsSupported,
-        storedInCache: !opfsOnly && Boolean(cache),
+        storedInCache: !desktop && !opfsOnly && Boolean(cache),
       };
       baselineBytes += asset.size;
       completedFiles += 1;
@@ -701,15 +805,40 @@ export async function checkAndDownloadAssets(
 
   // Fast path: everything is already intact on local disk with matching hashes
   if (toDownload.length === 0) {
-    await idbSet(STORE_META, 'manifest', {
-      version: manifest.version,
-      lastSyncedAt: Date.now(),
-      totalBytes,
-      files: nextFiles,
-    } satisfies StoredManifestMeta);
+    if (desktop) {
+      await desktop
+        .writeManifestState({
+          version: manifest.version,
+          lastSyncedAt: Date.now(),
+          totalBytes,
+          files: Object.fromEntries(
+            Object.entries(nextFiles).map(([k, v]) => [
+              k,
+              {
+                hash: v.hash,
+                size: v.size,
+                cachedAt: v.cachedAt,
+                source: v.source,
+                category: v.category,
+                diskPath: v.opfsPath || getOpfsRelativePath(v.category, k),
+              },
+            ]),
+          ),
+        })
+        .catch(() => {});
+    } else {
+      await idbSet(STORE_META, 'manifest', {
+        version: manifest.version,
+        lastSyncedAt: Date.now(),
+        totalBytes,
+        files: nextFiles,
+      } satisfies StoredManifestMeta);
+    }
 
     const upToDateState: SyncProgress = {
-      statusText: 'ლოკალური დისკის რესურსები განახლებულია',
+      statusText: desktop
+        ? 'მყარი დისკის რესურსები განახლებულია'
+        : 'ლოკალური დისკის რესურსები განახლებულია',
       progressPercent: 100,
       downloadedBytes: totalBytes,
       totalBytes,
@@ -736,6 +865,7 @@ export async function checkAndDownloadAssets(
   // Require ~5% headroom (or dual-store factor for non-video assets when both OPFS+Cache are used)
   const estimatedDiskNeed = toDownload.reduce((sum, item) => {
     const sz = Math.max(0, item.size || 0);
+    if (desktop) return sum + sz;
     return sum + (isOpfsOnlyAsset(item, opfsSupported) ? sz : opfsSupported && cache ? sz * 2 : sz);
   }, 0);
   const safetyRequiredBytes = Math.round(estimatedDiskNeed * 1.05);
@@ -842,7 +972,7 @@ export async function checkAndDownloadAssets(
     });
   };
 
-  // Serialized per-file IndexedDB checkpointing so interruptions never lose progress
+  // Serialized per-file checkpointing (hard disk on Desktop, IndexedDB on Web)
   let checkpointChain: Promise<void> = Promise.resolve();
   const persistCheckpoint = () => {
     const snapshotFiles = { ...nextFiles };
@@ -851,14 +981,36 @@ export async function checkAndDownloadAssets(
       0,
     );
     checkpointChain = checkpointChain
-      .then(() =>
-        idbSet(STORE_META, 'manifest', {
+      .then(() => {
+        if (desktop) {
+          return desktop
+            .writeManifestState({
+              version: storedMeta?.version ?? manifest.version,
+              lastSyncedAt: Date.now(),
+              totalBytes: snapshotBytes,
+              files: Object.fromEntries(
+                Object.entries(snapshotFiles).map(([k, v]) => [
+                  k,
+                  {
+                    hash: v.hash,
+                    size: v.size,
+                    cachedAt: v.cachedAt,
+                    source: v.source,
+                    category: v.category,
+                    diskPath: v.opfsPath || getOpfsRelativePath(v.category, k),
+                  },
+                ]),
+              ),
+            })
+            .then(() => {});
+        }
+        return idbSet(STORE_META, 'manifest', {
           version: storedMeta?.version ?? manifest.version,
           lastSyncedAt: Date.now(),
           totalBytes: snapshotBytes,
           files: snapshotFiles,
-        } satisfies StoredManifestMeta),
-      )
+        } satisfies StoredManifestMeta);
+      })
       .catch(() => {});
   };
 
@@ -866,7 +1018,7 @@ export async function checkAndDownloadAssets(
 
   // Stream & persist missing/updated files with bounded concurrency
   const queue = [...toDownload];
-  const workerCount = Math.min(4, queue.length);
+  const workerCount = Math.min(desktop ? 6 : 4, queue.length);
 
   const runWorker = async () => {
     while (queue.length > 0) {
@@ -891,7 +1043,36 @@ export async function checkAndDownloadAssets(
 
         let finalSize = 0;
 
-        if (opfsOnly && opened.response.body) {
+        if (desktop) {
+          // Desktop Electron mode: write directly to the user's hard disk (zero browser cache)
+          const blob = await readResponseToBlobWithProgress(
+            opened.response,
+            opened.contentType,
+            onChunk,
+          );
+          if (blob.size <= 0) {
+            throw new Error(`Empty response (${asset.url})`);
+          }
+          const arrBuf = await blob.arrayBuffer();
+          const writeRes = await desktop.writeAsset(opfsPath, new Uint8Array(arrBuf));
+          if (!writeRes.ok) {
+            throw new Error(writeRes.error || `Disk write failed (${asset.url})`);
+          }
+          finalSize = writeRes.size || blob.size;
+
+          if (
+            asset.category === 'config' &&
+            asset.url.endsWith('game-parameters.json')
+          ) {
+            try {
+              const text = await blob.text();
+              const parsedJson = JSON.parse(text);
+              await desktop.writeConfigJson('game-parameters', parsedJson);
+            } catch {
+              // Non-fatal JSON parse failure
+            }
+          }
+        } else if (opfsOnly && opened.response.body) {
           // Pure streaming directly to OPFS disk (zero RAM spike for large videos/packs)
           finalSize = await writeStreamToOpfs(
             opfsPath,
@@ -958,12 +1139,12 @@ export async function checkAndDownloadAssets(
           cachedAt: Date.now(),
           source: opened.source,
           category: asset.category,
-          opfsPath: opfsSupported ? opfsPath : undefined,
+          opfsPath: desktop || opfsSupported ? opfsPath : undefined,
           storedInOpfs: opfsSupported,
-          storedInCache: !opfsOnly && Boolean(cache),
+          storedInCache: !desktop && !opfsOnly && Boolean(cache),
         };
 
-        // Immediately checkpoint this file in IndexedDB so resume picks up right here
+        // Immediately checkpoint this file so resume picks up right here
         persistCheckpoint();
       } catch (err) {
         console.warn(`Failed to sync asset ${asset.url}:`, err);
@@ -983,30 +1164,37 @@ export async function checkAndDownloadAssets(
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   await checkpointChain;
 
-  // Prune obsolete files from both Cache Storage and OPFS so old versions don't bloat disk
-  if (cache) {
-    const validCacheUrls = new Set(
-      assets
-        .filter((a) => !isOpfsOnlyAsset(a, opfsSupported))
-        .map((a) => new URL(a.url, window.location.origin).href),
+  // Prune obsolete files so old versions don't bloat disk
+  if (desktop) {
+    const validDiskPaths = assets.map((a) =>
+      getOpfsRelativePath(a.category, a.url),
     );
-    try {
-      const existingRequests = await cache.keys();
-      for (const req of existingRequests) {
-        if (!validCacheUrls.has(req.url)) {
-          await cache.delete(req);
+    await desktop.pruneAssets(validDiskPaths).catch(() => {});
+  } else {
+    if (cache) {
+      const validCacheUrls = new Set(
+        assets
+          .filter((a) => !isOpfsOnlyAsset(a, opfsSupported))
+          .map((a) => new URL(a.url, window.location.origin).href),
+      );
+      try {
+        const existingRequests = await cache.keys();
+        for (const req of existingRequests) {
+          if (!validCacheUrls.has(req.url)) {
+            await cache.delete(req);
+          }
         }
+      } catch {
+        // Ignore cleanup errors
       }
-    } catch {
-      // Ignore cleanup errors
     }
-  }
 
-  if (opfsSupported) {
-    const validOpfsPaths = new Set(
-      assets.map((a) => getOpfsRelativePath(a.category, a.url)),
-    );
-    await pruneOpfsFiles(validOpfsPaths).catch(() => {});
+    if (opfsSupported) {
+      const validOpfsPaths = new Set(
+        assets.map((a) => getOpfsRelativePath(a.category, a.url)),
+      );
+      await pruneOpfsFiles(validOpfsPaths).catch(() => {});
+    }
   }
 
   // Finalize persisted metadata
@@ -1015,15 +1203,39 @@ export async function checkAndDownloadAssets(
       (sum, f) => sum + (f.size || 0),
       0,
     );
-    await idbSet(STORE_META, 'manifest', {
-      version:
-        failedCount === 0
-          ? manifest.version
-          : storedMeta?.version ?? manifest.version,
-      lastSyncedAt: Date.now(),
-      totalBytes: finalStoredBytes || totalBytes,
-      files: nextFiles,
-    } satisfies StoredManifestMeta);
+    const finalVersion =
+      failedCount === 0
+        ? manifest.version
+        : storedMeta?.version ?? manifest.version;
+    if (desktop) {
+      await desktop
+        .writeManifestState({
+          version: finalVersion,
+          lastSyncedAt: Date.now(),
+          totalBytes: finalStoredBytes || totalBytes,
+          files: Object.fromEntries(
+            Object.entries(nextFiles).map(([k, v]) => [
+              k,
+              {
+                hash: v.hash,
+                size: v.size,
+                cachedAt: v.cachedAt,
+                source: v.source,
+                category: v.category,
+                diskPath: v.opfsPath || getOpfsRelativePath(v.category, k),
+              },
+            ]),
+          ),
+        })
+        .catch(() => {});
+    } else {
+      await idbSet(STORE_META, 'manifest', {
+        version: finalVersion,
+        lastSyncedAt: Date.now(),
+        totalBytes: finalStoredBytes || totalBytes,
+        files: nextFiles,
+      } satisfies StoredManifestMeta);
+    }
   }
 
   if (failedCount > 0 && Object.keys(nextFiles).length === 0) {
@@ -1054,9 +1266,11 @@ export async function checkAndDownloadAssets(
     statusText:
       failedCount > 0
         ? `სინქრონიზაცია დასრულდა (${failedCount} ფაილი გადაიდო)`
-        : opfsSupported
-          ? 'ყველა რესურსი შენახულია ლოკალურ OPFS დისკზე'
-          : 'ყველა რესურსი შენახულია მოწყობილობაზე',
+        : desktop
+          ? 'ყველა რესურსი შენახულია კომპიუტერის მყარ დისკზე'
+          : opfsSupported
+            ? 'ყველა რესურსი შენახულია ლოკალურ OPFS დისკზე'
+            : 'ყველა რესურსი შენახულია მოწყობილობაზე',
     progressPercent: 100,
     downloadedBytes: totalBytes,
     totalBytes,

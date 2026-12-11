@@ -92,6 +92,15 @@ function persistParametersToLocalFile(params: unknown): void {
   }
 }
 
+let activeDesktopDataDir: string | null =
+  process.env.FEODALEBI_DESKTOP_DATA_DIR?.trim() || null;
+let activeAppRootDir: string = process.cwd();
+let activeStaticDistDir: string | null = null;
+
+export function setDesktopDataDir(nextDir: string | null): void {
+  activeDesktopDataDir = nextDir && nextDir.trim() ? path.resolve(nextDir.trim()) : null;
+}
+
 // REST API: Live centralized game parameters
 app.get('/api/config', (_req, res) => {
   res.json(sharedParameters);
@@ -100,8 +109,8 @@ app.get('/api/config', (_req, res) => {
 // REST API: Current deployed build & asset manifest version (always uncached)
 app.get('/api/version', (_req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  const distVer = path.resolve(process.cwd(), 'dist/version.json');
-  const publicVer = path.resolve(process.cwd(), 'public/version.json');
+  const distVer = path.resolve(activeStaticDistDir ?? path.resolve(activeAppRootDir, 'dist'), 'version.json');
+  const publicVer = path.resolve(activeAppRootDir, 'public/version.json');
   const target = fs.existsSync(distVer) ? distVer : publicVer;
   if (fs.existsSync(target)) {
     try {
@@ -229,19 +238,77 @@ app.get('/config/game-parameters.json', (req, res, next) => {
   res.json(sharedParameters);
 });
 
+// Serve game assets directly from user's hard disk in Electron Desktop mode (0ms local disk, zero browser cache)
+app.get('/desktop-assets/*', (req, res) => {
+  if (!activeDesktopDataDir) {
+    res.status(404).end();
+    return;
+  }
+  const rawRel = decodeURIComponent(req.path.slice('/desktop-assets/'.length));
+  const cleaned = rawRel.replace(/\0/g, '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!cleaned || cleaned.includes('..')) {
+    res.status(400).end();
+    return;
+  }
+  const assetsRoot = path.resolve(activeDesktopDataDir, 'assets');
+  const targetFile = path.resolve(assetsRoot, cleaned);
+  if (targetFile !== assetsRoot && !targetFile.startsWith(assetsRoot + path.sep)) {
+    res.status(403).end();
+    return;
+  }
+  if (!fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+    res.status(404).end();
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(targetFile);
+});
+
 // Health check endpoint for Cloud Run / container liveness probes
 app.get('/healthz', (_req, res) => {
   res.status(200).send('ok');
 });
 
+export interface StartServerOptions {
+  port?: number;
+  host?: string;
+  desktopDataDir?: string | null;
+  staticDistDir?: string | null;
+  appRoot?: string | null;
+  isDesktop?: boolean;
+}
+
+export interface StartedServerHandle {
+  port: number;
+  url: string;
+  close: () => Promise<void>;
+}
+
 // Mount Vite middleware in dev or static dist in production
-async function startServer() {
-  const distPath = path.resolve(process.cwd(), 'dist');
+export async function startFeodalebiServer(
+  options: StartServerOptions = {},
+): Promise<StartedServerHandle> {
+  if (options.appRoot) {
+    activeAppRootDir = path.resolve(options.appRoot);
+  }
+  if (options.desktopDataDir !== undefined) {
+    setDesktopDataDir(options.desktopDataDir);
+  }
+  const distPath = options.staticDistDir
+    ? path.resolve(options.staticDistDir)
+    : path.resolve(activeAppRootDir, 'dist');
+  activeStaticDistDir = distPath;
+
   const distIndexPath = path.join(distPath, 'index.html');
   const distExists = fs.existsSync(distIndexPath);
-  const isProd = process.env.NODE_ENV !== 'development' && distExists;
+  const isProd =
+    Boolean(options.isDesktop) ||
+    (process.env.NODE_ENV !== 'development' && distExists);
+  const listenPort = options.port ?? PORT;
+  const listenHost = options.host ?? (options.isDesktop ? '127.0.0.1' : '0.0.0.0');
+
   console.log(
-    `[Feodalebi] Booting server (NODE_ENV=${process.env.NODE_ENV ?? 'unset'}, isProd=${isProd}, distExists=${distExists}, port=${PORT})`,
+    `[Feodalebi] Booting server (NODE_ENV=${process.env.NODE_ENV ?? 'unset'}, isProd=${isProd}, isDesktop=${Boolean(options.isDesktop)}, distExists=${distExists}, port=${listenPort})`,
   );
   let vite: { middlewares: express.RequestHandler; close: () => Promise<void> } | null = null;
 
@@ -933,9 +1000,9 @@ async function startServer() {
     }
   }, 200);
 
-  // Graceful shutdown so port 3000 is released immediately on restart
+  // Graceful shutdown so port is released immediately on restart
   let shuttingDown = false;
-  const shutdown = async () => {
+  const shutdown = async (exitProcess = false) => {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(simTimer);
@@ -948,7 +1015,13 @@ async function startServer() {
     }
     clientSockets.clear();
     wss.close();
-    server.close();
+    await new Promise<void>((resolve) => {
+      try {
+        server.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
     if (vite) {
       try {
         await vite.close();
@@ -956,31 +1029,67 @@ async function startServer() {
         // ignore
       }
     }
-    process.exit(0);
-  };
-  process.once('SIGTERM', () => void shutdown());
-  process.once('SIGINT', () => void shutdown());
-
-  let listenAttempts = 0;
-  const maxListenAttempts = 8;
-  server.on('error', (err: NodeJS.ErrnoException) => {
-    if (err.code === 'EADDRINUSE' && listenAttempts < maxListenAttempts) {
-      listenAttempts += 1;
-      setTimeout(() => {
-        server.listen(PORT, '0.0.0.0');
-      }, 300);
-      return;
+    if (exitProcess) {
+      process.exit(0);
     }
-    console.error('HTTP server error:', err);
-    process.exit(1);
+  };
+
+  if (!options.isDesktop) {
+    process.once('SIGTERM', () => void shutdown(true));
+    process.once('SIGINT', () => void shutdown(true));
+  }
+
+  const boundPort = await new Promise<number>((resolve, reject) => {
+    let listenAttempts = 0;
+    const maxListenAttempts = 8;
+
+    const onError = (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        if (options.isDesktop) {
+          // On desktop, immediately fall back to an OS-assigned free loopback port
+          server.removeListener('error', onError);
+          server.once('error', reject);
+          server.listen(0, listenHost);
+          return;
+        }
+        if (listenAttempts < maxListenAttempts) {
+          listenAttempts += 1;
+          setTimeout(() => {
+            server.listen(listenPort, listenHost);
+          }, 300);
+          return;
+        }
+      }
+      console.error('HTTP server error:', err);
+      reject(err);
+    };
+
+    server.on('error', onError);
+    server.once('listening', () => {
+      server.removeListener('error', onError);
+      const addr = server.address();
+      const resolvedPort =
+        typeof addr === 'object' && addr ? addr.port : listenPort;
+      console.log(
+        `Feodalebi multiplayer server listening on http://${listenHost}:${resolvedPort}`,
+      );
+      resolve(resolvedPort);
+    });
+
+    server.listen(listenPort, listenHost);
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Feodalebi multiplayer server listening on http://0.0.0.0:${PORT}`);
-  });
+  const urlHost = options.isDesktop ? 'localhost' : listenHost;
+  return {
+    port: boundPort,
+    url: `http://${urlHost}:${boundPort}`,
+    close: () => shutdown(false),
+  };
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start Feodalebi server:', err);
-  process.exit(1);
-});
+if (process.env.FEODALEBI_EMBEDDED_WORKER !== '1') {
+  startFeodalebiServer().catch((err) => {
+    console.error('Failed to start Feodalebi server:', err);
+    process.exit(1);
+  });
+}

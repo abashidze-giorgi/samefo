@@ -1,0 +1,53 @@
+appId: ge.feodalebi.desktop
+productName: Feodalebi
+copyright: Copyright © 2026 Feodalebi
+directories:
+  output: release
+  buildResources: public
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - config/game-parameters.json
+  - firebase-applet-config.json
+  - public/pwa-512x512.png
+  - public/favicon.ico
+  - package.json
+  - "!node_modules/vite/**"
+  - "!node_modules/vite-plugin-pwa/**"
+  - "!node_modules/eslint/**"
+  - "!node_modules/@firebase/eslint-plugin-security-rules/**"
+  - "!node_modules/typescript/**"
+  - "!node_modules/tsx/**"
+  - "!node_modules/@tailwindcss/**"
+  - "!node_modules/tailwindcss/**"
+  - "!node_modules/@vitejs/**"
+asar: true
+asarUnpack:
+  - dist-electron/serverWorker.cjs
+win:
+  icon: public/pwa-512x512.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-win-${arch}-${target}.${ext}"
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Feodalebi
+mac:
+  icon: public/pwa-512x512.png
+  category: public.app-category.strategy-games
+  target:
+    - dmg
+linux:
+  icon: public/pwa-512x512.png
+  category: Game
+  target:
+    - AppImage

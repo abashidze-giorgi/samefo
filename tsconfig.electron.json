@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["electron/**/*.ts", "src/desktop/**/*.ts"],
+  "exclude": ["dist", "dist-electron", "release"]
+}

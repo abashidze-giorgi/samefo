@@ -18,6 +18,7 @@ import {
   type LocalCacheStats,
 } from '../game/assetDownloader.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
+import { isDesktopApp } from '../desktop/desktopBridge.ts';
 
 interface TitleScreenProps {
   user: User | null;
@@ -118,12 +119,18 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[#B8AA92]">
             {cacheStats?.version ? (
               <span className="font-numeric">
-                {cacheStats.opfsActive ? 'OPFS დისკი' : 'ლოკალური დისკი'}:{' '}
-                {cacheStats.cachedFileCount} ფაილი ({cachedSizeLabel}) · v
+                {cacheStats.desktopDiskActive
+                  ? 'მყარი დისკი'
+                  : cacheStats.opfsActive
+                    ? 'OPFS დისკი'
+                    : 'ლოკალური დისკი'}
+                : {cacheStats.cachedFileCount} ფაილი ({cachedSizeLabel}) · v
                 {cacheStats.version}
               </span>
             ) : (
-              <span>ლოკალური დისკი მზადდება</span>
+              <span>
+                {isDesktopApp() ? 'მყარი დისკი მზადდება' : 'ლოკალური დისკი მზადდება'}
+              </span>
             )}
             <span className="font-numeric text-[#8D806C]">
               ბილდი: {APP_BUILD_ID}
@@ -230,7 +237,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </div>
           )}
 
-          {!isStandalone && isInstallable && (
+          {!isDesktopApp() && !isStandalone && isInstallable && (
             <div className="pt-3 border-t border-[#DAC8A8]/15">
               <button
                 type="button"

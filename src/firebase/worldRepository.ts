@@ -14,11 +14,13 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import {
+  auth,
   db,
   handleFirestoreError,
   isFirestoreWriteQuotaExhausted,
   OperationType,
 } from './client.ts';
+import { getDesktopBridge } from '../desktop/desktopBridge.ts';
 import type {
   AllianceRecord,
   GameParameters,
@@ -783,10 +785,12 @@ export async function loadOccupiedVillagesFromFirestore(
     return cachedVillages.data;
   }
   const result: Record<string, VillageRegistryDoc> = {};
+  if (!auth.currentUser) return result;
   try {
     const q = query(
       collection(db, 'villages'),
       where('occupiedCount', '>=', 0),
+      where('occupiedCount', '<=', VILLAGE_SLOT_CAPACITY),
       limit(100),
     );
     const snap = await withCloudTimeout(getDocs(q));
@@ -1083,14 +1087,42 @@ export function loadMyClaimedSectorId(uid: string): string | null {
 }
 
 export function saveEstateToBrowser(estate: SavedEstateSnapshot): void {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    void desktop.writeEstateSave(estate.sectorId, estate).catch(() => {});
+  }
   try {
     window.localStorage.setItem(
       `${LOCAL_ESTATE_PREFIX}${estate.sectorId}`,
       JSON.stringify(estate),
     );
   } catch (err) {
-    console.warn('Local estate cache save skipped:', err);
+    if (!desktop) {
+      console.warn('Local estate cache save skipped:', err);
+    }
   }
+}
+
+export async function loadEstateFromLocalDisk(
+  sectorId: string,
+): Promise<SavedEstateSnapshot | null> {
+  const browserSnap = loadEstateFromBrowser(sectorId);
+  const desktop = getDesktopBridge();
+  if (!desktop) return browserSnap;
+  try {
+    const diskSnap = await desktop.readEstateSave<SavedEstateSnapshot>(sectorId);
+    if (diskSnap && typeof diskSnap === 'object' && diskSnap.sectorId === sectorId) {
+      if (!browserSnap || (diskSnap.savedAtMs ?? 0) >= (browserSnap.savedAtMs ?? 0)) {
+        return {
+          ...diskSnap,
+          regionId: normalizeSavedRegionId(diskSnap.regionId, sectorId),
+        };
+      }
+    }
+  } catch {
+    // Fall back to browser cache
+  }
+  return browserSnap;
 }
 
 const CLOUD_OP_TIMEOUT_MS = 6000;
@@ -1138,6 +1170,10 @@ export function deleteEstateFromBrowser(sectorId: string): void {
   lastSectorWriteSignature.delete(safeId);
   knownExistingEstates.delete(safeId);
   knownExistingGlobalSectors.delete(safeId);
+  const desktop = getDesktopBridge();
+  if (desktop && safeId) {
+    void desktop.deleteEstateSave(safeId).catch(() => {});
+  }
   try {
     window.localStorage.removeItem(`${LOCAL_ESTATE_PREFIX}${sectorId}`);
     if (safeId !== sectorId) {
@@ -2041,6 +2077,10 @@ export async function purgeLegacyEnemyElementsFromFirestore(
 }
 
 export function saveLocalLiveGameConfig(params: GameParameters): void {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    void desktop.writeConfigJson('game-parameters', params).catch(() => {});
+  }
   try {
     window.localStorage.setItem(LOCAL_LIVE_CONFIG_KEY, JSON.stringify(params));
   } catch {

@@ -1,0 +1,97 @@
+name: Build Feodalebi Desktop Installer (.exe)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_all_os:
+        description: 'Build macOS and Linux in addition to Windows .exe'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows (.exe NSIS + Portable)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build web frontend and Electron bundles
+        run: npm run desktop:build
+
+      - name: Package Windows .exe installer and portable build
+        run: npm run desktop:dist:win
+
+      - name: Upload Windows .exe artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Feodalebi-Windows-Installer
+          path: |
+            release/*.exe
+            release/*.blockmap
+          if-no-files-found: error
+
+      - name: Attach .exe to GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.exe
+
+  build-macos-linux:
+    name: Build ${{ matrix.os }}
+    if: github.event.inputs.build_all_os == 'true' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            script: desktop:dist:mac
+            artifact_name: Feodalebi-macOS
+            pattern: release/*.dmg
+          - os: ubuntu-latest
+            script: desktop:dist:linux
+            artifact_name: Feodalebi-Linux
+            pattern: release/*.AppImage
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build & Package
+        run: npm run ${{ matrix.script }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.pattern }}
+          if-no-files-found: error

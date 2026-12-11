@@ -144,40 +144,89 @@ export function getUnitSprite(
   return null;
 }
 
+type DecodableSpriteSource = HTMLImageElement | ImageBitmap;
+
+function getSpriteSourceDimensions(src: DecodableSpriteSource): { w: number; h: number } {
+  if (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap) {
+    return { w: src.width || 256, h: src.height || 256 };
+  }
+  const img = src as HTMLImageElement;
+  return { w: img.naturalWidth || 256, h: img.naturalHeight || 256 };
+}
+
+function closeIfBitmap(src: DecodableSpriteSource): void {
+  if (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap) {
+    try {
+      src.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function decodeSpriteSourceOffThread(
+  url: string,
+): Promise<DecodableSpriteSource | null> {
+  if (!url) return null;
+  // Prefer off-thread createImageBitmap when available to eliminate main-thread decode stalls
+  if (typeof createImageBitmap === 'function' && typeof fetch === 'function') {
+    try {
+      const res = await fetch(url, { mode: 'cors' });
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > 0) {
+          return await createImageBitmap(blob);
+        }
+      }
+    } catch {
+      // Fall back to standard Image element
+    }
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
 function loadAndProcessBuildingSprite(
   cacheKey: string,
   spec: BuildingSpriteSpec,
   fallbackUrl: string,
 ): void {
   void (async () => {
-    const localBlobUrl = await readLocalAssetUrl(spec.url, 'image').catch(() => null);
-    const primarySrc = localBlobUrl ?? toGitHubRawAssetUrl(spec.url);
+    const localUrl = await readLocalAssetUrl(spec.url, 'image').catch(() => null);
+    const primarySrc = localUrl ?? toGitHubRawAssetUrl(spec.url);
     const fallbackSrc = fallbackUrl ? toGitHubRawAssetUrl(fallbackUrl) : '';
 
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    let triedFallback = false;
-
     const cleanupObjectUrl = () => {
-      if (localBlobUrl) {
+      if (localUrl && localUrl.startsWith('blob:')) {
         try {
-          URL.revokeObjectURL(localBlobUrl);
+          URL.revokeObjectURL(localUrl);
         } catch {
           // ignore
         }
       }
     };
 
-    img.onload = () => {
+    try {
+      let decoded = await decodeSpriteSourceOffThread(primarySrc);
+      if (!decoded && fallbackSrc && fallbackSrc !== primarySrc) {
+        decoded = await decodeSpriteSourceOffThread(fallbackSrc);
+      }
+      if (!decoded) return;
       try {
         const processed = keyWhiteBackgroundAndTrim(
-          img,
+          decoded,
           520,
           Boolean(spec.keyInteriorWhite),
         );
         spriteCache.set(cacheKey, { ...processed, spec });
       } catch {
-        const fallback = drawFallbackCanvas(img);
+        const fallback = drawFallbackCanvas(decoded);
         spriteCache.set(cacheKey, {
           canvas: fallback,
           width: fallback.width,
@@ -185,21 +234,12 @@ function loadAndProcessBuildingSprite(
           spec,
         });
       } finally {
-        cleanupObjectUrl();
-        loadingUrls.delete(cacheKey);
+        closeIfBitmap(decoded);
       }
-    };
-    img.onerror = () => {
-      if (!triedFallback && fallbackSrc && img.src !== fallbackSrc) {
-        triedFallback = true;
-        cleanupObjectUrl();
-        img.src = fallbackSrc;
-        return;
-      }
+    } finally {
       cleanupObjectUrl();
       loadingUrls.delete(cacheKey);
-    };
-    img.src = primarySrc;
+    }
   })();
 }
 
@@ -209,9 +249,9 @@ function loadAndProcessUnitSprite(
   fallbackUrl: string,
 ): void {
   void (async () => {
-    const localBlobUrl = await readLocalAssetUrl(spec.url, 'image').catch(() => null);
+    const localUrl = await readLocalAssetUrl(spec.url, 'image').catch(() => null);
     const isDev = Boolean(import.meta.env?.DEV);
-    const primarySrc = localBlobUrl ?? (isDev ? spec.url : toGitHubRawAssetUrl(spec.url));
+    const primarySrc = localUrl ?? (isDev ? spec.url : toGitHubRawAssetUrl(spec.url));
     const secondarySrc = isDev ? toGitHubRawAssetUrl(spec.url) : spec.url;
     const fallbackSrc = fallbackUrl
       ? isDev
@@ -219,26 +259,32 @@ function loadAndProcessUnitSprite(
         : toGitHubRawAssetUrl(fallbackUrl)
       : '';
 
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    let attemptStage = 0;
-
     const cleanupObjectUrl = () => {
-      if (localBlobUrl) {
+      if (localUrl && localUrl.startsWith('blob:')) {
         try {
-          URL.revokeObjectURL(localBlobUrl);
+          URL.revokeObjectURL(localUrl);
         } catch {
           // ignore
         }
       }
     };
 
-    img.onload = () => {
+    try {
+      const candidates = [primarySrc, secondarySrc, fallbackSrc].filter(
+        (u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx,
+      );
+      let decoded: DecodableSpriteSource | null = null;
+      for (const candidate of candidates) {
+        decoded = await decodeSpriteSourceOffThread(candidate);
+        if (decoded) break;
+      }
+      if (!decoded) return;
+
       try {
-        const processed = processLoadedUnitImage(img, spec);
+        const processed = processLoadedUnitImage(decoded, spec);
         unitSpriteCache.set(cacheKey, { ...processed, spec });
       } catch {
-        const fallback = drawFallbackCanvas(img);
+        const fallback = drawFallbackCanvas(decoded);
         unitSpriteCache.set(cacheKey, {
           canvas: fallback,
           frames: [fallback],
@@ -250,25 +296,12 @@ function loadAndProcessUnitSprite(
           spec,
         });
       } finally {
-        cleanupObjectUrl();
-        loadingUrls.delete(cacheKey);
+        closeIfBitmap(decoded);
       }
-    };
-    img.onerror = () => {
+    } finally {
       cleanupObjectUrl();
-      if (attemptStage === 0 && secondarySrc && img.src !== secondarySrc) {
-        attemptStage = 1;
-        img.src = secondarySrc;
-        return;
-      }
-      if (attemptStage <= 1 && fallbackSrc && img.src !== fallbackSrc) {
-        attemptStage = 2;
-        img.src = fallbackSrc;
-        return;
-      }
       loadingUrls.delete(cacheKey);
-    };
-    img.src = primarySrc;
+    }
   })();
 }
 
@@ -288,7 +321,7 @@ function hasTransparentCorners(ctx: CanvasRenderingContext2D, w: number, h: numb
 }
 
 function processLoadedUnitImage(
-  img: HTMLImageElement,
+  img: DecodableSpriteSource,
   spec: UnitSpriteSpec,
 ): {
   canvas: HTMLCanvasElement;
@@ -299,8 +332,9 @@ function processLoadedUnitImage(
   contentHeightRatio: number;
   contentAnchorY: number;
 } {
-  const natW = img.naturalWidth || 256;
-  const natH = img.naturalHeight || 256;
+  const dims = getSpriteSourceDimensions(img);
+  const natW = dims.w;
+  const natH = dims.h;
   const aspectFrames =
     natW >= natH * 1.8
       ? Math.max(2, Math.round(natW / Math.max(1, natH)))
@@ -429,22 +463,24 @@ function processLoadedUnitImage(
   };
 }
 
-function drawFallbackCanvas(img: HTMLImageElement): HTMLCanvasElement {
+function drawFallbackCanvas(img: DecodableSpriteSource): HTMLCanvasElement {
+  const dims = getSpriteSourceDimensions(img);
   const fallback = document.createElement('canvas');
-  fallback.width = img.naturalWidth || 256;
-  fallback.height = img.naturalHeight || 256;
+  fallback.width = dims.w;
+  fallback.height = dims.h;
   const fCtx = fallback.getContext('2d');
   if (fCtx) fCtx.drawImage(img, 0, 0);
   return fallback;
 }
 
 function keyWhiteBackgroundAndTrim(
-  img: HTMLImageElement,
+  img: DecodableSpriteSource,
   maxDim: number,
   keyInteriorWhite: boolean,
 ): { canvas: HTMLCanvasElement; width: number; height: number } {
-  const srcW = img.naturalWidth || 512;
-  const srcH = img.naturalHeight || 512;
+  const dims = getSpriteSourceDimensions(img);
+  const srcW = dims.w || 512;
+  const srcH = dims.h || 512;
   const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
   const w = Math.max(32, Math.round(srcW * scale));
   const h = Math.max(32, Math.round(srcH * scale));

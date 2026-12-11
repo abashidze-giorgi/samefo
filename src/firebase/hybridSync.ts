@@ -1,6 +1,8 @@
+import { getDesktopBridge } from '../desktop/desktopBridge.ts';
+
 /**
  * Hybrid Database & Sync Manager
- * Local IndexedDB persistence during peaceful gameplay + automatic Firestore sync on raids,
+ * Local hard-disk / IndexedDB persistence during peaceful gameplay + automatic Firestore sync on raids,
  * global map actions, and session exit.
  */
 
@@ -15,6 +17,10 @@ const LOCAL_STORAGE_KEY_PREFIX = 'feodalebi_local_estate_';
 
 export const HybridSyncManager = {
   saveLocal(sectorId: string, stateData: any): void {
+    const desktop = getDesktopBridge();
+    if (desktop) {
+      void desktop.writeEstateSave(sectorId, stateData).catch(() => {});
+    }
     try {
       const record: LocalEstateSave = {
         sectorId,
@@ -24,7 +30,9 @@ export const HybridSyncManager = {
       };
       localStorage.setItem(`${LOCAL_STORAGE_KEY_PREFIX}${sectorId}`, JSON.stringify(record));
     } catch (e) {
-      console.error('Failed to save local estate state:', e);
+      if (!desktop) {
+        console.error('Failed to save local estate state:', e);
+      }
     }
   },
 
