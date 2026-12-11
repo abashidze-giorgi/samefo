@@ -17,24 +17,34 @@ console.log(
   `[Feodalebi Desktop] Installing desktop packaging tools on-demand (electron@${ELECTRON_VERSION}, electron-builder@${ELECTRON_BUILDER_VERSION})...`,
 );
 
-const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+// Node.js >= 18.20 / 22 on Windows requires shell: true when spawning .cmd batch scripts (CVE-2024-27980)
+const isWin = process.platform === 'win32';
 const res = spawnSync(
-  npmCmd,
+  isWin ? 'npm.cmd' : 'npm',
   [
     'install',
     '--no-save',
     '--no-audit',
     '--no-fund',
+    '--legacy-peer-deps',
     `electron@${ELECTRON_VERSION}`,
     `electron-builder@${ELECTRON_BUILDER_VERSION}`,
   ],
   {
     cwd: rootDir,
     stdio: 'inherit',
+    shell: isWin,
   },
 );
 
+if (res.error) {
+  console.error('[Feodalebi Desktop] Failed to spawn npm:', res.error.message);
+  process.exit(1);
+}
+
 if (res.status !== 0) {
-  console.error('[Feodalebi Desktop] Failed to install Electron desktop tools.');
+  console.error(
+    `[Feodalebi Desktop] Failed to install Electron desktop tools (exit code ${res.status ?? 'unknown'}).`,
+  );
   process.exit(res.status ?? 1);
 }

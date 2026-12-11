@@ -49,6 +49,8 @@ jobs:
         run: npm run desktop:build
 
       - name: Package Windows .exe installer and portable build
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --win --publish never
 
       - name: Resolve release tag
