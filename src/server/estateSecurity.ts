@@ -263,6 +263,7 @@ export function buildSignedSavedEstateFromSnapshot(
     mapHeight: Math.round(snapshot.mapHeight),
     terrainOverrides: cleanOverrides,
     tileReserves: cleanReserves,
+    bridges: Array.isArray(snapshot.bridges) ? snapshot.bridges.map((b) => ({ ...b })) : [],
     resources: normalizeResourcesForSave(ownerPlayer?.resources),
     researchedTechs: Array.isArray(ownerPlayer?.researchedTechs)
       ? Array.from(new Set(ownerPlayer.researchedTechs)).sort()

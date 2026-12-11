@@ -16,6 +16,45 @@ export type OreDepositTerrain = 'gold_deposit' | 'coal_deposit' | 'iron_deposit'
 export type RoadTerrainType = 'road_dirt' | 'road_cobble' | 'road_royal';
 export type RoadTier = 1 | 2 | 3;
 
+export type BridgeOrientation = 'NW_SE' | 'NE_SW' | 'E_W' | 'N_S';
+export type BridgeMaterial = 'wood' | 'stone';
+export type BridgeWidthTier = 1 | 2 | 3;
+
+export interface BridgeGridPoint {
+  x: number;
+  y: number;
+}
+
+export interface BridgeStructure {
+  id: string;
+  ownerUid: string;
+  bankA: BridgeGridPoint;
+  bankB: BridgeGridPoint;
+  orientation: BridgeOrientation;
+  /** Integer grid step from bankA toward bankB along bridge axis */
+  stepX: number;
+  stepY: number;
+  /** Integer grid perpendicular step used for widening to 2 or 3 parallel lanes */
+  perpX: number;
+  perpY: number;
+  /** Exact count of modular river sections spanning between bankA and bankB */
+  sectionCount: number;
+  /** Parallel deck lanes: 1 (narrow), 2 (wide), 3 (grand 3-section width) */
+  widthTier: BridgeWidthTier;
+  material: BridgeMaterial;
+  completed: boolean;
+  buildProgress: number; // 0..1
+  hp: number;
+  maxHp: number;
+  isPreBuilt?: boolean;
+  /** Exact walkable water deck tiles belonging to this bridge */
+  deckTiles: BridgeGridPoint[];
+  /** Dry-land entry/exit portal tiles on bank A side */
+  portalTilesA: BridgeGridPoint[];
+  /** Dry-land entry/exit portal tiles on bank B side */
+  portalTilesB: BridgeGridPoint[];
+}
+
 export type TerrainType =
   | 'plain'
   | 'hill'
@@ -335,7 +374,8 @@ export type TechnologyEffectKind =
   | 'mine_output_percent'
   | 'carry_capacity_flat'
   | 'build_speed_percent'
-  | 'building_hp_percent';
+  | 'building_hp_percent'
+  | 'stone_bridges';
 
 export type PrerequisiteRule =
   | {
@@ -576,6 +616,7 @@ export interface EntityInstance {
   lastAttackerId?: string | null;
   lastAttackedAtTick?: number;
   buildTargetId?: string | null;
+  buildBridgeTargetId?: string | null;
   repairTargetId?: string | null;
   gatherTile?: { x: number; y: number } | null;
   gatherFarmId?: string | null;
@@ -655,6 +696,7 @@ export interface WorldSnapshot {
   mapHeight: number;
   terrainOverrides: Record<string, TerrainType>;
   tileReserves: Record<string, number>;
+  bridges?: BridgeStructure[];
   players: Record<string, PlayerState>;
   entities: Record<string, EntityInstance>;
   recentEffects: CombatEffect[];
@@ -695,6 +737,7 @@ export interface SavedEstateSnapshot {
   mapHeight: number;
   terrainOverrides: Record<string, TerrainType>;
   tileReserves: Record<string, number>;
+  bridges?: BridgeStructure[];
   resources: ResourceBundle;
   researchedTechs: string[];
   spawnX: number;
@@ -943,6 +986,29 @@ export type ClientCommand =
       gridX: number;
       gridY: number;
       workerIds?: string[];
+    }
+  | {
+      type: 'command:build_bridge';
+      bankAX: number;
+      bankAY: number;
+      bankBX: number;
+      bankBY: number;
+      material?: BridgeMaterial;
+      workerIds?: string[];
+    }
+  | {
+      type: 'command:assign_bridge_builder';
+      workerIds: string[];
+      bridgeId: string;
+    }
+  | {
+      type: 'command:upgrade_bridge';
+      bridgeId: string;
+      upgradeKind: 'widen' | 'stone';
+    }
+  | {
+      type: 'command:demolish_bridge';
+      bridgeId: string;
     }
   | {
       type: 'admin:set_time';

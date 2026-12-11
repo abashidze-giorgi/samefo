@@ -1,6 +1,6 @@
 // Auto-synced from config/game-parameters.json for Node 22 native TS compatibility (no JSON import attributes needed)
 export const RAW_GAME_PARAMETERS = {
-  "version": 15,
+  "version": 16,
   "general": {
     "gameTitle": "სამეფო",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
@@ -1368,6 +1368,24 @@ export const RAW_GAME_PARAMETERS = {
       },
       "effectKind": "gather_speed_percent",
       "value": 20
+    },
+    "tech_stone_bridges": {
+      "id": "tech_stone_bridges",
+      "name": "ქვის ხიდების არქიტექტურა",
+      "description": "ხსნის მრავალთაღიანი ქვის ხიდების აშენებას და ხის ხიდების ქვაზე გადაყვანას.",
+      "buildingModuleId": "academy",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 15,
+      "cost": {
+        "food": 40,
+        "wood": 60,
+        "stone": 120,
+        "iron": 20,
+        "gold": 80,
+        "coal": 10
+      },
+      "effectKind": "stone_bridges",
+      "value": 1
     },
     "tech_bronze_ordnance": {
       "id": "tech_bronze_ordnance",

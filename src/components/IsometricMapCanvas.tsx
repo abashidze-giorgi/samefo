@@ -7,7 +7,12 @@ import {
   Minus,
   Plus,
 } from 'lucide-react';
-import { EntityInstance, WorldSnapshot } from '../core/types.ts';
+import {
+  BridgeGridPoint,
+  BridgeMaterial,
+  EntityInstance,
+  WorldSnapshot,
+} from '../core/types.ts';
 import {
   CameraState,
   HUMAN_REF_HEIGHT_PX,
@@ -31,6 +36,11 @@ import {
   isRoadTerrain,
   isTerrainImpassable,
 } from '../core/map/defaultTerrain.ts';
+import {
+  isTileAdjacentToRiver,
+  isValidBridgeBankTerrain,
+  planBridgeBlueprint,
+} from '../core/map/bridges.ts';
 
 export type TouchInteractionMode = 'pan' | 'box' | 'order';
 
@@ -42,6 +52,13 @@ interface IsometricMapCanvasProps {
   editorMode: boolean;
   pendingBuildModuleId: string | null;
   pendingRoadAction?: 'build_or_upgrade' | 'delete' | null;
+  bridgePlacement?: {
+    active: boolean;
+    bankA: BridgeGridPoint | null;
+    bankB: BridgeGridPoint | null;
+    material: BridgeMaterial;
+  } | null;
+  selectedBridgeId?: string | null;
   pendingRallyBuildingId?: string | null;
   pendingPatrolMode?: boolean;
   editorPlacementLabel?: string | null;
@@ -69,6 +86,8 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   editorMode,
   pendingBuildModuleId,
   pendingRoadAction = null,
+  bridgePlacement = null,
+  selectedBridgeId = null,
   pendingRallyBuildingId = null,
   pendingPatrolMode = false,
   editorPlacementLabel,
@@ -121,12 +140,13 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     return ent && ent.ownerUid === currentUid && ent.entityType === 'unit';
   });
 
-  // Reset touch order mode if editor, building placement, road placement, rally placement, or patrol placement starts
+  // Reset touch order mode if editor, building placement, road placement, bridge placement, rally placement, or patrol placement starts
   useEffect(() => {
     if (
       editorMode ||
       pendingBuildModuleId ||
       pendingRoadAction ||
+      bridgePlacement?.active ||
       pendingRallyBuildingId ||
       pendingPatrolMode
     ) {
@@ -139,6 +159,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     editorMode,
     pendingBuildModuleId,
     pendingRoadAction,
+    bridgePlacement?.active,
     pendingRallyBuildingId,
     pendingPatrolMode,
     hasSelectedOwnedUnits,
@@ -368,6 +389,69 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             roadPreview = { action: pendingRoadAction, valid };
           }
 
+          let bridgeBlueprintPreview: {
+            bankA: BridgeGridPoint | null;
+            bankAValid: boolean;
+            blueprint: ReturnType<typeof planBridgeBlueprint> | null;
+            material: BridgeMaterial;
+          } | null = null;
+
+          if (bridgePlacement?.active && !editorMode) {
+            const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
+            const getT = (gx: number, gy: number) =>
+              getEffectiveTerrainAt(
+                gx,
+                gy,
+                snapshot.mapWidth,
+                snapshot.mapHeight,
+                snapshot.terrainOverrides,
+                mapSeed,
+                snapshot.parameters.mapGeneration,
+                snapshot.regionId,
+                snapshot.sectorId,
+              );
+            const isBlockedByBuilding = (gx: number, gy: number) =>
+              Object.values(snapshot.entities).some((ent) => {
+                if (ent.entityType !== 'building') return false;
+                const fp = getBuildingFootprint(snapshot.parameters.buildings[ent.moduleId]);
+                return (
+                  Math.abs(gx - ent.x) <= fp.w * 0.5 + 0.15 &&
+                  Math.abs(gy - ent.y) <= fp.h * 0.5 + 0.15
+                );
+              });
+
+            const bankAValid = hoverTile
+              ? isValidBridgeBankTerrain(getT(hoverTile.x, hoverTile.y)) &&
+                isTileAdjacentToRiver(hoverTile.x, hoverTile.y, snapshot.mapWidth, snapshot.mapHeight, getT) &&
+                !isBlockedByBuilding(hoverTile.x, hoverTile.y)
+              : false;
+
+            let blueprint: ReturnType<typeof planBridgeBlueprint> | null = null;
+            const aimTarget = bridgePlacement.bankB ?? hoverTile;
+            if (bridgePlacement.bankA && aimTarget) {
+              blueprint = planBridgeBlueprint({
+                bankAX: bridgePlacement.bankA.x,
+                bankAY: bridgePlacement.bankA.y,
+                targetX: aimTarget.x,
+                targetY: aimTarget.y,
+                material: bridgePlacement.material,
+                ownerUid: currentUid,
+                mapW: snapshot.mapWidth,
+                mapH: snapshot.mapHeight,
+                getTerrainAt: getT,
+                existingBridges: snapshot.bridges ?? [],
+                isBlockedByBuilding,
+              });
+            }
+
+            bridgeBlueprintPreview = {
+              bankA: bridgePlacement.bankA,
+              bankAValid,
+              blueprint,
+              material: bridgePlacement.material,
+            };
+          }
+
           renderIsometricWorld(ctx, size.width, size.height, {
             snapshot,
             camera: cameraRef.current,
@@ -375,6 +459,8 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             hoverTile,
             placementPreview,
             roadPreview,
+            bridgeBlueprintPreview,
+            selectedBridgeId,
             editorMode,
             currentUid,
             selectionBox: selectionBoxRef.current,
@@ -394,8 +480,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           const mapH = snapshot.mapHeight;
           const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
           const overrideCount = Object.keys(snapshot.terrainOverrides).length;
+          const bridgeCount = snapshot.bridges?.length ?? 0;
           const mc = snapshot.parameters.mapGeneration?.mountainClusters;
-          const terrainSig = `${mapW}x${mapH}|${mapSeed}|${snapshot.regionId ?? ''}|${snapshot.sectorId ?? ''}|${overrideCount}|${mc?.minCount ?? 0}-${mc?.maxCount ?? 0}`;
+          const terrainSig = `v4|${mapW}x${mapH}|${mapSeed}|${snapshot.regionId ?? ''}|${snapshot.sectorId ?? ''}|${overrideCount}|${bridgeCount}|${mc?.minCount ?? 0}-${mc?.maxCount ?? 0}`;
 
           let base = minimapTerrainCacheRef.current;
           if (!base || base.sig !== terrainSig) {
@@ -505,6 +592,8 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     hoverTile,
     pendingBuildModuleId,
     pendingRoadAction,
+    bridgePlacement,
+    selectedBridgeId,
     pendingRallyBuildingId,
     editorPlacementLabel,
     editorPlacementFootprint,
@@ -686,6 +775,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         !editorMode &&
         !pendingBuildModuleId &&
         !pendingRoadAction &&
+        !bridgePlacement?.active &&
         !pendingRallyBuildingId &&
         !pendingPatrolMode;
       mouseRef.current = {
@@ -794,6 +884,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           !editorMode &&
           !pendingBuildModuleId &&
           !pendingRoadAction &&
+          !bridgePlacement?.active &&
           !pendingRallyBuildingId &&
           !pendingPatrolMode
         ) {
@@ -866,6 +957,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         !editorMode &&
         !pendingBuildModuleId &&
         !pendingRoadAction &&
+        !bridgePlacement?.active &&
         !pendingRallyBuildingId &&
         !pendingPatrolMode;
       const isBox = touchMode === 'box' && canBoxSelect;
@@ -1004,6 +1096,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         !editorMode &&
         !pendingBuildModuleId &&
         !pendingRoadAction &&
+        !bridgePlacement?.active &&
         !pendingRallyBuildingId &&
         !pendingPatrolMode
       ) {
@@ -1028,6 +1121,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         className={`block touch-none ${
           pendingBuildModuleId ||
           pendingRoadAction ||
+          bridgePlacement?.active ||
           pendingRallyBuildingId ||
           pendingPatrolMode ||
           editorMode ||
@@ -1188,6 +1282,15 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           {pendingRoadAction === 'delete'
             ? 'შეეხე მოთამაშის გაყვანილ გზას წასაშლელად (საწყისი გზა დაცულია)'
             : 'შეეხე რუკას გზის დასაგებად ან გასაუმჯობესებლად (მარჯვენა კლიკით გაუქმება)'}
+        </div>
+      )}
+      {bridgePlacement?.active && !pendingBuildModuleId && !pendingRoadAction && !editorMode && (
+        <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#4ADE80]/80 px-3.5 py-1.5 rounded text-xs font-semibold text-[#D9F99D] whitespace-nowrap z-10 max-w-[92vw] truncate">
+          {!bridgePlacement.bankA
+            ? 'ხიდის აშენება — დააჭირე მდინარის პირველ მშრალ ნაპირზე (მარჯვენა კლიკით გაუქმება)'
+            : !bridgePlacement.bankB
+              ? 'მიიყვანე კურსორი მოპირდაპირე ნაპირამდე — მწვანე ბლუპრინტზე დააჭირე დასაფიქსირებლად'
+              : 'ხიდის ბლუპრინტი დაფიქსირდა — დაადასტურე ან უარყავი ქვედა პანელში'}
         </div>
       )}
       {pendingRallyBuildingId && !pendingBuildModuleId && !editorMode && (

@@ -95,10 +95,12 @@ interface BottomRtsHudProps {
   selectedEntities: EntityInstance[];
   pendingBuildModuleId: string | null;
   pendingRoadAction: 'build_or_upgrade' | 'delete' | null;
+  pendingBridgeBuildActive?: boolean;
   pendingRallyBuildingId: string | null;
   pendingPatrolMode: boolean;
   onStartBuildPlacement: (buildingModuleId: string | null) => void;
   onStartRoadAction: (action: 'build_or_upgrade' | 'delete' | null) => void;
+  onToggleBridgeBuildMode?: () => void;
   onStartRallyPlacement: (buildingEntityId: string | null) => void;
   onStartPatrolPlacement: (active: boolean) => void;
   onResetRallyPoint: (buildingEntityId: string) => void;
@@ -465,10 +467,12 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   selectedEntities,
   pendingBuildModuleId,
   pendingRoadAction,
+  pendingBridgeBuildActive = false,
   pendingRallyBuildingId,
   pendingPatrolMode,
   onStartBuildPlacement,
   onStartRoadAction,
+  onToggleBridgeBuildMode,
   onStartRallyPlacement,
   onStartPatrolPlacement,
   onResetRallyPoint,
@@ -608,6 +612,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
           w.targetY == null &&
           !w.targetEntityId &&
           !w.buildTargetId &&
+          !w.buildBridgeTargetId &&
           !w.repairTargetId &&
           !w.gatherTile &&
           !w.gatherFarmId &&
@@ -1534,6 +1539,28 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                   >
                     <Eraser className="w-5 h-5 text-[#FCA5A5]" />
                   </CossacksIconTile>
+                  {onToggleBridgeBuildMode && (
+                    <CossacksIconTile
+                      ariaLabel="ხიდის აშენება"
+                      active={pendingBridgeBuildActive}
+                      tooltip={{
+                        id: 'worker_bridge_build',
+                        title: 'ხიდის აშენება (სექციური)',
+                        subtitle: '1 ნაპირი → მეორე ნაპირი',
+                        description:
+                          'დააჭირე მდინარის ერთ მშრალ ნაპირზე და მიაბი მოპირდაპირე ნაპირს. ფასი ითვლება მდინარის სიგანის (სექციების) მიხედვით. გლეხები ააშენებენ ნაპირიდან.',
+                        stats: [
+                          { label: 'ხის სექცია', value: '25 ხე · 10 ქვა' },
+                          { label: 'ქვის სექცია', value: '15 ხე · 40 ქვა · 12 ოქრო' },
+                          { label: 'გაფართოება', value: '1 → 2 → 3 ზოლი' },
+                        ],
+                      }}
+                      onHoverTooltip={handleHoverTooltip}
+                      onExecute={onToggleBridgeBuildMode}
+                    >
+                      <Anchor className="w-5 h-5 text-[#93C5FD]" />
+                    </CossacksIconTile>
+                  )}
                   {workersWithCargo.length > 0 && (
                     <CossacksIconTile
                       ariaLabel="ტვირთის ჩაბარება"

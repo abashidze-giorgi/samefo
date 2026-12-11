@@ -270,6 +270,7 @@ export const TECH_EFFECT_LABELS: Record<
   carry_capacity_flat: { label: 'ტვირთამწეობა', suffix: '' },
   build_speed_percent: { label: 'მშენებლობის სიჩქარე', suffix: '%' },
   building_hp_percent: { label: 'შენობების გამძლეობა', suffix: '%' },
+  stone_bridges: { label: 'ქვის ხიდების გახსნა', suffix: '' },
 };
 
 export function synthesizeLegacyUpgradeLevels(
@@ -1293,6 +1294,7 @@ export function sanitizeParameters(
     'carry_capacity_flat',
     'build_speed_percent',
     'building_hp_percent',
+    'stone_bridges',
   ];
 
   const sanitizePrerequisiteRules = (rawRules: unknown): PrerequisiteRule[] => {
@@ -1584,6 +1586,11 @@ export function sanitizeParameters(
         }
       }
     }
+  }
+
+  // Seed new v16 Academy technology (Stone Bridges) into existing pre-v16 configs
+  if (incomingVersion < 16 && !merged.technologies.tech_stone_bridges && base.technologies.tech_stone_bridges) {
+    merged.technologies.tech_stone_bridges = { ...base.technologies.tech_stone_bridges };
   }
 
   // Ensure no technology remains assigned to the pure-exchange Market building

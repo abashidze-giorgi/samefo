@@ -17,6 +17,9 @@ import {
   getRemainingTileReserve,
 } from '../core/map/defaultTerrain.ts';
 import { drawVisibleTerrainChunks } from './terrainCanvasBaker.ts';
+import { renderBridgeBlueprint, renderMapBridges } from './bridgeRenderer.ts';
+import type { BridgeBlueprintResult } from '../core/map/bridges.ts';
+import type { BridgeGridPoint, BridgeMaterial } from '../core/types.ts';
 import { getBuildingSprite, getUnitSprite } from './spriteManager.ts';
 import {
   resolveBuildingSpriteState,
@@ -88,6 +91,13 @@ export interface RenderOptions {
     action: 'build_or_upgrade' | 'delete';
     valid: boolean;
   } | null;
+  bridgeBlueprintPreview?: {
+    bankA: BridgeGridPoint | null;
+    bankAValid: boolean;
+    blueprint: BridgeBlueprintResult | null;
+    material: BridgeMaterial;
+  } | null;
+  selectedBridgeId?: string | null;
   editorMode: boolean;
   currentUid: string;
   selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
@@ -146,6 +156,7 @@ export function renderIsometricWorld(
   const mapSeed = snapshot.mapSeed ?? params.mapGeneration?.seed ?? 1011;
   const genConfig = params.mapGeneration;
   const regionId = snapshot.regionId;
+  const sectorId = snapshot.sectorId;
 
   // 3. Subtle placement / road footprint preview
   if (hoverTile && (placementPreview || roadPreview || editorMode)) {
@@ -239,29 +250,29 @@ export function renderIsometricWorld(
         mapSeed,
         genConfig,
         regionId,
+        sectorId,
       );
       if (terrain === 'river') {
         const pos = gridToScreen(x, y, camera, width, height);
         if (pos.sx >= -cullPad && pos.sx <= width + cullPad && pos.sy >= -cullPad && pos.sy <= height + cullPad) {
-          const shimmer = Math.sin(nowSec * 2.4 + x * 0.7 + y * 0.9) * 0.5 + 0.5;
-          ctx.fillStyle = `rgba(186, 230, 253, ${(0.08 + shimmer * 0.14).toFixed(3)})`;
+          const shimmer = Math.sin(nowSec * 2.2 + x * 0.65 + y * 0.85) * 0.5 + 0.5;
+          ctx.fillStyle = `rgba(218, 244, 255, ${(0.07 + shimmer * 0.13).toFixed(3)})`;
           ctx.beginPath();
-          ctx.ellipse(pos.sx + Math.sin(nowSec + y) * 3 * z, pos.sy, 10 * z, 2.5 * z, 0.3, 0, Math.PI * 2);
+          ctx.ellipse(
+            pos.sx + Math.sin(nowSec * 1.4 + y * 0.8) * 3.5 * z,
+            pos.sy + Math.cos(nowSec * 1.1 + x * 0.6) * 1.2 * z,
+            9.5 * z,
+            2.1 * z,
+            0.26,
+            0,
+            Math.PI * 2,
+          );
           ctx.fill();
         }
         continue;
       }
       if (terrain === 'bridge') {
-        const pos = gridToScreen(x, y, camera, width, height);
-        if (pos.sx >= -cullPad && pos.sx <= width + cullPad && pos.sy >= -cullPad && pos.sy <= height + cullPad) {
-          // Subtle timber corner posts for strategic bridges
-          ctx.fillStyle = '#4A321F';
-          ctx.fillRect(pos.sx - 12 * z, pos.sy - 8 * z, 2.4 * z, 6 * z);
-          ctx.fillRect(pos.sx + 10 * z, pos.sy - 6 * z, 2.4 * z, 6 * z);
-          ctx.fillStyle = '#D97706';
-          ctx.fillRect(pos.sx - 12 * z, pos.sy - 9 * z, 2.4 * z, 1.5 * z);
-          ctx.fillRect(pos.sx + 10 * z, pos.sy - 7 * z, 2.4 * z, 1.5 * z);
-        }
+        // Unified architectural bridges are rendered as complete spans by renderMapBridges()
         continue;
       }
       if (
@@ -330,6 +341,34 @@ export function renderIsometricWorld(
         neighborMask,
       });
     }
+  }
+
+  // 4.1 Unified modular sectional wooden & stone arched bridges (drawn above river water, below units/props)
+  renderMapBridges(
+    ctx,
+    camera,
+    width,
+    height,
+    mapW,
+    mapH,
+    snapshot.terrainOverrides,
+    mapSeed,
+    genConfig,
+    regionId,
+    sectorId,
+    snapshot.bridges,
+    opts.selectedBridgeId,
+  );
+
+  // 4.2 Live bank-to-bank bridge blueprint overlay (red until snapping cleanly to opposite bank, green when valid)
+  if (opts.bridgeBlueprintPreview) {
+    renderBridgeBlueprint(ctx, camera, width, height, {
+      bankA: opts.bridgeBlueprintPreview.bankA,
+      hoverTile,
+      bankAValid: opts.bridgeBlueprintPreview.bankAValid,
+      blueprint: opts.bridgeBlueprintPreview.blueprint,
+      material: opts.bridgeBlueprintPreview.material,
+    });
   }
 
   const nowMs = nowSec * 1000;
@@ -418,10 +457,22 @@ export function renderIsometricWorld(
           nowSec,
         );
       } else {
+        const unitTerrain = getEffectiveTerrainAt(
+          Math.round(item.renderX),
+          Math.round(item.renderY),
+          mapW,
+          mapH,
+          snapshot.terrainOverrides,
+          mapSeed,
+          genConfig,
+          regionId,
+          sectorId,
+        );
+        const bridgeLift = unitTerrain === 'bridge' ? 5.2 * z : 0;
         drawGeorgianUnit(
           ctx,
           sx,
-          sy,
+          sy - bridgeLift,
           z,
           ent,
           isSelected,

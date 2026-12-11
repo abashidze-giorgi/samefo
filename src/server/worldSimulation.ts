@@ -1,5 +1,6 @@
 import {
   type ActiveRaidInfo,
+  type BridgeStructure,
   type ClientCommand,
   type CombatEffect,
   type EntityInstance,
@@ -57,6 +58,21 @@ import {
   tileKey,
 } from '../core/map/defaultTerrain.ts';
 import {
+  type BridgeCollisionIndex,
+  buildBridgeCollisionIndex,
+  clampPositionInsideBridgeRailing,
+  computeBridgeBuildCost,
+  computeBridgeBuildTimeSec,
+  computeBridgeMaxHp,
+  computeBridgeStoneUpgradeCost,
+  computeBridgeWidenCost,
+  extractInitialBridgesFromGrid,
+  hasStoneBridgeTech,
+  isBridgeStepAllowed,
+  planBridgeBlueprint,
+  planBridgeWiden,
+} from '../core/map/bridges.ts';
+import {
   DEFAULT_REGION_ID,
   DEFAULT_SECTOR_ID,
   getSectorById,
@@ -99,6 +115,8 @@ export class WorldSimulationEngine {
   private mapSeed: number;
   private terrainOverrides: Record<string, TerrainType> = {};
   private tileReserves: Record<string, number> = {};
+  private bridges: Map<string, BridgeStructure> = new Map();
+  private bridgeIndex: BridgeCollisionIndex = buildBridgeCollisionIndex([]);
   private players: Record<string, PlayerState> = {};
   private entities: Record<string, EntityInstance> = {};
   private recentEffects: CombatEffect[] = [];
@@ -119,6 +137,37 @@ export class WorldSimulationEngine {
     const secDef = getSectorById(sectorId);
     this.sectorName = secDef.name || sectorId;
     this.mapSeed = secDef.defaultSeed || this.parameters.mapGeneration.seed || 1011;
+    this.initBridgesFromTerrain();
+  }
+
+  private rebuildBridgeIndex(): void {
+    this.bridgeIndex = buildBridgeCollisionIndex(Array.from(this.bridges.values()));
+  }
+
+  private initBridgesFromTerrain(savedBridges?: BridgeStructure[]): void {
+    this.bridges.clear();
+    if (Array.isArray(savedBridges) && savedBridges.length > 0) {
+      for (const b of savedBridges) {
+        if (!b || !b.id || !Array.isArray(b.deckTiles)) continue;
+        this.bridges.set(b.id, {
+          ...b,
+          deckTiles: b.deckTiles.map((p) => ({ x: p.x, y: p.y })),
+          portalTilesA: (b.portalTilesA ?? []).map((p) => ({ x: p.x, y: p.y })),
+          portalTilesB: (b.portalTilesB ?? []).map((p) => ({ x: p.x, y: p.y })),
+        });
+      }
+    } else {
+      const extracted = extractInitialBridgesFromGrid(
+        this.parameters.general.mapWidth,
+        this.parameters.general.mapHeight,
+        (gx, gy) => this.terrainAt(gx, gy),
+        this.estateOwnerUid ?? 'neutral',
+      );
+      for (const b of extracted) {
+        this.bridges.set(b.id, b);
+      }
+    }
+    this.rebuildBridgeIndex();
   }
 
   public getSectorId(): string {
@@ -205,6 +254,7 @@ export class WorldSimulationEngine {
       mapHeight: this.parameters.general.mapHeight,
       terrainOverrides: { ...this.terrainOverrides },
       tileReserves: { ...this.tileReserves },
+      bridges: Array.from(this.bridges.values()),
       players: this.players,
       entities: this.entities,
       recentEffects: this.recentEffects,
@@ -237,6 +287,7 @@ export class WorldSimulationEngine {
       cleanOverrides[k] = normalizeTerrainType(v);
     }
     this.terrainOverrides = cleanOverrides;
+    this.initBridgesFromTerrain(saved.bridges);
     this.pathFlowCache.clear();
 
     const cleanReserves: Record<string, number> = {};
@@ -591,6 +642,8 @@ export class WorldSimulationEngine {
   }
 
   private isImpassableAt(gx: number, gy: number): boolean {
+    const b = this.bridgeIndex.deckMap.get(tileKey(gx, gy));
+    if (b && !b.completed) return true;
     return isTerrainImpassable(this.terrainAt(gx, gy), this.parameters);
   }
 
@@ -964,6 +1017,7 @@ export class WorldSimulationEngine {
       unit.stance = getDefaultUnitStance(uParams?.branch);
     }
     unit.buildTargetId = null;
+    unit.buildBridgeTargetId = null;
     unit.repairTargetId = null;
     unit.gatherTile = null;
     unit.gatherFarmId = null;
@@ -1127,6 +1181,7 @@ export class WorldSimulationEngine {
       Object.keys(terrainOverrides).length > 0
     ) {
       this.terrainOverrides = { ...terrainOverrides };
+      this.initBridgesFromTerrain();
       this.pathFlowCache.clear();
     }
 
@@ -1310,6 +1365,7 @@ export class WorldSimulationEngine {
         }
         player.resources = subtractResources(player.resources, cost);
         this.terrainOverrides[key] = nextRoad;
+        delete this.tileReserves[key];
         this.pathFlowCache.clear();
         this.pushEffect({
           fromX: gx,
@@ -1323,6 +1379,293 @@ export class WorldSimulationEngine {
         return {
           ok: true,
           notice: `${this.parameters.terrain[nextRoad]?.name ?? nextRoad} დაგებულია.`,
+        };
+      }
+
+      case 'command:build_bridge': {
+        const w = this.parameters.general.mapWidth;
+        const h = this.parameters.general.mapHeight;
+        const material = cmd.material === 'stone' ? 'stone' : 'wood';
+
+        if (material === 'stone' && !hasStoneBridgeTech(player.researchedTechs)) {
+          return {
+            ok: false,
+            error: 'ქვის ხიდის ასაშენებლად ჯერ აკადემიაში გამოიგონე „ქვის ხიდების არქიტექტურა“.',
+          };
+        }
+
+        const plan = planBridgeBlueprint({
+          bankAX: Math.round(cmd.bankAX),
+          bankAY: Math.round(cmd.bankAY),
+          targetX: Math.round(cmd.bankBX),
+          targetY: Math.round(cmd.bankBY),
+          material,
+          ownerUid: senderUid,
+          mapW: w,
+          mapH: h,
+          getTerrainAt: (gx, gy) => this.terrainAt(gx, gy),
+          existingBridges: Array.from(this.bridges.values()),
+          isBlockedByBuilding: (gx, gy) => Boolean(this.findBlockingBuilding(gx, gy)),
+        });
+
+        if (!plan.valid || !plan.preview) {
+          return {
+            ok: false,
+            error: plan.reason || 'ამ ადგილას ხიდის აშენება შეუძლებელია.',
+          };
+        }
+
+        if (!canAfford(player.resources, plan.cost)) {
+          return {
+            ok: false,
+            error: 'არასაკმარისი რესურსები ამ სიგრძის ხიდისთვის.',
+          };
+        }
+
+        player.resources = subtractResources(player.resources, plan.cost);
+
+        const maxHp = computeBridgeMaxHp(plan.sectionCount, material, 1);
+        const bridge: BridgeStructure = {
+          ...plan.preview,
+          id: genId('bridge'),
+          ownerUid: senderUid,
+          material,
+          widthTier: 1,
+          completed: false,
+          buildProgress: 0,
+          hp: Math.max(15, Math.round(maxHp * 0.15)),
+          maxHp,
+          isPreBuilt: false,
+        };
+
+        this.bridges.set(bridge.id, bridge);
+        this.rebuildBridgeIndex();
+        this.pathFlowCache.clear();
+
+        // Assign requested workers, or auto-pick nearest idle worker of this player
+        const assigned: EntityInstance[] = [];
+        for (const wid of cmd.workerIds ?? []) {
+          const unit = this.entities[wid];
+          if (
+            unit &&
+            unit.entityType === 'unit' &&
+            unit.ownerUid === senderUid &&
+            this.parameters.units[unit.moduleId]?.canBuild
+          ) {
+            assigned.push(unit);
+          }
+        }
+        if (assigned.length === 0) {
+          let bestWorker: EntityInstance | null = null;
+          let bestDist = Infinity;
+          for (const ent of Object.values(this.entities)) {
+            if (
+              ent.entityType !== 'unit' ||
+              ent.ownerUid !== senderUid ||
+              ent.hp <= 0 ||
+              !this.parameters.units[ent.moduleId]?.canBuild
+            ) {
+              continue;
+            }
+            const busyPenalty =
+              ent.buildTargetId || ent.buildBridgeTargetId || ent.gatherTile ? 18 : 0;
+            const d = Math.hypot(ent.x - bridge.bankA.x, ent.y - bridge.bankA.y) + busyPenalty;
+            if (d < bestDist) {
+              bestDist = d;
+              bestWorker = ent;
+            }
+          }
+          if (bestWorker) assigned.push(bestWorker);
+        }
+
+        for (const worker of assigned) {
+          this.clearUnitOrders(worker);
+          worker.buildBridgeTargetId = bridge.id;
+        }
+
+        return {
+          ok: true,
+          notice: `${material === 'stone' ? 'ქვის' : 'ხის'} ხიდის მშენებლობა დაიწყო (${bridge.sectionCount} სექცია) — გლეხები ააშენებენ ნაპირიდან.`,
+        };
+      }
+
+      case 'command:assign_bridge_builder': {
+        const bridge = this.bridges.get(cmd.bridgeId);
+        if (!bridge) {
+          return { ok: false, error: 'ხიდი ვერ მოიძებნა.' };
+        }
+        if (bridge.completed) {
+          return { ok: false, error: 'ეს ხიდი უკვე აშენებულია.' };
+        }
+        let assigned = 0;
+        for (const wid of cmd.workerIds ?? []) {
+          const unit = this.entities[wid];
+          if (
+            unit &&
+            unit.entityType === 'unit' &&
+            unit.ownerUid === senderUid &&
+            this.parameters.units[unit.moduleId]?.canBuild
+          ) {
+            this.clearUnitOrders(unit);
+            unit.buildBridgeTargetId = bridge.id;
+            assigned++;
+          }
+        }
+        return assigned > 0
+          ? { ok: true, notice: `${assigned} გლეხი გაიგზავნა ხიდის მშენებლობაზე.` }
+          : { ok: false, error: 'აირჩიეთ გლეხი ხიდის ასაშენებლად.' };
+      }
+
+      case 'command:upgrade_bridge': {
+        const bridge = this.bridges.get(cmd.bridgeId);
+        if (!bridge) {
+          return { ok: false, error: 'ხიდი ვერ მოიძებნა.' };
+        }
+        if (!bridge.completed) {
+          return { ok: false, error: 'ჯერ დაასრულეთ ხიდის მშენებლობა.' };
+        }
+
+        if (cmd.upgradeKind === 'widen') {
+          const plan = planBridgeWiden({
+            bridge,
+            mapW: this.parameters.general.mapWidth,
+            mapH: this.parameters.general.mapHeight,
+            getTerrainAt: (gx, gy) => this.terrainAt(gx, gy),
+            existingBridges: Array.from(this.bridges.values()),
+            isBlockedByBuilding: (gx, gy) => Boolean(this.findBlockingBuilding(gx, gy)),
+          });
+          if (!plan.ok || !plan.nextWidthTier || !plan.deckTiles) {
+            return { ok: false, error: plan.error || 'ხიდის გაფართოება შეუძლებელია.' };
+          }
+          const cost = computeBridgeWidenCost(bridge.sectionCount, bridge.material);
+          if (!canAfford(player.resources, cost)) {
+            return { ok: false, error: 'არასაკმარისი რესურსები ხიდის გასაფართოებლად.' };
+          }
+          player.resources = subtractResources(player.resources, cost);
+
+          const prevRatio = bridge.hp / Math.max(1, bridge.maxHp);
+          bridge.widthTier = plan.nextWidthTier;
+          bridge.deckTiles = plan.deckTiles;
+          bridge.portalTilesA = plan.portalTilesA ?? bridge.portalTilesA;
+          bridge.portalTilesB = plan.portalTilesB ?? bridge.portalTilesB;
+          bridge.maxHp = computeBridgeMaxHp(bridge.sectionCount, bridge.material, bridge.widthTier);
+          bridge.hp = Math.max(1, Math.round(bridge.maxHp * prevRatio));
+
+          for (const d of bridge.deckTiles) {
+            const dk = tileKey(d.x, d.y);
+            this.terrainOverrides[dk] = 'bridge';
+            delete this.tileReserves[dk];
+          }
+          this.rebuildBridgeIndex();
+          this.pathFlowCache.clear();
+
+          const mid = bridge.deckTiles[Math.floor(bridge.deckTiles.length / 2)] ?? bridge.bankA;
+          this.pushEffect({
+            fromX: mid.x,
+            fromY: mid.y,
+            toX: mid.x,
+            toY: mid.y,
+            damage: 0,
+            kind: 'upgrade',
+            label: `ხიდი გაფართოვდა (${bridge.widthTier}/3 ზოლი)`,
+          });
+          return {
+            ok: true,
+            notice: `ხიდი გაფართოვდა (${bridge.widthTier}/3 ზოლი).`,
+          };
+        }
+
+        // upgrade === 'stone'
+        if (bridge.material === 'stone') {
+          return { ok: false, error: 'ეს ხიდი უკვე ქვის თაღოვანია.' };
+        }
+        if (!hasStoneBridgeTech(player.researchedTechs)) {
+          return {
+            ok: false,
+            error: 'ქვის ხიდზე გადასაყვანად ჯერ აკადემიაში გამოიგონე „ქვის ხიდების არქიტექტურა“.',
+          };
+        }
+        const cost = computeBridgeStoneUpgradeCost(bridge.sectionCount, bridge.widthTier);
+        if (!canAfford(player.resources, cost)) {
+          return { ok: false, error: 'არასაკმარისი რესურსები ქვის ხიდად გადასაკეთებლად.' };
+        }
+        player.resources = subtractResources(player.resources, cost);
+
+        bridge.material = 'stone';
+        bridge.maxHp = computeBridgeMaxHp(bridge.sectionCount, 'stone', bridge.widthTier);
+        bridge.hp = bridge.maxHp;
+
+        const mid = bridge.deckTiles[Math.floor(bridge.deckTiles.length / 2)] ?? bridge.bankA;
+        this.pushEffect({
+          fromX: mid.x,
+          fromY: mid.y,
+          toX: mid.x,
+          toY: mid.y,
+          damage: 0,
+          kind: 'upgrade',
+          label: 'ქვის თაღოვანი ხიდი',
+        });
+        return {
+          ok: true,
+          notice: 'ხიდი გადაკეთდა გამძლე ქვის თაღოვან ხიდად!',
+        };
+      }
+
+      case 'command:demolish_bridge': {
+        const bridge = this.bridges.get(cmd.bridgeId);
+        if (!bridge) {
+          return { ok: false, error: 'ხიდი ვერ მოიძებნა.' };
+        }
+
+        const deckKeySet = new Set(bridge.deckTiles.map((d) => tileKey(d.x, d.y)));
+        for (const d of bridge.deckTiles) {
+          const dk = tileKey(d.x, d.y);
+          this.terrainOverrides[dk] = 'river';
+          delete this.tileReserves[dk];
+        }
+
+        const portals = [...bridge.portalTilesA, ...bridge.portalTilesB];
+        for (const ent of Object.values(this.entities)) {
+          if (ent.entityType !== 'unit') continue;
+          if (ent.buildBridgeTargetId === bridge.id) {
+            ent.buildBridgeTargetId = null;
+          }
+          if (deckKeySet.has(tileKey(Math.round(ent.x), Math.round(ent.y)))) {
+            // Relocate stranded units safely onto nearest dry riverbank portal
+            let bestPortal = portals[0] ?? bridge.bankA;
+            let bestDist = Infinity;
+            for (const p of portals) {
+              const d = Math.hypot(ent.x - p.x, ent.y - p.y);
+              if (d < bestDist) {
+                bestDist = d;
+                bestPortal = p;
+              }
+            }
+            const safe = this.findNearestPassableTile(bestPortal.x, bestPortal.y);
+            ent.x = safe.x;
+            ent.y = safe.y;
+            ent.targetX = null;
+            ent.targetY = null;
+          }
+        }
+
+        const mid = bridge.deckTiles[Math.floor(bridge.deckTiles.length / 2)] ?? bridge.bankA;
+        this.bridges.delete(bridge.id);
+        this.rebuildBridgeIndex();
+        this.pathFlowCache.clear();
+
+        this.pushEffect({
+          fromX: mid.x,
+          fromY: mid.y,
+          toX: mid.x,
+          toY: mid.y,
+          damage: 0,
+          kind: 'melee',
+          label: 'ხიდი დაინგრა',
+        });
+        return {
+          ok: true,
+          notice: 'ხიდი დანგრეულია — მდინარის კალაპოტი აღდგა.',
         };
       }
 
@@ -2489,9 +2832,21 @@ export class WorldSimulationEngine {
         }
         const normalized: Record<string, TerrainType> = {};
         for (const [k, v] of Object.entries(cmd.terrainOverrides ?? {})) {
-          normalized[k] = normalizeTerrainType(v);
+          const nt = normalizeTerrainType(v);
+          normalized[k] = nt;
+          if (
+            nt === 'road_dirt' ||
+            nt === 'road_cobble' ||
+            nt === 'road_royal' ||
+            nt === 'bridge' ||
+            nt === 'river' ||
+            nt === 'plain'
+          ) {
+            delete this.tileReserves[k];
+          }
         }
         this.terrainOverrides = normalized;
+        this.initBridgesFromTerrain();
         this.pathFlowCache.clear();
         return { ok: true };
       }
@@ -2535,6 +2890,7 @@ export class WorldSimulationEngine {
         this.parameters.mapGeneration.seed = nextSeed;
         this.terrainOverrides = {};
         this.tileReserves = {};
+        this.initBridgesFromTerrain();
         this.pathFlowCache.clear();
         // Re-center owner spawn inside new clearing if map size changed
         const spawn = getSpawnCenter(
@@ -2916,6 +3272,7 @@ export class WorldSimulationEngine {
 
       const hasCivilianJob = Boolean(
         unit.buildTargetId ||
+          unit.buildBridgeTargetId ||
           unit.repairTargetId ||
           unit.dropoffInsideBuildingId ||
           unit.dropoffTargetId ||
@@ -3080,6 +3437,84 @@ export class WorldSimulationEngine {
           if (dist > workRange * 0.85) {
             const stand = this.getExteriorStandPoint(unit.x, unit.y, targetB, 0.16, unit.id);
             this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+          }
+          continue;
+        }
+      }
+
+      // B1. Bridge construction from dry riverbank (strictly progressive 0 -> 100%)
+      if (unit.buildBridgeTargetId) {
+        const targetBridge = this.bridges.get(unit.buildBridgeTargetId);
+        if (!targetBridge || targetBridge.completed) {
+          unit.buildBridgeTargetId = null;
+        } else {
+          const portals = [...targetBridge.portalTilesA, ...targetBridge.portalTilesB];
+          let nearestPortal = portals[0] ?? targetBridge.bankA;
+          let nearestDist = Infinity;
+          for (const p of portals) {
+            const d = Math.hypot(unit.x - p.x, unit.y - p.y);
+            if (d < nearestDist) {
+              nearestDist = d;
+              nearestPortal = p;
+            }
+          }
+          if (nearestDist > 1.45) {
+            this.moveUnitToward(unit, nearestPortal.x, nearestPortal.y, unitTerrain, dt);
+          } else {
+            const buildTimeSec = Math.max(
+              2,
+              computeBridgeBuildTimeSec(targetBridge.sectionCount, targetBridge.material),
+            );
+            const buildSpeedPct = getTechBonusTotal(
+              this.players[unit.ownerUid]?.researchedTechs ?? [],
+              'build_speed_percent',
+              this.parameters,
+            );
+            const progressStep = (dt / buildTimeSec) * (1 + buildSpeedPct / 100);
+            targetBridge.buildProgress = Math.min(1, targetBridge.buildProgress + progressStep);
+            targetBridge.hp = Math.max(
+              1,
+              Math.round(targetBridge.maxHp * Math.max(0.15, targetBridge.buildProgress)),
+            );
+            if (this.tick % 8 === 0) {
+              const mid =
+                targetBridge.deckTiles[Math.floor(targetBridge.deckTiles.length / 2)] ??
+                targetBridge.bankA;
+              this.pushEffect({
+                fromX: unit.x,
+                fromY: unit.y,
+                toX: mid.x,
+                toY: mid.y,
+                damage: 0,
+                kind: 'build',
+              });
+            }
+            if (targetBridge.buildProgress >= 1) {
+              targetBridge.completed = true;
+              targetBridge.buildProgress = 1;
+              targetBridge.hp = targetBridge.maxHp;
+              for (const d of targetBridge.deckTiles) {
+                const dk = tileKey(d.x, d.y);
+                this.terrainOverrides[dk] = 'bridge';
+                delete this.tileReserves[dk];
+              }
+              this.rebuildBridgeIndex();
+              this.pathFlowCache.clear();
+              const mid =
+                targetBridge.deckTiles[Math.floor(targetBridge.deckTiles.length / 2)] ??
+                targetBridge.bankA;
+              this.pushEffect({
+                fromX: mid.x,
+                fromY: mid.y,
+                toX: mid.x,
+                toY: mid.y,
+                damage: 0,
+                kind: 'upgrade',
+                label:
+                  targetBridge.material === 'stone' ? 'ქვის ხიდი აშენდა' : 'ხის ხიდი აშენდა',
+              });
+              unit.buildBridgeTargetId = null;
+            }
           }
           continue;
         }
@@ -3753,19 +4188,45 @@ export class WorldSimulationEngine {
           const bx = clamp(b.x + nx * push, 0.15, maxW - 0.15);
           const by = clamp(b.y + ny * push, 0.15, maxH - 0.15);
 
+          const aPrevX = Math.round(a.x);
+          const aPrevY = Math.round(a.y);
+          const aNextX = Math.round(ax);
+          const aNextY = Math.round(ay);
           if (
             !this.findBlockingBuilding(ax, ay) &&
-            !this.isImpassableAt(Math.round(ax), Math.round(ay))
+            !this.isImpassableAt(aNextX, aNextY) &&
+            ((aPrevX === aNextX && aPrevY === aNextY) ||
+              isBridgeStepAllowed(aPrevX, aPrevY, aNextX, aNextY, this.bridgeIndex))
           ) {
-            a.x = ax;
-            a.y = ay;
+            const bridgeA = this.bridgeIndex.deckMap.get(tileKey(aNextX, aNextY));
+            if (bridgeA) {
+              const clamped = clampPositionInsideBridgeRailing(ax, ay, bridgeA);
+              a.x = clamped.x;
+              a.y = clamped.y;
+            } else {
+              a.x = ax;
+              a.y = ay;
+            }
           }
+          const bPrevX = Math.round(b.x);
+          const bPrevY = Math.round(b.y);
+          const bNextX = Math.round(bx);
+          const bNextY = Math.round(by);
           if (
             !this.findBlockingBuilding(bx, by) &&
-            !this.isImpassableAt(Math.round(bx), Math.round(by))
+            !this.isImpassableAt(bNextX, bNextY) &&
+            ((bPrevX === bNextX && bPrevY === bNextY) ||
+              isBridgeStepAllowed(bPrevX, bPrevY, bNextX, bNextY, this.bridgeIndex))
           ) {
-            b.x = bx;
-            b.y = by;
+            const bridgeB = this.bridgeIndex.deckMap.get(tileKey(bNextX, bNextY));
+            if (bridgeB) {
+              const clamped = clampPositionInsideBridgeRailing(bx, by, bridgeB);
+              b.x = clamped.x;
+              b.y = clamped.y;
+            } else {
+              b.x = bx;
+              b.y = by;
+            }
           }
         }
       }
@@ -3808,13 +4269,22 @@ export class WorldSimulationEngine {
 
   private segmentCrossesImpassable(x0: number, y0: number, x1: number, y1: number): boolean {
     const dist = Math.hypot(x1 - x0, y1 - y0);
-    const steps = Math.max(1, Math.ceil(dist * 2.2));
+    const steps = Math.max(1, Math.ceil(dist * 2.5));
+    let prevX = Math.round(x0);
+    let prevY = Math.round(y0);
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
       const sx = Math.round(x0 + (x1 - x0) * t);
       const sy = Math.round(y0 + (y1 - y0) * t);
       if (this.isImpassableAt(sx, sy)) {
         return true;
+      }
+      if (sx !== prevX || sy !== prevY) {
+        if (!isBridgeStepAllowed(prevX, prevY, sx, sy, this.bridgeIndex)) {
+          return true;
+        }
+        prevX = sx;
+        prevY = sy;
       }
     }
     return false;
@@ -3865,6 +4335,8 @@ export class WorldSimulationEngine {
         const nIdx = ny * w + nx;
         if (distField[nIdx] !== -1) continue;
         if (this.isImpassableAt(nx, ny)) continue;
+        // Enforce strict bridge side railings: flow field expands backwards (unit walks nx,ny -> cx,cy)
+        if (!isBridgeStepAllowed(nx, ny, cx, cy, this.bridgeIndex)) continue;
         if (dx !== 0 && dy !== 0) {
           // Prevent diagonal corner-cutting across rivers, mountains, or impassable forests
           if (
@@ -3930,6 +4402,7 @@ export class WorldSimulationEngine {
           if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
           const d = field[ny * w + nx];
           if (d >= 0 && d < bestDist) {
+            if (!isBridgeStepAllowed(ux, uy, nx, ny, this.bridgeIndex)) continue;
             if (dx !== 0 && dy !== 0) {
               if (
                 this.isImpassableAt(ux + dx, uy) ||
@@ -4008,29 +4481,65 @@ export class WorldSimulationEngine {
       maxH,
     );
 
-    const candBlocked = this.isImpassableAt(Math.round(candX), Math.round(candY));
+    const prevTx = Math.round(unit.x);
+    const prevTy = Math.round(unit.y);
+    const candTx = Math.round(candX);
+    const candTy = Math.round(candY);
+    const candBlocked = this.isImpassableAt(candTx, candTy);
+    const candBridgeAllowed =
+      (prevTx === candTx && prevTy === candTy) ||
+      isBridgeStepAllowed(prevTx, prevTy, candTx, candTy, this.bridgeIndex);
     const blocker = this.findBlockingBuilding(candX, candY);
-    if (!blocker && !candBlocked) {
-      unit.x = candX;
-      unit.y = candY;
+    if (!blocker && !candBlocked && candBridgeAllowed) {
+      const destBridge = this.bridgeIndex.deckMap.get(tileKey(candTx, candTy));
+      if (destBridge) {
+        const clamped = clampPositionInsideBridgeRailing(candX, candY, destBridge);
+        unit.x = clamped.x;
+        unit.y = clamped.y;
+      } else {
+        unit.x = candX;
+        unit.y = candY;
+      }
       return stepTargetX === destX && stepTargetY === destY && stepDist >= finalDist;
     }
 
-    // Slide smoothly around building exterior walls, cliffs, forests, or riverbanks
+    // Slide smoothly around building exterior walls, cliffs, forests, or bridge railings
+    const slideXTx = Math.round(candX);
+    const slideXAllowed =
+      slideXTx === prevTx || isBridgeStepAllowed(prevTx, prevTy, slideXTx, prevTy, this.bridgeIndex);
     if (
       !this.findBlockingBuilding(candX, unit.y) &&
-      !this.isImpassableAt(Math.round(candX), Math.round(unit.y)) &&
+      !this.isImpassableAt(slideXTx, prevTy) &&
+      slideXAllowed &&
       Math.abs(candX - unit.x) > 0.005
     ) {
-      unit.x = candX;
+      const bSlideX = this.bridgeIndex.deckMap.get(tileKey(slideXTx, prevTy));
+      if (bSlideX) {
+        const clamped = clampPositionInsideBridgeRailing(candX, unit.y, bSlideX);
+        unit.x = clamped.x;
+        unit.y = clamped.y;
+      } else {
+        unit.x = candX;
+      }
       return false;
     }
+    const slideYTy = Math.round(candY);
+    const slideYAllowed =
+      slideYTy === prevTy || isBridgeStepAllowed(prevTx, prevTy, prevTx, slideYTy, this.bridgeIndex);
     if (
       !this.findBlockingBuilding(unit.x, candY) &&
-      !this.isImpassableAt(Math.round(unit.x), Math.round(candY)) &&
+      !this.isImpassableAt(prevTx, slideYTy) &&
+      slideYAllowed &&
       Math.abs(candY - unit.y) > 0.005
     ) {
-      unit.y = candY;
+      const bSlideY = this.bridgeIndex.deckMap.get(tileKey(prevTx, slideYTy));
+      if (bSlideY) {
+        const clamped = clampPositionInsideBridgeRailing(unit.x, candY, bSlideY);
+        unit.x = clamped.x;
+        unit.y = clamped.y;
+      } else {
+        unit.y = candY;
+      }
       return false;
     }
 

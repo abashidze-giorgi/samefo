@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Wrench } from 'lucide-react';
+import { Anchor, ArrowUpCircle, Check, Lock, Trash2, Wrench, X } from 'lucide-react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -46,6 +46,8 @@ import {
 } from './firebase/worldRepository.ts';
 import type {
   AllianceRecord,
+  BridgeGridPoint,
+  BridgeMaterial,
   ClientCommand,
   CouncilEvaluationResult,
   EntityInstance,
@@ -62,6 +64,9 @@ import type {
   WorldSnapshot,
 } from './core/types.ts';
 import {
+  canAfford,
+  formatResourceCost,
+  getBuildingFootprint,
   getDefaultParameters,
   resolveDiplomaticRelation,
   sanitizeParameters,
@@ -74,6 +79,15 @@ import {
   isOreDepositTerrain,
   tileKey,
 } from './core/map/defaultTerrain.ts';
+import {
+  computeBridgeStoneUpgradeCost,
+  computeBridgeWidenCost,
+  hasStoneBridgeTech,
+  isTileAdjacentToRiver,
+  isValidBridgeBankTerrain,
+  planBridgeBlueprint,
+} from './core/map/bridges.ts';
+import { pickBridgeAtGrid } from './game/bridgeRenderer.ts';
 import {
   DEFAULT_REGION_ID,
   DEFAULT_SECTOR_ID,
@@ -245,6 +259,19 @@ export default function App() {
   const [pendingRoadAction, setPendingRoadAction] = useState<
     'build_or_upgrade' | 'delete' | null
   >(null);
+  const [bridgePlacement, setBridgePlacement] = useState<{
+    active: boolean;
+    bankA: BridgeGridPoint | null;
+    bankB: BridgeGridPoint | null;
+    material: BridgeMaterial;
+  }>({
+    active: false,
+    bankA: null,
+    bankB: null,
+    material: 'wood',
+  });
+  const [selectedBridgeId, setSelectedBridgeId] = useState<string | null>(null);
+  const [confirmDemolishBridgeId, setConfirmDemolishBridgeId] = useState<string | null>(null);
   const [pendingRallyBuildingId, setPendingRallyBuildingId] = useState<
     string | null
   >(null);
@@ -934,13 +961,14 @@ export default function App() {
             const incoming = msg.snapshot;
             const incomingParams = incoming.parameters;
             const resolvedParams = incomingParams
-              ? incomingParams.version >= 13 &&
+              ? incomingParams.version >= 16 &&
                 incomingParams.buildings?.house &&
                 incomingParams.buildings?.market &&
                 incomingParams.buildings?.artillery_foundry &&
                 incomingParams.terrain?.road_dirt &&
                 incomingParams.terrain?.river &&
                 incomingParams.terrain?.bridge &&
+                incomingParams.technologies?.tech_stone_bridges &&
                 incomingParams.mapGeneration
                 ? incomingParams
                 : sanitizeParameters(incomingParams)
@@ -957,6 +985,10 @@ export default function App() {
                 incoming.tileReserves !== undefined
                   ? incoming.tileReserves
                   : prev.tileReserves,
+              bridges:
+                incoming.bridges !== undefined
+                  ? incoming.bridges
+                  : prev.bridges,
             }));
 
             if (incoming.sectorId) {
@@ -1804,6 +1836,78 @@ export default function App() {
       return;
     }
 
+    // 2a-bridge. PLAY MODE: Sectional Bank-to-Bank Bridge Blueprint Placement
+    if (bridgePlacement.active) {
+      const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
+      const getT = (tx: number, ty: number) =>
+        getEffectiveTerrainAt(
+          tx,
+          ty,
+          snapshot.mapWidth,
+          snapshot.mapHeight,
+          snapshot.terrainOverrides,
+          mapSeed,
+          snapshot.parameters.mapGeneration,
+          snapshot.regionId,
+          snapshot.sectorId,
+        );
+      const isBlockedByBuilding = (tx: number, ty: number) =>
+        Object.values(snapshot.entities).some((ent) => {
+          if (ent.entityType !== 'building') return false;
+          const fp = getBuildingFootprint(snapshot.parameters.buildings[ent.moduleId]);
+          return (
+            Math.abs(tx - ent.x) <= fp.w * 0.5 + 0.15 &&
+            Math.abs(ty - ent.y) <= fp.h * 0.5 + 0.15
+          );
+        });
+
+      const rx = Math.round(gx);
+      const ry = Math.round(gy);
+      if (!bridgePlacement.bankA) {
+        const okBankA =
+          isValidBridgeBankTerrain(getT(rx, ry)) &&
+          isTileAdjacentToRiver(rx, ry, snapshot.mapWidth, snapshot.mapHeight, getT) &&
+          !isBlockedByBuilding(rx, ry);
+        if (!okBankA) {
+          showToast('აირჩიე მდინარის მშრალი ნაპირი (წყალთან მიმდებარე).', 'error');
+          return;
+        }
+        tacticalAudio.play('click');
+        setBridgePlacement((prev) => ({
+          ...prev,
+          bankA: { x: rx, y: ry },
+          bankB: null,
+        }));
+        return;
+      }
+
+      const plan = planBridgeBlueprint({
+        bankAX: bridgePlacement.bankA.x,
+        bankAY: bridgePlacement.bankA.y,
+        targetX: rx,
+        targetY: ry,
+        material: bridgePlacement.material,
+        ownerUid: user.uid,
+        mapW: snapshot.mapWidth,
+        mapH: snapshot.mapHeight,
+        getTerrainAt: getT,
+        existingBridges: snapshot.bridges ?? [],
+        isBlockedByBuilding,
+      });
+
+      if (!plan.valid || !plan.preview) {
+        showToast(plan.reason || 'მეორე ნაპირს სწორად უნდა მიებას.', 'error');
+        return;
+      }
+
+      tacticalAudio.play('click');
+      setBridgePlacement((prev) => ({
+        ...prev,
+        bankB: plan.preview!.bankB,
+      }));
+      return;
+    }
+
     // 2b. PLAY MODE: Pending Rally Point placement
     if (pendingRallyBuildingId) {
       const clickedFarmId =
@@ -1844,11 +1948,13 @@ export default function App() {
       return;
     }
 
-    // 3. PLAY MODE: Select / multi-select entity
+    // 3. PLAY MODE: Select / multi-select entity or inspect a Bridge
     setPendingRallyBuildingId(null);
     setPendingPatrolMode(false);
     setPendingRoadAction(null);
     if (clickedEntity) {
+      setSelectedBridgeId(null);
+      setConfirmDemolishBridgeId(null);
       tacticalAudio.play('click');
       if (shiftKey) {
         setSelectedIds((prev) => {
@@ -1864,7 +1970,17 @@ export default function App() {
         setSelectedIds(new Set([clickedEntity.id]));
       }
     } else {
-      setSelectedIds(new Set());
+      const clickedBridge = pickBridgeAtGrid(gx, gy, snapshot.bridges);
+      if (clickedBridge) {
+        tacticalAudio.play('click');
+        setSelectedIds(new Set());
+        setSelectedBridgeId(clickedBridge.id);
+        setConfirmDemolishBridgeId(null);
+      } else {
+        setSelectedIds(new Set());
+        setSelectedBridgeId(null);
+        setConfirmDemolishBridgeId(null);
+      }
     }
   };
 
@@ -1882,6 +1998,16 @@ export default function App() {
     }
     if (pendingRoadAction) {
       setPendingRoadAction(null);
+      return;
+    }
+    if (bridgePlacement.active) {
+      if (bridgePlacement.bankB) {
+        setBridgePlacement((prev) => ({ ...prev, bankB: null }));
+      } else if (bridgePlacement.bankA) {
+        setBridgePlacement((prev) => ({ ...prev, bankA: null, bankB: null }));
+      } else {
+        setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
+      }
       return;
     }
     if (pendingRallyBuildingId) {
@@ -1965,6 +2091,20 @@ export default function App() {
         snapshot.parameters.units[e.moduleId]?.canBuild,
     );
     const myWorkerIds = myWorkers.map((e) => e.id);
+
+    // 1.5 Right click on an unfinished bridge with workers → Assign workers to build bridge from riverbank
+    if (!clickedEntity && myWorkerIds.length > 0) {
+      const targetBridge = pickBridgeAtGrid(gx, gy, snapshot.bridges);
+      if (targetBridge && !targetBridge.completed) {
+        sendCommand({
+          type: 'command:assign_bridge_builder',
+          workerIds: myWorkerIds,
+          bridgeId: targetBridge.id,
+        });
+        tacticalAudio.play('build');
+        return;
+      }
+    }
 
     // 2. Right click on own building with workers → Build / Repair / Harvest Farm / Return Cargo
     if (
@@ -2362,6 +2502,8 @@ export default function App() {
                   }
                   setPendingPatrolMode(false);
                   setPendingRoadAction(null);
+                  setSelectedBridgeId(null);
+                  setConfirmDemolishBridgeId(null);
                   setSelectedIds((prev) => {
                     if (additive) {
                       const next = new Set(prev);
@@ -2374,6 +2516,8 @@ export default function App() {
                 editorMode={mode === 'editor' && admin && mapEditorEnabled}
                 pendingBuildModuleId={mode === 'play' ? pendingBuildModuleId : null}
                 pendingRoadAction={mode === 'play' ? pendingRoadAction : null}
+                bridgePlacement={mode === 'play' ? bridgePlacement : null}
+                selectedBridgeId={mode === 'play' ? selectedBridgeId : null}
                 pendingRallyBuildingId={
                   mode === 'play' ? pendingRallyBuildingId : null
                 }
@@ -2441,6 +2585,421 @@ export default function App() {
                 </button>
               )}
 
+              {/* Floating Bridge Blueprint Confirmation Bar (appears when Bank A + Bank B lock cleanly in green) */}
+              {mode === 'play' &&
+                user &&
+                currentPlayer &&
+                bridgePlacement.active &&
+                bridgePlacement.bankA &&
+                bridgePlacement.bankB &&
+                (() => {
+                  const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
+                  const getT = (tx: number, ty: number) =>
+                    getEffectiveTerrainAt(
+                      tx,
+                      ty,
+                      snapshot.mapWidth,
+                      snapshot.mapHeight,
+                      snapshot.terrainOverrides,
+                      mapSeed,
+                      snapshot.parameters.mapGeneration,
+                      snapshot.regionId,
+                      snapshot.sectorId,
+                    );
+                  const isBlockedByBuilding = (tx: number, ty: number) =>
+                    Object.values(snapshot.entities).some((ent) => {
+                      if (ent.entityType !== 'building') return false;
+                      const fp = getBuildingFootprint(snapshot.parameters.buildings[ent.moduleId]);
+                      return (
+                        Math.abs(tx - ent.x) <= fp.w * 0.5 + 0.15 &&
+                        Math.abs(ty - ent.y) <= fp.h * 0.5 + 0.15
+                      );
+                    });
+                  const plan = planBridgeBlueprint({
+                    bankAX: bridgePlacement.bankA.x,
+                    bankAY: bridgePlacement.bankA.y,
+                    targetX: bridgePlacement.bankB.x,
+                    targetY: bridgePlacement.bankB.y,
+                    material: bridgePlacement.material,
+                    ownerUid: user.uid,
+                    mapW: snapshot.mapWidth,
+                    mapH: snapshot.mapHeight,
+                    getTerrainAt: getT,
+                    existingBridges: snapshot.bridges ?? [],
+                    isBlockedByBuilding,
+                  });
+                  const stoneUnlocked = hasStoneBridgeTech(currentPlayer.researchedTechs);
+                  const affordable = plan.valid && canAfford(currentPlayer.resources, plan.cost);
+                  const canConfirm =
+                    plan.valid &&
+                    affordable &&
+                    (bridgePlacement.material === 'wood' || stoneUnlocked);
+                  const costItems = formatResourceCost(plan.cost, snapshot.parameters);
+                  const costLabel = costItems.map((c) => `${c.amount} ${c.name}`).join(' · ');
+
+                  return (
+                    <div className="pointer-events-auto absolute bottom-[174px] sm:bottom-[184px] left-1/2 -translate-x-1/2 z-30 w-[min(94vw,540px)] bg-[#1F1A14]/96 border border-[#4ADE80]/75 rounded shadow-2xl px-3.5 py-2.5 text-[#F2E9D8]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#6B4A27]/60">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Anchor className="w-4 h-4 text-[#86EFAC] shrink-0" />
+                          <span className="text-xs font-bold truncate">
+                            {bridgePlacement.material === 'stone'
+                              ? 'ქვის თაღოვანი ხიდი'
+                              : 'ხის ვიწრო ხიდი'}{' '}
+                            · <span className="font-numeric tabular-nums text-[#D9F99D]">{plan.sectionCount} სექცია</span>
+                          </span>
+                        </div>
+
+                        {/* Material selector: locked to Wood until Stone Bridges researched in Academy */}
+                        <div className="flex items-center border border-[#7A5730]/80 rounded overflow-hidden text-[11px] font-semibold">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBridgePlacement((prev) => ({ ...prev, material: 'wood' }))
+                            }
+                            className={`px-2.5 py-1 whitespace-nowrap cursor-pointer transition-colors ${
+                              bridgePlacement.material === 'wood'
+                                ? 'bg-[#7A5730] text-[#FFF8E7]'
+                                : 'bg-[#191510] text-[#C8B99F] hover:text-white'
+                            }`}
+                          >
+                            ხის ხიდი
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!stoneUnlocked}
+                            title={
+                              stoneUnlocked
+                                ? 'ქვის თაღოვანი ხიდი'
+                                : 'იხსნება აკადემიაში: ქვის ხიდების არქიტექტურა'
+                            }
+                            onClick={() => {
+                              if (!stoneUnlocked) return;
+                              setBridgePlacement((prev) => ({ ...prev, material: 'stone' }));
+                            }}
+                            className={`px-2.5 py-1 flex items-center gap-1 whitespace-nowrap transition-colors ${
+                              !stoneUnlocked
+                                ? 'bg-[#17130F] text-[#8E816D] cursor-not-allowed'
+                                : bridgePlacement.material === 'stone'
+                                  ? 'bg-[#5B6770] text-white cursor-pointer'
+                                  : 'bg-[#191510] text-[#C8B99F] hover:text-white cursor-pointer'
+                            }`}
+                          >
+                            {!stoneUnlocked && <Lock className="w-3 h-3 shrink-0" />}
+                            <span>ქვის ხიდი</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-numeric tabular-nums">
+                          <span className="text-[#C8B99F] mr-1.5">ფასი:</span>
+                          <span className={affordable ? 'text-[#F6D365] font-semibold' : 'text-[#FCA5A5] font-semibold'}>
+                            {costLabel}
+                          </span>
+                          {!affordable && (
+                            <span className="ml-2 text-[11px] text-[#FCA5A5] font-semibold">
+                              (არასაკმარისი რესურსი)
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBridgePlacement({
+                                active: false,
+                                bankA: null,
+                                bankB: null,
+                                material: 'wood',
+                              })
+                            }
+                            className="px-3 py-1.5 rounded text-xs font-semibold bg-[#2E261E] hover:bg-[#3F3327] border border-[#7A5730]/80 text-[#E6DAC3] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>უარყოფა</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canConfirm}
+                            onClick={() => {
+                              if (!canConfirm || !bridgePlacement.bankA || !bridgePlacement.bankB) return;
+                              const workerIds = selectedEntities
+                                .filter(
+                                  (e) =>
+                                    e.ownerUid === user.uid &&
+                                    e.entityType === 'unit' &&
+                                    snapshot.parameters.units[e.moduleId]?.canBuild,
+                                )
+                                .map((e) => e.id);
+                              sendCommand({
+                                type: 'command:build_bridge',
+                                bankAX: bridgePlacement.bankA.x,
+                                bankAY: bridgePlacement.bankA.y,
+                                bankBX: bridgePlacement.bankB.x,
+                                bankBY: bridgePlacement.bankB.y,
+                                material: bridgePlacement.material,
+                                workerIds,
+                              });
+                              tacticalAudio.play('build');
+                              setBridgePlacement({
+                                active: false,
+                                bankA: null,
+                                bankB: null,
+                                material: 'wood',
+                              });
+                            }}
+                            className={`px-3.5 py-1.5 rounded text-xs font-bold flex items-center gap-1 whitespace-nowrap border ${
+                              canConfirm
+                                ? 'bg-[#1E6B38] hover:bg-[#248244] border-[#4ADE80]/80 text-white cursor-pointer'
+                                : 'bg-[#2A221B] border-[#6B543D]/60 text-[#8F806C] cursor-not-allowed'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>დადასტურება</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+              {/* Floating Selected Bridge Inspector (Widen 1->2->3, Upgrade Wood->Stone, Demolish ANY bridge) */}
+              {mode === 'play' &&
+                user &&
+                currentPlayer &&
+                !bridgePlacement.active &&
+                selectedBridgeId &&
+                (() => {
+                  const bridge = (snapshot.bridges ?? []).find((b) => b.id === selectedBridgeId);
+                  if (!bridge) return null;
+                  const stoneUnlocked = hasStoneBridgeTech(currentPlayer.researchedTechs);
+                  const widenCost =
+                    bridge.widthTier < 3
+                      ? computeBridgeWidenCost(bridge.sectionCount, bridge.material)
+                      : null;
+                  const canAffordWiden = widenCost
+                    ? canAfford(currentPlayer.resources, widenCost)
+                    : false;
+                  const stoneCost =
+                    bridge.material === 'wood'
+                      ? computeBridgeStoneUpgradeCost(bridge.sectionCount, bridge.widthTier)
+                      : null;
+                  const canAffordStone = stoneCost
+                    ? canAfford(currentPlayer.resources, stoneCost)
+                    : false;
+                  const isConfirmingDemolish = confirmDemolishBridgeId === bridge.id;
+
+                  return (
+                    <div className="pointer-events-auto absolute bottom-[174px] sm:bottom-[184px] left-1/2 -translate-x-1/2 z-30 w-[min(94vw,560px)] bg-[#1F1A14]/96 border border-[#C89B3C]/80 rounded shadow-2xl px-3.5 py-2.5 text-[#F2E9D8]">
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#6B4A27]/60">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Anchor className="w-4 h-4 text-[#E5C169] shrink-0" />
+                          <span className="text-xs font-bold truncate">
+                            {bridge.material === 'stone' ? 'ქვის თაღოვანი ხიდი' : 'ხის ხიდი'}
+                          </span>
+                          <span className="text-[11px] font-numeric tabular-nums text-[#D6C9B4] border-l border-[#6B4A27] pl-2 whitespace-nowrap">
+                            {bridge.sectionCount} სექცია · სიგანე {bridge.widthTier}/3 · HP {Math.round(bridge.hp)}/{bridge.maxHp}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedBridgeId(null);
+                            setConfirmDemolishBridgeId(null);
+                          }}
+                          className="p-1 text-[#C8B99F] hover:text-white cursor-pointer"
+                          aria-label="დახურვა"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      {!bridge.completed ? (
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex-1 min-w-[180px]">
+                            <div className="flex justify-between text-[11px] text-[#E5C169] font-semibold mb-1 font-numeric tabular-nums">
+                              <span>მშენებლობა მიმდინარეობს ნაპირიდან</span>
+                              <span>{Math.round(bridge.buildProgress * 100)}%</span>
+                            </div>
+                            <div className="w-full h-2 bg-[#14100C] border border-[#6B4A27] overflow-hidden">
+                              <div
+                                className="h-full bg-[#EAB308] transition-all"
+                                style={{ width: `${Math.max(4, Math.round(bridge.buildProgress * 100))}%` }}
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const workers = Object.values(snapshot.entities)
+                                  .filter(
+                                    (e) =>
+                                      e.ownerUid === user.uid &&
+                                      e.entityType === 'unit' &&
+                                      e.hp > 0 &&
+                                      snapshot.parameters.units[e.moduleId]?.canBuild,
+                                  )
+                                  .sort(
+                                    (a, b) =>
+                                      Math.hypot(a.x - bridge.bankA.x, a.y - bridge.bankA.y) -
+                                      Math.hypot(b.x - bridge.bankA.x, b.y - bridge.bankA.y),
+                                  );
+                                if (workers.length === 0) {
+                                  showToast('გლეხი ვერ მოიძებნა.', 'error');
+                                  return;
+                                }
+                                sendCommand({
+                                  type: 'command:assign_bridge_builder',
+                                  bridgeId: bridge.id,
+                                  workerIds: [workers[0].id],
+                                });
+                                tacticalAudio.play('build');
+                              }}
+                              className="px-2.5 py-1.5 rounded text-xs font-semibold bg-[#7A5730] hover:bg-[#91693B] border border-[#C89B3C] text-white cursor-pointer whitespace-nowrap"
+                            >
+                              გლეხის გაგზავნა
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sendCommand({
+                                  type: 'command:demolish_bridge',
+                                  bridgeId: bridge.id,
+                                });
+                                setSelectedBridgeId(null);
+                              }}
+                              className="px-2.5 py-1.5 rounded text-xs font-semibold bg-[#5C1A1B] hover:bg-[#7A2324] border border-[#EF4444]/70 text-[#FEE2E2] cursor-pointer whitespace-nowrap"
+                            >
+                              გაუქმება
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {/* Upgrade 1: Widen Bridge (1 -> 2 -> 3 parallel sections) */}
+                            {bridge.widthTier < 3 && widenCost ? (
+                              <button
+                                type="button"
+                                disabled={!canAffordWiden}
+                                onClick={() => {
+                                  sendCommand({
+                                    type: 'command:upgrade_bridge',
+                                    bridgeId: bridge.id,
+                                    upgradeKind: 'widen',
+                                  });
+                                  tacticalAudio.play('build');
+                                }}
+                                className={`px-2.5 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 border whitespace-nowrap ${
+                                  canAffordWiden
+                                    ? 'bg-[#2B3E2B] hover:bg-[#355235] border-[#4ADE80]/70 text-[#E7F9E7] cursor-pointer'
+                                    : 'bg-[#26201A] border-[#6B543D]/60 text-[#998B77] cursor-not-allowed'
+                                }`}
+                              >
+                                <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  გაფართოება ({bridge.widthTier}→{bridge.widthTier + 1} ზოლი)
+                                </span>
+                                <span className="text-[11px] font-numeric tabular-nums opacity-90">
+                                  ({formatResourceCost(widenCost, snapshot.parameters).map((c) => `${c.amount} ${c.name}`).join(' · ')})
+                                </span>
+                              </button>
+                            ) : (
+                              <span className="px-2.5 py-1.5 rounded text-xs font-semibold bg-[#221D17] border border-[#6B4A27]/60 text-[#A89A84] whitespace-nowrap">
+                                მაქსიმალური სიგანე (3/3 ზოლი)
+                              </span>
+                            )}
+
+                            {/* Upgrade 2: Wood -> Stone Arched Bridge (gated by Academy tech) */}
+                            {bridge.material === 'wood' && stoneCost && (
+                              <button
+                                type="button"
+                                disabled={!stoneUnlocked || !canAffordStone}
+                                title={
+                                  stoneUnlocked
+                                    ? 'ქვის თაღოვან ხიდად გადაკეთება'
+                                    : 'ჯერ აკადემიაში გამოიგონე „ქვის ხიდების არქიტექტურა“'
+                                }
+                                onClick={() => {
+                                  if (!stoneUnlocked || !canAffordStone) return;
+                                  sendCommand({
+                                    type: 'command:upgrade_bridge',
+                                    bridgeId: bridge.id,
+                                    upgradeKind: 'stone',
+                                  });
+                                  tacticalAudio.play('build');
+                                }}
+                                className={`px-2.5 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 border whitespace-nowrap ${
+                                  stoneUnlocked && canAffordStone
+                                    ? 'bg-[#3C4650] hover:bg-[#4B5864] border-[#CBD5E1]/70 text-white cursor-pointer'
+                                    : 'bg-[#26201A] border-[#6B543D]/60 text-[#998B77] cursor-not-allowed'
+                                }`}
+                              >
+                                {!stoneUnlocked ? (
+                                  <>
+                                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                                    <span>ქვის ხიდი (აკადემია)</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>ქვის ხიდად გადაკეთება</span>
+                                    <span className="text-[11px] font-numeric tabular-nums opacity-90">
+                                      ({formatResourceCost(stoneCost, snapshot.parameters).map((c) => `${c.amount} ${c.name}`).join(' · ')})
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Demolish ANY Bridge (tactical destruction of pre-built or player-built bridges) */}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isConfirmingDemolish ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    sendCommand({
+                                      type: 'command:demolish_bridge',
+                                      bridgeId: bridge.id,
+                                    });
+                                    tacticalAudio.play('combat');
+                                    setSelectedBridgeId(null);
+                                    setConfirmDemolishBridgeId(null);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded text-xs font-bold bg-[#991B1B] hover:bg-[#B91C1C] border border-[#FCA5A5] text-white cursor-pointer whitespace-nowrap"
+                                >
+                                  დადასტურება
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDemolishBridgeId(null)}
+                                  className="px-2 py-1.5 rounded text-xs font-semibold bg-[#2E261E] hover:bg-[#3F3327] border border-[#7A5730] text-[#E6DAC3] cursor-pointer whitespace-nowrap"
+                                >
+                                  გაუქმება
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDemolishBridgeId(bridge.id)}
+                                className="px-2.5 py-1.5 rounded text-xs font-semibold bg-[#4E1A1B] hover:bg-[#6D2224] border border-[#EF4444]/70 text-[#FECACA] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>დანგრევა</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
               {/* Cossacks-style translucent floating bottom HUD */}
               {!(mode === 'editor' && admin) && (
                 <BottomRtsHud
@@ -2449,29 +3008,49 @@ export default function App() {
                   selectedEntities={selectedEntities}
                   pendingBuildModuleId={pendingBuildModuleId}
                   pendingRoadAction={pendingRoadAction}
+                  pendingBridgeBuildActive={bridgePlacement.active}
                   pendingRallyBuildingId={pendingRallyBuildingId}
                   pendingPatrolMode={pendingPatrolMode}
                   onStartBuildPlacement={(bId) => {
                     setPendingRoadAction(null);
+                    setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
+                    setSelectedBridgeId(null);
                     setPendingRallyBuildingId(null);
                     setPendingPatrolMode(false);
                     setPendingBuildModuleId(bId);
                   }}
                   onStartRoadAction={(action) => {
                     setPendingBuildModuleId(null);
+                    setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
+                    setSelectedBridgeId(null);
                     setPendingRallyBuildingId(null);
                     setPendingPatrolMode(false);
                     setPendingRoadAction(action);
                   }}
+                  onToggleBridgeBuildMode={() => {
+                    setPendingBuildModuleId(null);
+                    setPendingRoadAction(null);
+                    setPendingRallyBuildingId(null);
+                    setPendingPatrolMode(false);
+                    setSelectedBridgeId(null);
+                    setConfirmDemolishBridgeId(null);
+                    setBridgePlacement((prev) =>
+                      prev.active
+                        ? { active: false, bankA: null, bankB: null, material: 'wood' }
+                        : { active: true, bankA: null, bankB: null, material: 'wood' },
+                    );
+                  }}
                   onStartRallyPlacement={(bEntityId) => {
                     setPendingBuildModuleId(null);
                     setPendingRoadAction(null);
+                    setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
                     setPendingPatrolMode(false);
                     setPendingRallyBuildingId(bEntityId);
                   }}
                   onStartPatrolPlacement={(active) => {
                     setPendingBuildModuleId(null);
                     setPendingRoadAction(null);
+                    setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
                     setPendingRallyBuildingId(null);
                     setPendingPatrolMode(active);
                   }}

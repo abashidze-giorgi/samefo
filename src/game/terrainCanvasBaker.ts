@@ -111,6 +111,7 @@ function computeGenSig(gen?: MapGenerationConfig): string {
   const g = gen ?? DEFAULT_MAP_GENERATION;
   const m = g.mountainClusters ?? DEFAULT_MAP_GENERATION.mountainClusters;
   return [
+    'v4',
     g.seed,
     g.starterClearingRadius,
     g.forestClusters.minCount,
@@ -540,6 +541,8 @@ function bakeTerrainChunk(
         if (code === 7) wRoadDirt += w;
         else if (code === 8) wRoadCobble += w;
         else if (code === 9) wRoadRoyal += w;
+        // Bridge tiles gently pull the road apron flush up to the abutment bank with zero grass seam
+        else if (code === 11) wRoadDirt += w * 0.92;
       };
       addRoad(rc00, (1 - rfx) * (1 - rfy));
       addRoad(rc10, rfx * (1 - rfy));
@@ -547,45 +550,65 @@ function bakeTerrainChunk(
       addRoad(rc11, rfx * rfy);
       const wRoadTotal = wRoadDirt + wRoadCobble + wRoadRoyal;
 
-      if (tileCode === 10) {
-        // Georgian mountain river with muddy gravel bank fringe & deep flowing stream
-        const isRiverN = sampleCode(tileGx, tileGy - 1) === 10 || sampleCode(tileGx, tileGy - 1) === 11;
-        const isRiverS = sampleCode(tileGx, tileGy + 1) === 10 || sampleCode(tileGx, tileGy + 1) === 11;
-        const isRiverW = sampleCode(tileGx - 1, tileGy) === 10 || sampleCode(tileGx - 1, tileGy) === 11;
-        const isRiverE = sampleCode(tileGx + 1, tileGy) === 10 || sampleCode(tileGx + 1, tileGy) === 11;
-        const bankDist = Math.min(
-          isRiverN ? 1 : localV + 0.5,
-          isRiverS ? 1 : 0.5 - localV,
-          isRiverW ? 1 : localU + 0.5,
-          isRiverE ? 1 : 0.5 - localU,
-        );
-        const wave = Math.sin(gx * 4.5 + gy * 3.1) * 0.5 + 0.5;
-        if (bankDist < 0.14) {
-          r = 104 + grain * 24;
-          g = 96 + grain * 22;
-          b = 76 + grain * 18;
-        } else {
-          const depth = smoothstep(Math.min(1, (bankDist - 0.14) * 3.2));
-          r = 28 + wave * 14 + (grain - 0.5) * 10 - depth * 6;
-          g = 96 + wave * 20 + (grain - 0.5) * 12 + depth * 10;
-          b = 148 + wave * 24 + (grain - 0.5) * 14 + depth * 22;
+      // Smooth organic domain-warped river field (treats river=10 and bridge=11 as continuous water beneath bridges)
+      const isWaterTile = (c: number) => c === 10 || c === 11;
+      const wWarpX = (sampleValueNoise2D(gx, gy, 1.35, 811) - 0.5) * 0.34;
+      const wWarpY = (sampleValueNoise2D(gx, gy, 1.35, 887) - 0.5) * 0.34;
+      const wgx = gx + wWarpX;
+      const wgy = gy + wWarpY;
+      const wx0 = Math.floor(wgx);
+      const wy0 = Math.floor(wgy);
+      const wfx = smoothstep(wgx - wx0);
+      const wfy = smoothstep(wgy - wy0);
+
+      const wCore =
+        (isWaterTile(sampleCode(wx0, wy0)) ? (1 - wfx) * (1 - wfy) : 0) +
+        (isWaterTile(sampleCode(wx0 + 1, wy0)) ? wfx * (1 - wfy) : 0) +
+        (isWaterTile(sampleCode(wx0, wy0 + 1)) ? (1 - wfx) * wfy : 0) +
+        (isWaterTile(sampleCode(wx0 + 1, wy0 + 1)) ? wfx * wfy : 0);
+
+      // Soften corners with cardinal ring samples so riverbanks curve organically with zero diamond stair-steps
+      const wRing =
+        (isWaterTile(sampleCode(tileGx - 1, tileGy)) ? 0.25 : 0) +
+        (isWaterTile(sampleCode(tileGx + 1, tileGy)) ? 0.25 : 0) +
+        (isWaterTile(sampleCode(tileGx, tileGy - 1)) ? 0.25 : 0) +
+        (isWaterTile(sampleCode(tileGx, tileGy + 1)) ? 0.25 : 0);
+      const wWater = wCore * 0.78 + wRing * 0.22;
+
+      // 1) Organic sandy-pebble riverbank transition (applies smoothly on dry shore before roads & water)
+      if (wWater > 0.06 && wWater < 0.52) {
+        const bankNoise = (fineTuft - 0.5) * 0.09 + (grain - 0.5) * 0.03;
+        const sandMask = smoothstep((wWater - 0.11 + bankNoise) / 0.24);
+        if (sandMask > 0.01) {
+          const wetBand = smoothstep((wWater - 0.33) / 0.14);
+          let rBank = 212 - wetBand * 44 + (fineTuft - 0.5) * 18 + (grain - 0.5) * 16;
+          let gBank = 186 - wetBand * 42 + (fineTuft - 0.5) * 16 + (grain - 0.5) * 14;
+          let bBank = 138 - wetBand * 34 + (fineTuft - 0.5) * 12 + (grain - 0.5) * 12;
+
+          // Scattered smooth river pebbles along the sandy shore
+          const pebblePatch = sampleValueNoise2D(gx, gy, 3.4, 941);
+          if (pebblePatch > 0.44 && wWater > 0.16 && wWater < 0.46) {
+            const pCell = sampleStoneCell(gx * 5.2, gy * 5.2, 53);
+            if (pCell.dist < 0.26 && pCell.edge > 0.06) {
+              const pW = smoothstep((0.26 - pCell.dist) * 8) * sandMask * 0.85;
+              const pShade = 136 + pCell.shade * 52 - wetBand * 22;
+              rBank = rBank * (1 - pW) + (pShade + 6) * pW;
+              gBank = gBank * (1 - pW) + (pShade + 2) * pW;
+              bBank = bBank * (1 - pW) + (pShade - 8) * pW;
+            }
+          }
+
+          r = r * (1 - sandMask) + rBank * sandMask;
+          g = g * (1 - sandMask) + gBank * sandMask;
+          b = b * (1 - sandMask) + bBank * sandMask;
         }
-      } else if (tileCode === 11) {
-        // Medieval Timber & Stone Bridge spanning river
-        const plank = Math.sin((gx + gy) * 18) > 0 ? 10 : -8;
-        const curb = Math.abs(localU) > 0.39 || Math.abs(localV) > 0.39;
-        if (curb) {
-          r = 108 + (grain - 0.5) * 12;
-          g = 96 + (grain - 0.5) * 12;
-          b = 80 + (grain - 0.5) * 10;
-        } else {
-          r = 158 + plank + (grain - 0.5) * 12;
-          g = 120 + plank + (grain - 0.5) * 10;
-          b = 74 + plank * 0.6 + (grain - 0.5) * 8;
-        }
-      } else if (wRoadTotal > 0.16 && wMountain < 0.45) {
+      }
+
+      // 2) Roads (painted onto dry meadow & right up onto sandy bridge approaches, cleanly beneath river channel)
+      if (wRoadTotal > 0.16 && wMountain < 0.45 && wWater < 0.46) {
         const edgeNoise = (fineTuft - 0.5) * 0.12 + (grain - 0.5) * 0.04;
-        const roadBlend = smoothstep((wRoadTotal - 0.22 + edgeNoise) / 0.34);
+        const waterFade = wWater > 0.32 ? 1 - smoothstep((wWater - 0.32) / 0.14) : 1;
+        const roadBlend = smoothstep((wRoadTotal - 0.22 + edgeNoise) / 0.34) * waterFade;
 
         if (roadBlend > 0.01) {
           const dominantRoyal = wRoadRoyal >= wRoadCobble && wRoadRoyal >= wRoadDirt;
@@ -599,7 +622,6 @@ function bakeTerrainChunk(
             let gDirt = 166 - dustyShoulder * 22 + (fineTuft - 0.5) * 18 + (grain - 0.5) * 16;
             let bDirt = 122 - dustyShoulder * 18 + (fineTuft - 0.5) * 14 + (grain - 0.5) * 12;
 
-            // Organic clusters of hand-laid pale stepping stones along the path core (matches reference village lane!)
             const stoneCluster = sampleValueNoise2D(gx, gy, 2.9, 907);
             if (coreMask > 0.18 && stoneCluster > 0.30) {
               const cell = sampleStoneCell(gx * 3.6, gy * 3.6, 17);
@@ -619,7 +641,6 @@ function bakeTerrainChunk(
                 gDirt = gDirt * (1 - stoneWeight) + sG * stoneWeight;
                 bDirt = bDirt * (1 - stoneWeight) + sB * stoneWeight;
               } else if (cell.dist < stoneRadius + 0.07) {
-                // Warm recessed earth mortar around each stepping stone
                 rDirt -= 22 * coreMask;
                 gDirt -= 20 * coreMask;
                 bDirt -= 16 * coreMask;
@@ -630,7 +651,6 @@ function bakeTerrainChunk(
             g = g * (1 - roadBlend) + gDirt * roadBlend;
             b = b * (1 - roadBlend) + bDirt * roadBlend;
           } else if (dominantCobble) {
-            // Tier 2 Cobblestone Road: tight dressed river cobbles with crisp stone border
             const cell = sampleStoneCell(gx * 4.4, gy * 4.4, 23);
             const isMortar = cell.edge < 0.075;
             const sBase = isMortar ? 92 : 158 + cell.shade * 34;
@@ -641,7 +661,6 @@ function bakeTerrainChunk(
             g = g * (1 - roadBlend) + gCob * roadBlend;
             b = b * (1 - roadBlend) + bCob * roadBlend;
           } else {
-            // Tier 3 Royal Road: dressed sandstone flagstones + golden-ochre curb
             const isCurb = wRoadTotal < 0.56;
             const cell = sampleStoneCell(gx * 2.8, gy * 2.8, 31);
             const isJoint = cell.edge < 0.055;
@@ -659,6 +678,50 @@ function bakeTerrainChunk(
             g = g * (1 - roadBlend) + gRoy * roadBlend;
             b = b * (1 - roadBlend) + bRoy * roadBlend;
           }
+        }
+      }
+
+      // 3) Clear Georgian Mountain River Channel (smooth turquoise shoals -> deep flowing alpine azure)
+      //    Bridge structures are drawn cleanly above this continuous water surface in bridgeRenderer.ts!
+      if (wWater > 0.36) {
+        const edgeRipple = (fineTuft - 0.5) * 0.05;
+        const waterAlpha = smoothstep((wWater - 0.38 + edgeRipple) / 0.14);
+        if (waterAlpha > 0.01) {
+          const depth = smoothstep((wWater - 0.48) / 0.34);
+          // Elongated flow streaks following river stream
+          const currentFlow = sampleValueNoise2D(
+            gx * 0.65 + gy * 0.55,
+            gx * 0.55 - gy * 0.65,
+            2.9,
+            977,
+          );
+          const wave = Math.sin(gx * 4.2 + gy * 2.9 + currentFlow * 3.4) * 0.5 + 0.5;
+          const foamGlint =
+            wWater > 0.41 && wWater < 0.52 && currentFlow > 0.58
+              ? smoothstep((currentFlow - 0.58) / 0.25) * 0.36
+              : 0;
+
+          // Turquoise shallow shoal -> deep alpine cobalt-blue channel
+          let rWat = 76 * (1 - depth) + 26 * depth + wave * 12 + (currentFlow - 0.5) * 18 + (grain - 0.5) * 6;
+          let gWat = 172 * (1 - depth) + 114 * depth + wave * 16 + (currentFlow - 0.5) * 18 + (grain - 0.5) * 8;
+          let bWat = 186 * (1 - depth) + 162 * depth + wave * 18 + (currentFlow - 0.5) * 16 + (grain - 0.5) * 8;
+
+          if (foamGlint > 0.01) {
+            rWat = rWat * (1 - foamGlint) + 224 * foamGlint;
+            gWat = gWat * (1 - foamGlint) + 242 * foamGlint;
+            bWat = bWat * (1 - foamGlint) + 248 * foamGlint;
+          }
+
+          // Subtle bridge water shadow directly under bridge tiles for 3D depth
+          if (tileCode === 11) {
+            rWat *= 0.72;
+            gWat *= 0.76;
+            bWat *= 0.80;
+          }
+
+          r = r * (1 - waterAlpha) + rWat * waterAlpha;
+          g = g * (1 - waterAlpha) + gWat * waterAlpha;
+          b = b * (1 - waterAlpha) + bWat * waterAlpha;
         }
       }
 
