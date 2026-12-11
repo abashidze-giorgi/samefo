@@ -38,6 +38,7 @@ import {
   sanitizeParameters,
   subtractResources,
   UNIT_STANCE_LABELS,
+  UNIFIED_MINE_BUILD_ID,
   validateBuildingPlacementShared,
 } from '../core/parameters.ts';
 import { registerAllModules } from '../core/modules/registerAllModules.ts';
@@ -567,7 +568,13 @@ export class WorldSimulationEngine {
     gx: number,
     gy: number,
     buildingModuleId: string,
-  ): { ok: boolean; error?: string } {
+  ): {
+    ok: boolean;
+    error?: string;
+    resolvedModuleId?: string;
+    snappedGx?: number;
+    snappedGy?: number;
+  } {
     return validateBuildingPlacementShared({
       gx,
       gy,
@@ -1533,16 +1540,10 @@ export class WorldSimulationEngine {
       }
 
       case 'command:build': {
-        const gx = Math.round(clamp(cmd.gridX, 0, this.parameters.general.mapWidth - 1));
-        const gy = Math.round(clamp(cmd.gridY, 0, this.parameters.general.mapHeight - 1));
+        let gx = Math.round(clamp(cmd.gridX, 0, this.parameters.general.mapWidth - 1));
+        let gy = Math.round(clamp(cmd.gridY, 0, this.parameters.general.mapHeight - 1));
 
-        const bMod = EntityRegistry.getBuilding(cmd.buildingModuleId);
-        if (!bMod) {
-          return { ok: false, error: 'უცნობი შენობის მოდული.' };
-        }
-        const bParams = bMod.getParams(this.parameters);
-
-        // 1. Validate multi-tile building footprint terrain & occupancy
+        // 1. Validate multi-tile building footprint terrain & occupancy (auto-snaps & resolves unified 'mine' onto 4-tile ore deposit)
         const placement = this.validateBuildingPlacement(gx, gy, cmd.buildingModuleId);
         if (!placement.ok) {
           return {
@@ -1550,6 +1551,20 @@ export class WorldSimulationEngine {
             error: placement.error ?? 'ამ ადგილას მშენებლობა შეუძლებელია.',
           };
         }
+
+        const resolvedBuildingId =
+          placement.resolvedModuleId ??
+          (cmd.buildingModuleId === UNIFIED_MINE_BUILD_ID ? 'coal_mine' : cmd.buildingModuleId);
+        if (typeof placement.snappedGx === 'number' && typeof placement.snappedGy === 'number') {
+          gx = placement.snappedGx;
+          gy = placement.snappedGy;
+        }
+
+        const bMod = EntityRegistry.getBuilding(resolvedBuildingId);
+        if (!bMod) {
+          return { ok: false, error: 'უცნობი შენობის მოდული.' };
+        }
+        const bParams = bMod.getParams(this.parameters);
 
         // 2. Check selected workers
         const workers = cmd.workerIds
@@ -1570,7 +1585,7 @@ export class WorldSimulationEngine {
         // 3. Check Cossacks prerequisites & max limits via Limits Dispatcher
         const limitCheck = checkLimitsAndUnlocks({
           ownerUid: senderUid,
-          moduleId: cmd.buildingModuleId,
+          moduleId: resolvedBuildingId,
           entityType: 'building',
           allEntities: this.entities,
           params: this.parameters,
@@ -1582,7 +1597,7 @@ export class WorldSimulationEngine {
 
         // 4. Calculate dynamic cost via Cost Dispatcher
         const costResult = calculateCost({
-          moduleId: cmd.buildingModuleId,
+          moduleId: resolvedBuildingId,
           entityType: 'building',
           existingSameTypeCount: limitCheck.currentCount,
           params: this.parameters,
@@ -1594,12 +1609,12 @@ export class WorldSimulationEngine {
         // 5. Deduct resources & spawn building foundation
         player.resources = subtractResources(player.resources, costResult.cost);
         const buildingId = genId('bld');
-        const fullMaxHp = this.computeBuildingMaxHp(cmd.buildingModuleId, 1, senderUid);
-        const isFarm = cmd.buildingModuleId === 'farm';
+        const fullMaxHp = this.computeBuildingMaxHp(resolvedBuildingId, 1, senderUid);
+        const isFarm = resolvedBuildingId === 'farm';
         const initialFarmFood = this.parameters.mapGeneration.farmEconomy.initialFoodReserve;
         this.entities[buildingId] = {
           id: buildingId,
-          moduleId: cmd.buildingModuleId,
+          moduleId: resolvedBuildingId,
           entityType: 'building',
           ownerUid: senderUid,
           ownerName: player.displayName,

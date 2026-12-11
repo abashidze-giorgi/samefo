@@ -8,6 +8,7 @@ import {
   type GlobalRegionId,
   type MapClusterRange,
   type MapDepositRange,
+  type OreDepositTerrain,
   type PlayerState,
   type PrerequisiteRule,
   RESOURCE_IDS,
@@ -521,11 +522,139 @@ export function getFootprintCells(
   return cells;
 }
 
+export const UNIFIED_MINE_BUILD_ID = 'mine' as const;
+
+export const MINE_MODULE_IDS = ['coal_mine', 'iron_mine', 'gold_mine'] as const;
+export type MineModuleId = (typeof MINE_MODULE_IDS)[number];
+
+export const ORE_TO_MINE_MODULE: Record<OreDepositTerrain, MineModuleId> = {
+  coal_deposit: 'coal_mine',
+  iron_deposit: 'iron_mine',
+  gold_deposit: 'gold_mine',
+};
+
+export function isMineModuleId(moduleId: string | null | undefined): moduleId is MineModuleId {
+  return (
+    moduleId === 'coal_mine' ||
+    moduleId === 'iron_mine' ||
+    moduleId === 'gold_mine'
+  );
+}
+
+export interface MineDepositSnapResult {
+  ok: boolean;
+  gx: number;
+  gy: number;
+  oreTerrain: OreDepositTerrain | null;
+  mineModuleId: MineModuleId | null;
+  matchedTiles: number;
+}
+
+/**
+ * Given ANY tile (gx, gy) of a 2x2 (4-tile) ore deposit, resolves the exact 2x2 footprint origin
+ * (matching getFootprintCells(cx, cy, 2, 2)) and the corresponding mine module ID.
+ */
+export function resolveMineDepositSnap(args: {
+  gx: number;
+  gy: number;
+  mapWidth: number;
+  mapHeight: number;
+  terrainOverrides: Record<string, TerrainType>;
+  params: GameParameters;
+  mapSeed?: number;
+  regionId?: GlobalRegionId;
+  sectorId?: string;
+}): MineDepositSnapResult {
+  const {
+    gx,
+    gy,
+    mapWidth,
+    mapHeight,
+    terrainOverrides,
+    params,
+    mapSeed,
+    regionId,
+    sectorId,
+  } = args;
+
+  const getT = (x: number, y: number): TerrainType | null => {
+    if (x < 0 || y < 0 || x >= mapWidth || y >= mapHeight) return null;
+    return getEffectiveTerrainAt(
+      x,
+      y,
+      mapWidth,
+      mapHeight,
+      terrainOverrides,
+      mapSeed,
+      params.mapGeneration,
+      regionId,
+      sectorId,
+    );
+  };
+
+  const clickedTerrain = getT(gx, gy);
+  if (!clickedTerrain || !isOreDepositTerrain(clickedTerrain)) {
+    return {
+      ok: false,
+      gx,
+      gy,
+      oreTerrain: null,
+      mineModuleId: null,
+      matchedTiles: 0,
+    };
+  }
+
+  // Because getFootprintCells(cx, cy, 2, 2) covers (cx,cy), (cx+1,cy), (cx,cy+1), (cx+1,cy+1),
+  // any tile (gx,gy) belongs to one of 4 possible 2x2 origins.
+  const candidates: Array<[number, number]> = [
+    [gx, gy],
+    [gx - 1, gy],
+    [gx, gy - 1],
+    [gx - 1, gy - 1],
+  ];
+
+  let bestCx = gx;
+  let bestCy = gy;
+  let bestCount = -1;
+
+  for (const [cx, cy] of candidates) {
+    if (cx < 0 || cy < 0 || cx + 1 >= mapWidth || cy + 1 >= mapHeight) continue;
+    let count = 0;
+    let hasOtherOre = false;
+    for (let dx = 0; dx < 2; dx++) {
+      for (let dy = 0; dy < 2; dy++) {
+        const t = getT(cx + dx, cy + dy);
+        if (t === clickedTerrain) count++;
+        else if (t && isOreDepositTerrain(t)) hasOtherOre = true;
+      }
+    }
+    if (hasOtherOre) continue;
+    if (count > bestCount) {
+      bestCount = count;
+      bestCx = cx;
+      bestCy = cy;
+    }
+    if (count === 4) break;
+  }
+
+  const oreTerrain = clickedTerrain as OreDepositTerrain;
+
+  return {
+    ok: bestCount === 4,
+    gx: bestCx,
+    gy: bestCy,
+    oreTerrain,
+    mineModuleId: ORE_TO_MINE_MODULE[oreTerrain],
+    matchedTiles: Math.max(0, bestCount),
+  };
+}
+
 /**
  * Shared authoritative building placement check used identically by server validation
  * and client isometric placement ghost preview:
+ * - Supports unified 'mine' build mode by auto-snapping onto all 4 tiles of any 2x2 ore deposit
  * - Enforces map bounds
- * - Enforces strict ore-deposit placement for mines (gold/coal/iron) and blocks regular buildings on ore
+ * - Enforces strict 4-tile ore-deposit placement for mines (gold/coal/iron) and blocks regular buildings on ore
  * - Enforces no overlap AND mandatory building-to-building spacing gap (default 1 tile)
  */
 export function validateBuildingPlacementShared(args: {
@@ -540,11 +669,14 @@ export function validateBuildingPlacementShared(args: {
   mapSeed?: number;
   regionId?: GlobalRegionId;
   sectorId?: string;
-}): { ok: boolean; error?: string } {
+}): {
+  ok: boolean;
+  error?: string;
+  resolvedModuleId?: string;
+  snappedGx?: number;
+  snappedGy?: number;
+} {
   const {
-    gx,
-    gy,
-    buildingModuleId,
     mapWidth,
     mapHeight,
     terrainOverrides,
@@ -554,6 +686,47 @@ export function validateBuildingPlacementShared(args: {
     regionId,
     sectorId,
   } = args;
+
+  let gx = args.gx;
+  let gy = args.gy;
+  let buildingModuleId = args.buildingModuleId;
+
+  if (buildingModuleId === UNIFIED_MINE_BUILD_ID || isMineModuleId(buildingModuleId)) {
+    const snap = resolveMineDepositSnap({
+      gx,
+      gy,
+      mapWidth,
+      mapHeight,
+      terrainOverrides,
+      params,
+      mapSeed,
+      regionId,
+      sectorId,
+    });
+    if (buildingModuleId === UNIFIED_MINE_BUILD_ID) {
+      if (!snap.mineModuleId) {
+        return {
+          ok: false,
+          error: 'მაღარო იდგმება მხოლოდ 4-უჯრიან მადნის საბადოზე (ნახშირი, რკინა ან ოქრო).',
+        };
+      }
+      if (!snap.ok) {
+        return {
+          ok: false,
+          error: 'მაღაროსთვის საჭიროა სრული 4-უჯრიანი (2×2) მადნის საბადო.',
+          resolvedModuleId: snap.mineModuleId,
+          snappedGx: snap.gx,
+          snappedGy: snap.gy,
+        };
+      }
+      buildingModuleId = snap.mineModuleId;
+      gx = snap.gx;
+      gy = snap.gy;
+    } else if (snap.ok && snap.mineModuleId === buildingModuleId) {
+      gx = snap.gx;
+      gy = snap.gy;
+    }
+  }
   const bParams = params.buildings[buildingModuleId];
   if (!bParams) return { ok: false, error: 'უცნობი შენობა.' };
 
@@ -561,13 +734,16 @@ export function validateBuildingPlacementShared(args: {
   const cells = getFootprintCells(gx, gy, w, h);
   const requiredTerrain = bParams.requiredTerrain ?? null;
 
-  let matchedRequiredOre = false;
+  let matchedOreCount = 0;
 
   for (const c of cells) {
     if (c.x < 0 || c.y < 0 || c.x >= mapWidth || c.y >= mapHeight) {
       return {
         ok: false,
         error: `შენობა (${w}×${h}) რუკის საზღვრებს სცდება.`,
+        resolvedModuleId: buildingModuleId,
+        snappedGx: gx,
+        snappedGy: gy,
       };
     }
 
@@ -585,19 +761,26 @@ export function validateBuildingPlacementShared(args: {
     const terrainName = params.terrain[terrain]?.name ?? terrain;
 
     if (requiredTerrain) {
-      // Mine placement: every cell must be either its required ore deposit or open buildable terrain (plain/hill)
+      // Mine placement: ALL 4 cells of the 2x2 mine must sit squarely on its 4-tile ore deposit
       if (terrain === requiredTerrain) {
-        matchedRequiredOre = true;
+        matchedOreCount++;
       } else if (isOreDepositTerrain(terrain)) {
         const reqName = params.terrain[requiredTerrain]?.name ?? requiredTerrain;
         return {
           ok: false,
           error: `${bParams.shortName} იდგმება მხოლოდ ${reqName}-ზე (აქ ${terrainName}ა).`,
+          resolvedModuleId: buildingModuleId,
+          snappedGx: gx,
+          snappedGy: gy,
         };
-      } else if (!params.terrain[terrain]?.buildable) {
+      } else {
+        const reqName = params.terrain[requiredTerrain]?.name ?? requiredTerrain;
         return {
           ok: false,
-          error: `ამ ადგილას (${terrainName}) ${bParams.shortName} ვერ დაიდგმება.`,
+          error: `${bParams.shortName} სრულად უნდა განლაგდეს 4-უჯრიან ${reqName}-ზე.`,
+          resolvedModuleId: buildingModuleId,
+          snappedGx: gx,
+          snappedGy: gy,
         };
       }
     } else {
@@ -605,7 +788,7 @@ export function validateBuildingPlacementShared(args: {
       if (isOreDepositTerrain(terrain)) {
         return {
           ok: false,
-          error: `${terrainName}-ზე მხოლოდ შესაბამისი შახტა იდგმება.`,
+          error: `${terrainName}-ზე მხოლოდ მაღარო იდგმება.`,
         };
       }
       if (!params.terrain[terrain]?.buildable) {
@@ -617,11 +800,14 @@ export function validateBuildingPlacementShared(args: {
     }
   }
 
-  if (requiredTerrain && !matchedRequiredOre) {
+  if (requiredTerrain && matchedOreCount < cells.length) {
     const reqName = params.terrain[requiredTerrain]?.name ?? requiredTerrain;
     return {
       ok: false,
-      error: `${bParams.shortName} იდგმება მხოლოდ ${reqName}-ზე.`,
+      error: `${bParams.shortName} იდგმება მხოლოდ 4-უჯრიან ${reqName}-ზე.`,
+      resolvedModuleId: buildingModuleId,
+      snappedGx: gx,
+      snappedGy: gy,
     };
   }
 
@@ -663,7 +849,12 @@ export function validateBuildingPlacementShared(args: {
     }
   }
 
-  return { ok: true };
+  return {
+    ok: true,
+    resolvedModuleId: buildingModuleId,
+    snappedGx: gx,
+    snappedGy: gy,
+  };
 }
 
 export function getTechBonusTotal(
@@ -746,6 +937,7 @@ export function sanitizeParameters(
   const isLegacyPreV6 = incomingVersion < 6;
   const isLegacyPreV7 = incomingVersion < 7;
   const isLegacyPreV8 = incomingVersion < 8;
+  const isLegacyPreV14 = incomingVersion < 14;
 
   const rawMinZoom = clampNumber(
     isLegacyPreV8 ? base.general.minZoom : candidate.general?.minZoom,
@@ -1258,6 +1450,9 @@ export function sanitizeParameters(
         merged.buildings[bKey].description = base.buildings[bKey].description;
         merged.buildings[bKey].requiredTerrain = base.buildings[bKey].requiredTerrain;
       }
+      if (isLegacyPreV14 && (bKey === 'coal_mine' || bKey === 'iron_mine' || bKey === 'gold_mine')) {
+        merged.buildings[bKey].cost = { ...base.buildings[bKey].cost };
+      }
       if (bKey === 'market') {
         // Market is strictly a resource-exchange building: no levels, no passive gold, no worker drop-off
         merged.buildings[bKey].maxLevel = 1;
@@ -1268,6 +1463,13 @@ export function sanitizeParameters(
         merged.buildings[bKey].description = base.buildings[bKey].description;
       }
     }
+  }
+
+  // Keep all 3 mine types synchronized to one unified shared construction cost
+  if (merged.buildings.coal_mine && merged.buildings.iron_mine && merged.buildings.gold_mine) {
+    const sharedMineCost = { ...merged.buildings.coal_mine.cost };
+    merged.buildings.iron_mine.cost = { ...sharedMineCost };
+    merged.buildings.gold_mine.cost = { ...sharedMineCost };
   }
 
   for (const uKey of Object.keys(base.units)) {

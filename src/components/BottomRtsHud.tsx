@@ -66,8 +66,10 @@ import {
   getTechBonusTotal,
   hasNonZeroResources,
   MARKET_TRADE_QUANTITIES,
+  MINE_MODULE_IDS,
   ROAD_BUILD_COSTS,
   resolveDiplomaticRelation,
+  UNIFIED_MINE_BUILD_ID,
   UNIT_STANCE_LABELS,
 } from '../core/parameters.ts';
 import {
@@ -156,9 +158,7 @@ const ORDERED_BUILDINGS = [
   'market',
   'smithy',
   'academy',
-  'coal_mine',
-  'iron_mine',
-  'gold_mine',
+  UNIFIED_MINE_BUILD_ID,
   'infantry_barracks',
   'archer_barracks',
   'cavalry_barracks',
@@ -636,19 +636,29 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   );
   const primaryDipLabel = getDiplomaticLabel(primaryRelation);
 
-  // Ordered building list for Cossacks 3-row worker construction grid
-  const buildingModules = useMemo(() => {
+  // Ordered building list for Cossacks 2x6 worker construction grid (3 mines unified into 1 Mine button)
+  const buildingMenuItems = useMemo(() => {
     const all = EntityRegistry.listBuildings();
     const byId = new Map(all.map((b) => [b.id, b]));
-    const ordered = ORDERED_BUILDINGS.map((id) => byId.get(id)).filter(
-      (b): b is NonNullable<typeof b> => Boolean(b),
-    );
+    const items: Array<
+      | { kind: 'unified_mine'; id: typeof UNIFIED_MINE_BUILD_ID }
+      | { kind: 'building'; id: string; module: (typeof all)[number] }
+    > = [];
+    const hiddenMineSet = new Set<string>(MINE_MODULE_IDS);
+    for (const id of ORDERED_BUILDINGS) {
+      if (id === UNIFIED_MINE_BUILD_ID) {
+        items.push({ kind: 'unified_mine', id: UNIFIED_MINE_BUILD_ID });
+        continue;
+      }
+      const mod = byId.get(id);
+      if (mod) items.push({ kind: 'building', id: mod.id, module: mod });
+    }
     for (const b of all) {
-      if (!ORDERED_BUILDINGS.includes(b.id)) {
-        ordered.push(b);
+      if (!ORDERED_BUILDINGS.includes(b.id) && !hiddenMineSet.has(b.id)) {
+        items.push({ kind: 'building', id: b.id, module: b });
       }
     }
-    return ordered;
+    return items;
   }, []);
 
   const primaryBuildingTechs = useMemo(() => {
@@ -807,7 +817,15 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   }, [primary, params]);
 
   const activeBuildParam = pendingBuildModuleId
-    ? params.buildings[pendingBuildModuleId]
+    ? pendingBuildModuleId === UNIFIED_MINE_BUILD_ID
+      ? {
+          ...params.buildings.coal_mine,
+          shortName: 'მაღარო',
+          name: 'მაღარო (ნახშირი / რკინა / ოქრო)',
+          footprintW: 2,
+          footprintH: 2,
+        }
+      : params.buildings[pendingBuildModuleId]
     : null;
 
   if (collapsed) {
@@ -1299,7 +1317,90 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
             {mySelectedWorkers.length > 0 && (
               <div className="space-y-1.5">
                 <div className="grid grid-cols-6 gap-1.5">
-                  {buildingModules.map((bMod) => {
+                  {buildingMenuItems.map((item) => {
+                    if (item.kind === 'unified_mine') {
+                      const baseMineParams = params.buildings.coal_mine;
+                      const mineChecks = MINE_MODULE_IDS.map((mId) =>
+                        checkLimitsAndUnlocks({
+                          ownerUid: uid,
+                          moduleId: mId,
+                          entityType: 'building',
+                          allEntities: snapshot.entities,
+                          params,
+                          researchedTechs: myResearchedTechs,
+                        }),
+                      );
+                      const anyAllowed = mineChecks.some((c) => c.allowed);
+                      const isLocked = mineChecks.every(
+                        (c) => c.missingRequirements.length > 0,
+                      );
+                      const totalBuiltMines = mineChecks.reduce(
+                        (sum, c) => sum + c.currentCount,
+                        0,
+                      );
+                      const totalMaxMines = mineChecks.reduce(
+                        (sum, c) => sum + c.maxCount,
+                        0,
+                      );
+                      const sharedCost = baseMineParams.cost;
+                      const affordable = currentPlayer
+                        ? canAfford(currentPlayer.resources, sharedCost)
+                        : false;
+                      const costItems = formatResourceCost(sharedCost, params);
+                      const isActive = pendingBuildModuleId === UNIFIED_MINE_BUILD_ID;
+                      const spriteUrl = getBuildingPortraitUrl(playerStyle, 'coal_mine');
+                      const warning = !anyAllowed
+                        ? mineChecks[0]?.reason ?? 'მაღაროების ლიმიტი ამოიწურა'
+                        : !affordable
+                          ? 'არასაკმარისი რესურსები'
+                          : null;
+
+                      return (
+                        <CossacksIconTile
+                          key={UNIFIED_MINE_BUILD_ID}
+                          ariaLabel="მაღარო"
+                          isBuildingFrame
+                          locked={isLocked}
+                          disabled={!anyAllowed || !affordable}
+                          active={isActive}
+                          topLeftBadge={totalBuiltMines > 0 ? totalBuiltMines : null}
+                          tooltip={{
+                            id: 'bld_unified_mine',
+                            title: 'მაღარო',
+                            subtitle: '(2×2 · ავტომატური ტიპი)',
+                            description:
+                              'იდგმება ნებისმიერ 4-უჯრიან მადნის საბადოზე (ნახშირი, რკინა ან ოქრო). დაჭერისას ავტომატურად განლაგდება ოთხივე უჯრაზე და ააშენებს შესაბამისი მადნის მაღაროს.',
+                            costs: costItems,
+                            stats: [
+                              { label: 'ზომა', value: '2×2 (4 უჯრა)' },
+                              { label: 'დრო', value: `${baseMineParams.buildTimeSec}წმ` },
+                              { label: 'ადგილი', value: 'ნახშირი / რკინა / ოქრო' },
+                              { label: 'ლიმიტი', value: `${totalBuiltMines}/${totalMaxMines}` },
+                            ],
+                            warning,
+                          }}
+                          onHoverTooltip={handleHoverTooltip}
+                          onExecute={() =>
+                            onStartBuildPlacement(
+                              isActive ? null : UNIFIED_MINE_BUILD_ID,
+                            )
+                          }
+                        >
+                          {spriteUrl ? (
+                            <img
+                              src={spriteUrl}
+                              alt="მაღარო"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-contain pt-1"
+                            />
+                          ) : (
+                            <Pickaxe className="w-5 h-5 text-[#E5C169]" />
+                          )}
+                        </CossacksIconTile>
+                      );
+                    }
+
+                    const bMod = item.module;
                     const bParams = bMod.getParams(params);
                     const limitCheck = checkLimitsAndUnlocks({
                       ownerUid: uid,
@@ -1323,15 +1424,6 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                     const isActive = pendingBuildModuleId === bMod.id;
                     const spriteUrl = getBuildingPortraitUrl(playerStyle, bMod.id);
                     const { w: fw, h: fh } = getBuildingFootprint(bParams);
-
-                    const oreColor =
-                      bParams.mineOreVisual === 'coal'
-                        ? '#1F2937'
-                        : bParams.mineOreVisual === 'iron'
-                          ? '#94A3B8'
-                          : bParams.mineOreVisual === 'gold'
-                            ? '#FACC15'
-                            : null;
 
                     const stats: Array<{ label: string; value: string }> = [
                       { label: 'ზომა', value: `${fw}×${fh}` },
@@ -1363,7 +1455,6 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                         locked={isLocked}
                         disabled={!limitCheck.allowed || !affordable}
                         active={isActive}
-                        oreDotColor={oreColor}
                         topLeftBadge={
                           limitCheck.currentCount > 0 ? limitCheck.currentCount : null
                         }

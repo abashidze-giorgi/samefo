@@ -17,6 +17,7 @@ import {
 } from '../game/isometricRenderer.ts';
 import {
   getBuildingFootprint,
+  UNIFIED_MINE_BUILD_ID,
   validateBuildingPlacementShared,
 } from '../core/parameters.ts';
 import {
@@ -42,6 +43,7 @@ interface IsometricMapCanvasProps {
   pendingRallyBuildingId?: string | null;
   pendingPatrolMode?: boolean;
   editorPlacementLabel?: string | null;
+  editorPlacementFootprint?: { w: number; h: number } | null;
   onTileLeftClick: (
     gx: number,
     gy: number,
@@ -68,6 +70,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   pendingRallyBuildingId = null,
   pendingPatrolMode = false,
   editorPlacementLabel,
+  editorPlacementFootprint,
   onTileLeftClick,
   onTileRightClick,
   onRecenter,
@@ -274,14 +277,21 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
           let placementPreview = null;
           if (hoverTile && (pendingBuildModuleId || editorPlacementLabel)) {
-            const bParams = pendingBuildModuleId
-              ? snapshot.parameters.buildings[pendingBuildModuleId]
-              : undefined;
+            const isUnifiedMine = pendingBuildModuleId === UNIFIED_MINE_BUILD_ID;
+            const bParams =
+              pendingBuildModuleId && !isUnifiedMine
+                ? snapshot.parameters.buildings[pendingBuildModuleId]
+                : undefined;
             const fp = pendingBuildModuleId
-              ? getBuildingFootprint(bParams)
-              : { w: 1, h: 1 };
+              ? isUnifiedMine
+                ? { w: 2, h: 2 }
+                : getBuildingFootprint(bParams)
+              : editorPlacementFootprint ?? { w: 1, h: 1 };
 
             let valid = true;
+            let previewGx = hoverTile.x;
+            let previewGy = hoverTile.y;
+            let resolvedId = pendingBuildModuleId ?? 'editor';
             if (pendingBuildModuleId) {
               const check = validateBuildingPlacementShared({
                 gx: hoverTile.x,
@@ -294,17 +304,28 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 params: snapshot.parameters,
                 mapSeed: snapshot.mapSeed,
                 regionId: snapshot.regionId,
+                sectorId: snapshot.sectorId,
               });
               valid = check.ok;
+              if (check.resolvedModuleId) resolvedId = check.resolvedModuleId;
+              if (typeof check.snappedGx === 'number' && typeof check.snappedGy === 'number') {
+                previewGx = check.snappedGx;
+                previewGy = check.snappedGy;
+              }
+            } else if (editorPlacementFootprint && editorPlacementFootprint.w === 2 && editorPlacementFootprint.h === 2) {
+              previewGx = Math.min(hoverTile.x, Math.max(0, snapshot.mapWidth - 2));
+              previewGy = Math.min(hoverTile.y, Math.max(0, snapshot.mapHeight - 2));
             }
 
             placementPreview = {
-              moduleId: pendingBuildModuleId ?? 'editor',
+              moduleId: resolvedId,
               entityType: 'building' as const,
               footprintW: fp.w,
               footprintH: fp.h,
               valid,
-              label: editorPlacementLabel ?? pendingBuildModuleId ?? '',
+              label: editorPlacementLabel ?? resolvedId,
+              gx: previewGx,
+              gy: previewGy,
             };
           }
 
@@ -482,6 +503,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     pendingRoadAction,
     pendingRallyBuildingId,
     editorPlacementLabel,
+    editorPlacementFootprint,
     editorMode,
     currentUid,
   ]);
@@ -1108,6 +1130,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
       {/* Pending build / rally placement banner with live placement validation feedback */}
       {pendingBuildModuleId && !editorMode && (() => {
+        const isUnifiedMine = pendingBuildModuleId === UNIFIED_MINE_BUILD_ID;
         const hoverCheck = hoverTile
           ? validateBuildingPlacementShared({
               gx: hoverTile.x,
@@ -1120,18 +1143,24 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
               params: snapshot.parameters,
               mapSeed: snapshot.mapSeed,
               regionId: snapshot.regionId,
+              sectorId: snapshot.sectorId,
             })
           : null;
-        const bInfo = snapshot.parameters.buildings[pendingBuildModuleId];
+        const resolvedId = hoverCheck?.resolvedModuleId ?? pendingBuildModuleId;
+        const bInfo = snapshot.parameters.buildings[resolvedId];
         const reqT = bInfo?.requiredTerrain
           ? snapshot.parameters.terrain[bInfo.requiredTerrain]?.name
           : null;
         const isInvalid = hoverCheck != null && !hoverCheck.ok;
         const message = isInvalid
           ? hoverCheck.error ?? 'აქ მშენებლობა შეუძლებელია.'
-          : reqT
-            ? `${bInfo?.shortName ?? ''} — დააყენე ${reqT}-ზე`
-            : 'შეეხე რუკას შენობის დასადგმელად';
+          : isUnifiedMine
+            ? hoverCheck?.ok && bInfo
+              ? `${bInfo.shortName} — დააწკაპუნეთ 4-უჯრიან საბადოზე დასადგმელად`
+              : 'მაღარო — მიიტანეთ 4-უჯრიან საბადოზე (ნახშირი, რკინა ან ოქრო)'
+            : reqT
+              ? `${bInfo?.shortName ?? ''} — დააყენე ${reqT}-ზე`
+              : 'შეეხე რუკას შენობის დასადგმელად';
         return (
           <div
             className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border px-3.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap z-10 max-w-[92vw] truncate ${

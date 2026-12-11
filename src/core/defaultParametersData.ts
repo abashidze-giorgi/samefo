@@ -1,6 +1,6 @@
 // Auto-synced from config/game-parameters.json for Node 22 native TS compatibility (no JSON import attributes needed)
 export const RAW_GAME_PARAMETERS = {
-  "version": 13,
+  "version": 14,
   "general": {
     "gameTitle": "სამეფო",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
@@ -507,9 +507,9 @@ export const RAW_GAME_PARAMETERS = {
       "baseDefense": 6,
       "buildTimeSec": 10,
       "cost": {
-        "food": 25,
-        "wood": 80,
-        "stone": 20,
+        "food": 30,
+        "wood": 85,
+        "stone": 25,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -611,10 +611,10 @@ export const RAW_GAME_PARAMETERS = {
       "baseDefense": 6,
       "buildTimeSec": 12,
       "cost": {
-        "food": 35,
-        "wood": 95,
-        "stone": 30,
-        "iron": 10,
+        "food": 30,
+        "wood": 85,
+        "stone": 25,
+        "iron": 0,
         "gold": 0,
         "coal": 0
       },

@@ -301,11 +301,15 @@ function processLoadedUnitImage(
 } {
   const natW = img.naturalWidth || 256;
   const natH = img.naturalHeight || 256;
+  const aspectFrames =
+    natW >= natH * 1.8
+      ? Math.max(2, Math.round(natW / Math.max(1, natH)))
+      : 1;
   const detectedFrameCount =
-    spec.frameCount && spec.frameCount > 1
-      ? spec.frameCount
-      : natW >= natH * 2.5
-        ? Math.max(2, Math.round(natW / Math.max(1, natH)))
+    aspectFrames > 1
+      ? aspectFrames
+      : spec.frameCount && spec.frameCount > 1
+        ? spec.frameCount
         : 1;
 
   if (detectedFrameCount > 1) {

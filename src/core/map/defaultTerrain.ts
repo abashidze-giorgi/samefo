@@ -396,11 +396,34 @@ function buildOrGetCachedEntry(
     growCluster(cx, cy, sz, TERRAIN_TO_CODE.quarry, true);
   }
 
-  // 4. Ore Deposits
+  // 3.5 Major Georgian River (generated BEFORE ore deposits so rivers never slice a 2x2 deposit)
+  const riverTiles = new Uint8Array(width * height);
+  if (hasRiver && width >= 40 && height >= 40) {
+    let prevCenterX = Math.round(width * 0.72);
+    for (let y = 0; y < height; y++) {
+      const wave = Math.sin(y * 0.085 + (effectiveSeed % 9)) * 4.2;
+      const cx = Math.max(
+        Math.round(width * 0.16),
+        Math.min(Math.round(width * 0.86), Math.round(width * 0.74 - y * 0.44 + wave)),
+      );
+      const minX = Math.min(prevCenterX, cx) - 1;
+      const maxX = Math.max(prevCenterX, cx) + 1;
+      for (let x = Math.max(0, minX); x <= Math.min(width - 1, maxX); x++) {
+        // Keep river outside immediate spawn & raid clearing
+        if (Math.hypot(x - spawn.x, y - spawn.y) > clearingR + 2 && Math.hypot(x - raidEntry.x, y - raidEntry.y) > 7) {
+          riverTiles[y * width + x] = 1;
+          setTile(x, y, TERRAIN_TO_CODE.river);
+        }
+      }
+      prevCenterX = cx;
+    }
+  }
+
+  // 4. Ore Deposits (strictly 2x2 = 4 tiles, never touching rivers or other ore deposits)
   const placeOreGroup = (minC: number, maxC: number, code: number) => {
     const target = scaledCount(minC, maxC, bias.oreBias);
     let placed = 0;
-    for (let attempt = 0; attempt < target * 18 && placed < target; attempt++) {
+    for (let attempt = 0; attempt < target * 24 && placed < target; attempt++) {
       const px = randInt(rng, 5, width - 7);
       const py = randInt(rng, 5, height - 7);
       if (place2x2Deposit(px, py, code)) {
@@ -422,50 +445,62 @@ function buildOrGetCachedEntry(
     Math.max(3, sy - Math.floor(clearingR * 0.45)),
     Math.max(8, Math.min(18, cfg.forestClusters.minSize)),
     TERRAIN_TO_CODE.forest,
-    false,
+    true,
   );
   growCluster(
     Math.max(3, sx - Math.floor(clearingR * 0.45)),
     Math.min(height - 5, sy + ring),
     Math.max(4, Math.min(7, cfg.quarryClusters.minSize)),
     TERRAIN_TO_CODE.quarry,
-    false,
+    true,
   );
 
+  const isOreCode = (c: number) =>
+    c === TERRAIN_TO_CODE.gold_deposit ||
+    c === TERRAIN_TO_CODE.coal_deposit ||
+    c === TERRAIN_TO_CODE.iron_deposit;
+
+  const canForce2x2At = (cx: number, cy: number): boolean => {
+    if (cx < 3 || cy < 3 || cx >= width - 4 || cy >= height - 4) return false;
+    for (let dy = -1; dy <= 2; dy++) {
+      for (let dx = -1; dx <= 2; dx++) {
+        const cur = getTile(cx + dx, cy + dy);
+        if (cur === TERRAIN_TO_CODE.river || cur === TERRAIN_TO_CODE.bridge || isOreCode(cur)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
   const force2x2 = (px: number, py: number, code: number) => {
-    const cx = Math.max(3, Math.min(width - 5, px));
-    const cy = Math.max(3, Math.min(height - 5, py));
-    setTile(cx, cy, code);
-    setTile(cx + 1, cy, code);
-    setTile(cx, cy + 1, code);
-    setTile(cx + 1, cy + 1, code);
+    const baseX = Math.max(3, Math.min(width - 5, px));
+    const baseY = Math.max(3, Math.min(height - 5, py));
+    let chosenX = baseX;
+    let chosenY = baseY;
+    let found = canForce2x2At(baseX, baseY);
+    for (let r = 1; !found && r <= 12; r++) {
+      for (let dy = -r; !found && dy <= r; dy++) {
+        for (let dx = -r; !found && dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          const tx = baseX + dx;
+          const ty = baseY + dy;
+          if (canForce2x2At(tx, ty)) {
+            chosenX = tx;
+            chosenY = ty;
+            found = true;
+          }
+        }
+      }
+    }
+    setTile(chosenX, chosenY, code);
+    setTile(chosenX + 1, chosenY, code);
+    setTile(chosenX, chosenY + 1, code);
+    setTile(chosenX + 1, chosenY + 1, code);
   };
   force2x2(sx + ring + 1, sy + 2, TERRAIN_TO_CODE.coal_deposit);
   force2x2(sx + 3, sy + ring + 1, TERRAIN_TO_CODE.iron_deposit);
   force2x2(sx + ring + 3, sy + ring + 2, TERRAIN_TO_CODE.gold_deposit);
-
-  // 6. Major Georgian River (if river-adjacent municipality/region) — completely divides the valley edge-to-edge
-  const riverTiles = new Uint8Array(width * height);
-  if (hasRiver && width >= 40 && height >= 40) {
-    let prevCenterX = Math.round(width * 0.72);
-    for (let y = 0; y < height; y++) {
-      const wave = Math.sin(y * 0.085 + (effectiveSeed % 9)) * 4.2;
-      const cx = Math.max(
-        Math.round(width * 0.16),
-        Math.min(Math.round(width * 0.86), Math.round(width * 0.74 - y * 0.44 + wave)),
-      );
-      const minX = Math.min(prevCenterX, cx) - 1;
-      const maxX = Math.max(prevCenterX, cx) + 1;
-      for (let x = Math.max(0, minX); x <= Math.min(width - 1, maxX); x++) {
-        // Keep river outside immediate spawn & raid clearing
-        if (Math.hypot(x - sx, y - sy) > clearingR + 2 && Math.hypot(x - raidEntry.x, y - raidEntry.y) > 7) {
-          riverTiles[y * width + x] = 1;
-          setTile(x, y, TERRAIN_TO_CODE.river);
-        }
-      }
-      prevCenterX = cx;
-    }
-  }
 
   // 7. Pre-Built Initial Narrow Dirt Roads ('road_dirt') + Strategic Bridges across River
   const paintRoadLine = (x0: number, y0: number, x1: number, y1: number) => {

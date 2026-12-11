@@ -65,6 +65,8 @@ import {
   getDefaultParameters,
   resolveDiplomaticRelation,
   sanitizeParameters,
+  UNIFIED_MINE_BUILD_ID,
+  validateBuildingPlacementShared,
 } from './core/parameters.ts';
 import { registerAllModules } from './core/modules/registerAllModules.ts';
 import {
@@ -1567,10 +1569,20 @@ export default function App() {
     // 1. ADMIN MAP EDITOR ACTIONS (Strictly guarded & only when Map Editor is explicitly enabled!)
     if (mode === 'editor' && admin && mapEditorEnabled) {
       if (editorState.tool === 'paint_terrain') {
-        const nextOverrides = {
+        const nextOverrides: Record<string, typeof editorState.terrain> = {
           ...snapshot.terrainOverrides,
-          [tileKey(gx, gy)]: editorState.terrain,
         };
+        if (isOreDepositTerrain(editorState.terrain)) {
+          // Ore deposits for mines are always 4-tile (2x2) blocks
+          const ox = Math.min(gx, Math.max(0, snapshot.mapWidth - 2));
+          const oy = Math.min(gy, Math.max(0, snapshot.mapHeight - 2));
+          nextOverrides[tileKey(ox, oy)] = editorState.terrain;
+          nextOverrides[tileKey(ox + 1, oy)] = editorState.terrain;
+          nextOverrides[tileKey(ox, oy + 1)] = editorState.terrain;
+          nextOverrides[tileKey(ox + 1, oy + 1)] = editorState.terrain;
+        } else {
+          nextOverrides[tileKey(gx, gy)] = editorState.terrain;
+        }
         setSavingBusy(true);
         try {
           await ensureWorldMapExists(
@@ -1661,6 +1673,24 @@ export default function App() {
 
     // 2. PLAY MODE: Pending Building Placement
     if (pendingBuildModuleId) {
+      const check = validateBuildingPlacementShared({
+        gx,
+        gy,
+        buildingModuleId: pendingBuildModuleId,
+        mapWidth: snapshot.mapWidth,
+        mapHeight: snapshot.mapHeight,
+        terrainOverrides: snapshot.terrainOverrides,
+        entities: snapshot.entities,
+        params: snapshot.parameters,
+        mapSeed: snapshot.mapSeed,
+        regionId: snapshot.regionId,
+        sectorId: snapshot.sectorId,
+      });
+      if (!check.ok) {
+        showToast(check.error ?? 'აქ მშენებლობა შეუძლებელია.', 'error');
+        return;
+      }
+
       const workerIds = selectedEntities
         .filter(
           (e) =>
@@ -1670,12 +1700,17 @@ export default function App() {
         )
         .map((e) => e.id);
 
+      const finalModuleId =
+        pendingBuildModuleId === UNIFIED_MINE_BUILD_ID
+          ? check.resolvedModuleId ?? UNIFIED_MINE_BUILD_ID
+          : pendingBuildModuleId;
+
       sendCommand({
         type: 'command:build',
         workerIds,
-        buildingModuleId: pendingBuildModuleId,
-        gridX: gx,
-        gridY: gy,
+        buildingModuleId: finalModuleId,
+        gridX: check.snappedGx ?? gx,
+        gridY: check.snappedGy ?? gy,
       });
       tacticalAudio.play('build');
       setPendingBuildModuleId(null);
@@ -2280,7 +2315,18 @@ export default function App() {
                 pendingPatrolMode={mode === 'play' ? pendingPatrolMode : false}
                 editorPlacementLabel={
                   mode === 'editor' && admin && mapEditorEnabled
-                    ? editorState.moduleId
+                    ? editorState.tool === 'paint_terrain'
+                      ? editorState.terrain
+                      : editorState.moduleId
+                    : null
+                }
+                editorPlacementFootprint={
+                  mode === 'editor' &&
+                  admin &&
+                  mapEditorEnabled &&
+                  editorState.tool === 'paint_terrain' &&
+                  isOreDepositTerrain(editorState.terrain)
+                    ? { w: 2, h: 2 }
                     : null
                 }
                 onTileLeftClick={(gx, gy, ent, shift) =>

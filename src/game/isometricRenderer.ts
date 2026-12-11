@@ -80,6 +80,9 @@ export interface RenderOptions {
     footprintH: number;
     valid: boolean;
     label: string;
+    /** Optional snapped tile center (e.g. 2x2 ore deposit center for unified mine placement) */
+    gx?: number;
+    gy?: number;
   } | null;
   roadPreview?: {
     action: 'build_or_upgrade' | 'delete';
@@ -104,6 +107,9 @@ type RenderQueueItem =
       kind: 'entity';
       depth: number;
       entity: EntityInstance;
+      renderX: number;
+      renderY: number;
+      motion?: UnitMotionSample;
     };
 
 export function renderIsometricWorld(
@@ -173,10 +179,13 @@ export function renderIsometricWorld(
           : '#EF4444'
         : 'rgba(242, 233, 216, 0.72)';
 
+    const previewGx = placementPreview?.gx ?? hoverTile.x;
+    const previewGy = placementPreview?.gy ?? hoverTile.y;
+
     drawFootprintOutline(
       ctx,
-      hoverTile.x,
-      hoverTile.y,
+      previewGx,
+      previewGy,
       fw,
       fh,
       camera,
@@ -299,10 +308,26 @@ export function renderIsometricWorld(
     }
   }
 
+  const nowMs = nowSec * 1000;
+  const baseTickMs = Math.max(60, Math.min(250, params.general.tickRateMs || 120));
+  if (unitMotionCache.size > 800) {
+    for (const id of unitMotionCache.keys()) {
+      if (!snapshot.entities[id]) unitMotionCache.delete(id);
+    }
+  }
+
   for (const ent of allEntities) {
     // Hide peasants while they are temporarily inside Darbazi delivering cargo
     if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) {
       continue;
+    }
+    let renderX = ent.x;
+    let renderY = ent.y;
+    let motion: UnitMotionSample | undefined;
+    if (ent.entityType === 'unit') {
+      motion = updateUnitVisualMotion(ent, nowMs, baseTickMs);
+      renderX = motion.renderX;
+      renderY = motion.renderY;
     }
     // Slightly bias building depth by bottom edge of its footprint for natural foreground sorting
     let depthBias = 0;
@@ -312,8 +337,11 @@ export function renderIsometricWorld(
     }
     queue.push({
       kind: 'entity',
-      depth: ent.x + ent.y + depthBias,
+      depth: renderX + renderY + depthBias,
       entity: ent,
+      renderX,
+      renderY,
+      motion,
     });
   }
 
@@ -335,7 +363,7 @@ export function renderIsometricWorld(
       }
     } else {
       const ent = item.entity;
-      const { sx, sy } = gridToScreen(ent.x, ent.y, camera, width, height);
+      const { sx, sy } = gridToScreen(item.renderX, item.renderY, camera, width, height);
       if (
         sx < -220 * z ||
         sx > width + 220 * z ||
@@ -375,6 +403,7 @@ export function renderIsometricWorld(
           params,
           snapshot,
           nowSec,
+          item.motion,
         );
       }
     }
@@ -1220,14 +1249,105 @@ function drawWavingDiplomaticFlag(
 }
 
 interface UnitMotionSample {
-  lastX: number;
-  lastY: number;
+  fromX: number;
+  fromY: number;
+  targetX: number;
+  targetY: number;
+  stepStartMs: number;
+  stepDurationMs: number;
+  renderX: number;
+  renderY: number;
   lastMoveMs: number;
   vx: number;
   vy: number;
+  walkPhaseFrames: number;
+  lastRenderMs: number;
 }
 
 const unitMotionCache = new Map<string, UnitMotionSample>();
+
+function hashUnitPhase(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 1000) / 1000;
+}
+
+function updateUnitVisualMotion(
+  ent: EntityInstance,
+  nowMs: number,
+  baseTickMs: number,
+): UnitMotionSample {
+  let motion = unitMotionCache.get(ent.id);
+  if (!motion) {
+    motion = {
+      fromX: ent.x,
+      fromY: ent.y,
+      targetX: ent.x,
+      targetY: ent.y,
+      stepStartMs: nowMs,
+      stepDurationMs: baseTickMs,
+      renderX: ent.x,
+      renderY: ent.y,
+      lastMoveMs: -10000,
+      vx: 0,
+      vy: 0,
+      walkPhaseFrames: hashUnitPhase(ent.id) * 8,
+      lastRenderMs: nowMs,
+    };
+    unitMotionCache.set(ent.id, motion);
+    return motion;
+  }
+
+  const dx = ent.x - motion.targetX;
+  const dy = ent.y - motion.targetY;
+  const dist = Math.hypot(dx, dy);
+
+  if (dist > 3.5) {
+    // Teleport or sector reset — snap immediately without sliding across the map
+    motion.fromX = ent.x;
+    motion.fromY = ent.y;
+    motion.targetX = ent.x;
+    motion.targetY = ent.y;
+    motion.renderX = ent.x;
+    motion.renderY = ent.y;
+    motion.stepStartMs = nowMs;
+    motion.lastRenderMs = nowMs;
+    return motion;
+  }
+
+  if (dist > 0.0008) {
+    const dtStep = nowMs - motion.stepStartMs;
+    if (motion.lastMoveMs > 0 && dtStep >= 45 && dtStep <= 380) {
+      motion.stepDurationMs = Math.max(
+        75,
+        Math.min(220, motion.stepDurationMs * 0.65 + dtStep * 0.35),
+      );
+    } else {
+      motion.stepDurationMs = baseTickMs;
+    }
+    motion.fromX = motion.renderX;
+    motion.fromY = motion.renderY;
+    motion.targetX = ent.x;
+    motion.targetY = ent.y;
+    motion.stepStartMs = nowMs;
+    motion.vx = motion.lastMoveMs < 0 ? dx : motion.vx * 0.45 + dx * 0.55;
+    motion.vy = motion.lastMoveMs < 0 ? dy : motion.vy * 0.45 + dy * 0.55;
+    motion.lastMoveMs = nowMs;
+  }
+
+  const elapsed = Math.max(0, nowMs - motion.stepStartMs);
+  const t =
+    motion.stepDurationMs > 0
+      ? Math.min(1, elapsed / motion.stepDurationMs)
+      : 1;
+  motion.renderX = motion.fromX + (motion.targetX - motion.fromX) * t;
+  motion.renderY = motion.fromY + (motion.targetY - motion.fromY) * t;
+
+  return motion;
+}
 
 function vectorToDirection8(gx: number, gy: number): SpriteDirection8 {
   const sx = gx - gy;
@@ -1245,7 +1365,7 @@ function vectorToDirection8(gx: number, gy: number): SpriteDirection8 {
 
 /**
  * Cossacks-scale 2.5D Georgian Units rendered from high-detail transparent sprites
- * with diplomatic team identification rings/pennants, 8-way walk animation, and Tier-2 accents!
+ * with selection-only rings, 60fps interpolated movement, 8-way walk animation, and Tier-2 accents!
  */
 function drawGeorgianUnit(
   ctx: CanvasRenderingContext2D,
@@ -1258,29 +1378,16 @@ function drawGeorgianUnit(
   params: GameParameters,
   snapshot: WorldSnapshot,
   nowSec: number,
+  providedMotion?: UnitMotionSample,
 ): void {
   const isCavalry =
     ent.moduleId === 'cavalry' || ent.moduleId === 'heavy_cavalry';
   const nowMs = nowSec * 1000;
-  if (unitMotionCache.size > 800) {
-    unitMotionCache.clear();
-  }
-  let motion = unitMotionCache.get(ent.id);
-  if (!motion) {
-    motion = { lastX: ent.x, lastY: ent.y, lastMoveMs: -10000, vx: 0, vy: 0 };
-    unitMotionCache.set(ent.id, motion);
-  } else {
-    const dx = ent.x - motion.lastX;
-    const dy = ent.y - motion.lastY;
-    if (Math.hypot(dx, dy) > 0.002) {
-      motion.vx = motion.lastMoveMs < 0 ? dx : motion.vx * 0.4 + dx * 0.6;
-      motion.vy = motion.lastMoveMs < 0 ? dy : motion.vy * 0.4 + dy * 0.6;
-      motion.lastMoveMs = nowMs;
-      motion.lastX = ent.x;
-      motion.lastY = ent.y;
-    }
-  }
-  const isPhysicallyMoving = nowMs - motion.lastMoveMs < 320;
+  const baseTickMs = Math.max(60, Math.min(250, params.general.tickRateMs || 120));
+  const motion = providedMotion ?? updateUnitVisualMotion(ent, nowMs, baseTickMs);
+
+  const isPhysicallyMoving =
+    nowMs - motion.lastMoveMs < Math.max(280, motion.stepDurationMs * 2.2);
 
   const isWorking =
     !isPhysicallyMoving &&
@@ -1293,9 +1400,9 @@ function drawGeorgianUnit(
     ent.targetX != null ||
     ent.dropoffTargetId != null;
 
-  const phase = nowSec * 8.5 + ent.x * 2.1 + ent.y * 1.7;
-  const bob = isMoving ? Math.abs(Math.sin(phase)) * 1.7 * z : 0;
-  const workSwing = isWorking ? Math.sin(nowSec * 10 + ent.x) * 0.045 : 0;
+  const phase = nowSec * 8.5 + hashUnitPhase(ent.id) * Math.PI * 2;
+  const bob = isMoving ? Math.abs(Math.sin(phase)) * 1.4 * z : 0;
+  const workSwing = isWorking ? Math.sin(nowSec * 10 + hashUnitPhase(ent.id) * 12) * 0.045 : 0;
 
   const linkedEntityId =
     ent.targetEntityId ??
@@ -1318,18 +1425,18 @@ function drawGeorgianUnit(
   const destX = targetPos?.x ?? null;
   const destY = targetPos?.y ?? null;
   if (destX != null && destY != null) {
-    const isoDx = (destX - ent.x) - (destY - ent.y);
+    const isoDx = (destX - motion.renderX) - (destY - motion.renderY);
     if (isoDx < -0.06) faceLeft = true;
   }
 
   const unitScale = Math.max(0.5, params.general.unitVisualScale ?? 1.0);
   const s = z * unitScale;
 
-  // 1. Subtle always-visible diplomatic base ring + crisp bright selection ring
-  ctx.save();
-  const ringRx = (isCavalry ? 10.8 : 7.2) * s;
-  const ringRy = (isCavalry ? 5.3 : 3.5) * s;
+  // 1. Selection ring ONLY when unit is explicitly selected (zero rings on unselected units)
   if (isSelected) {
+    ctx.save();
+    const ringRx = (isCavalry ? 10.8 : 7.2) * s;
+    const ringRy = (isCavalry ? 5.3 : 3.5) * s;
     ctx.fillStyle = `${dipColor}30`;
     ctx.beginPath();
     ctx.ellipse(cx, cy + 1.8 * s, ringRx * 1.14, ringRy * 1.14, 0, 0, Math.PI * 2);
@@ -1340,16 +1447,8 @@ function drawGeorgianUnit(
     ctx.beginPath();
     ctx.ellipse(cx, cy + 1.8 * s, ringRx * 1.14, ringRy * 1.14, 0, 0, Math.PI * 2);
     ctx.stroke();
-  } else {
-    // Crisp diplomatic faction ring under boots so own/ally/enemy/neutral are instantly clear
-    ctx.strokeStyle = dipColor;
-    ctx.globalAlpha = 0.72;
-    ctx.lineWidth = Math.max(1.0, 1.3 * z);
-    ctx.beginPath();
-    ctx.ellipse(cx, cy + 1.8 * s, ringRx * 0.86, ringRy * 0.86, 0, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.restore();
   }
-  ctx.restore();
 
   // 2. Ground cast shadow
   ctx.fillStyle = 'rgba(14, 22, 10, 0.34)';
@@ -1420,10 +1519,14 @@ function drawGeorgianUnit(
     const anchorBottomY = renderY + 2.6 * s;
     topBarY = anchorBottomY - visibleCharH - 4 * z;
 
-    const walkFps = 5.4;
+    const dtRenderSec = Math.min(0.08, Math.max(0, (nowMs - motion.lastRenderMs) / 1000));
+    motion.lastRenderMs = nowMs;
+    const walkFps = sprite.frameCount >= 8 ? 9.6 : 5.4;
+    if (hasWalkFrames && isPhysicallyMoving) {
+      motion.walkPhaseFrames = (motion.walkPhaseFrames + dtRenderSec * walkFps) % 10000;
+    }
     const frameIdx = hasWalkFrames
-      ? Math.floor(nowSec * walkFps + Math.abs(ent.x * 1.3 + ent.y * 0.9)) %
-        sprite.frameCount
+      ? Math.floor(motion.walkPhaseFrames) % sprite.frameCount
       : 0;
     const frameCanvas = sprite.frames[frameIdx] ?? sprite.canvas;
 

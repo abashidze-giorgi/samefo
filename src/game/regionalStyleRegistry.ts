@@ -426,7 +426,7 @@ export function getUnitSpriteSpec(
       ...uDefaults,
       url,
       isDirectional,
-      frameCount: isWalkStrip ? 4 : 1,
+      frameCount: isWalkStrip ? 8 : 1,
     };
   }
 
