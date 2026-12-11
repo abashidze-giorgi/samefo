@@ -37,7 +37,7 @@ win:
     - target: portable
       arch:
         - x64
-  artifactName: "${productName}-${version}-win-${arch}-${target}.${ext}"
+  artifactName: "${productName}-${version}-win-${arch}.exe"
 nsis:
   oneClick: true
   perMachine: false
