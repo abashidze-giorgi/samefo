@@ -36,6 +36,34 @@ export function isBridgeTerrain(t: TerrainType | string): boolean {
   return t === 'bridge';
 }
 
+export function isMountainTerrain(t: TerrainType | string): boolean {
+  return t === 'mountain';
+}
+
+/**
+ * Unified terrain passability predicate used by pathfinding, movement clamping,
+ * woodcutting edge resolution, and HUD tooltips.
+ * - Rivers and Mountains are always impassable.
+ * - Forest defaults to impassable unless `params.terrain.forest.passable === true`.
+ */
+export function isTerrainImpassable(
+  t: TerrainType,
+  params?: GameParameters,
+): boolean {
+  if (t === 'river' || t === 'mountain') return true;
+  if (t === 'bridge') return false;
+  const info = params?.terrain?.[t];
+  if (t === 'forest') {
+    if (info && typeof info.passable === 'boolean') {
+      return !info.passable;
+    }
+    return true;
+  }
+  if (info && info.passable === false) return true;
+  if (info && info.speedModifierPercent <= -100) return true;
+  return false;
+}
+
 export function getRoadTier(t: TerrainType | string): 0 | 1 | 2 | 3 {
   if (t === 'road_dirt') return 1;
   if (t === 'road_cobble') return 2;
@@ -47,6 +75,7 @@ export function normalizeTerrainType(t: string | undefined): TerrainType {
   if (
     t === 'plain' ||
     t === 'hill' ||
+    t === 'mountain' ||
     t === 'forest' ||
     t === 'quarry' ||
     t === 'gold_deposit' ||
@@ -79,6 +108,7 @@ export const CODE_TO_TERRAIN: TerrainType[] = [
   'road_royal',
   'river',
   'bridge',
+  'mountain',
 ];
 
 export const TERRAIN_TO_CODE: Record<TerrainType, number> = {
@@ -94,6 +124,7 @@ export const TERRAIN_TO_CODE: Record<TerrainType, number> = {
   road_royal: 9,
   river: 10,
   bridge: 11,
+  mountain: 12,
 };
 
 export function hash2D(ix: number, iy: number, seed: number): number {
@@ -155,6 +186,7 @@ export const DEFAULT_MAP_GENERATION: MapGenerationConfig = {
   forestClusters: { minCount: 24, maxCount: 38, minSize: 12, maxSize: 30 },
   quarryClusters: { minCount: 10, maxCount: 18, minSize: 4, maxSize: 10 },
   hillClusters: { minCount: 14, maxCount: 24, minSize: 12, maxSize: 32 },
+  mountainClusters: { minCount: 7, maxCount: 13, minSize: 10, maxSize: 24 },
   goldDeposits: { minCount: 4, maxCount: 7 },
   ironDeposits: { minCount: 5, maxCount: 9 },
   coalDeposits: { minCount: 5, maxCount: 9 },
@@ -232,6 +264,10 @@ function buildGenSignature(
     gen.hillClusters.maxCount,
     gen.hillClusters.minSize,
     gen.hillClusters.maxSize,
+    gen.mountainClusters?.minCount ?? DEFAULT_MAP_GENERATION.mountainClusters.minCount,
+    gen.mountainClusters?.maxCount ?? DEFAULT_MAP_GENERATION.mountainClusters.maxCount,
+    gen.mountainClusters?.minSize ?? DEFAULT_MAP_GENERATION.mountainClusters.minSize,
+    gen.mountainClusters?.maxSize ?? DEFAULT_MAP_GENERATION.mountainClusters.maxSize,
     gen.goldDeposits.minCount,
     gen.goldDeposits.maxCount,
     gen.ironDeposits.minCount,
@@ -370,6 +406,73 @@ function buildOrGetCachedEntry(
     growCluster(cx, cy, sz, TERRAIN_TO_CODE.hill, false);
   }
 
+  // 1.5 Rocky Limestone Mountain Ridges (impassable cliff massifs)
+  const mtnCfg = cfg.mountainClusters ?? DEFAULT_MAP_GENERATION.mountainClusters;
+  const growMountainRidge = (startX: number, startY: number, targetSize: number) => {
+    // Elongated ridge bias along NW-SE or NE-SW axis so cliffs read like dramatic mountain escarpments
+    const axis = rng() < 0.5 ? 0 : 1;
+    const frontier: Array<[number, number]> = [[startX, startY]];
+    const visited = new Set<string>([`${startX},${startY}`]);
+    let placed = 0;
+
+    while (frontier.length > 0 && placed < targetSize) {
+      const idx = Math.floor(rng() * frontier.length);
+      const [cx, cy] = frontier.splice(idx, 1)[0];
+      if (cx < 3 || cy < 3 || cx >= width - 3 || cy >= height - 3) continue;
+      if (Math.hypot(cx - spawn.x, cy - spawn.y) <= clearingR + 4) continue;
+      if (Math.hypot(cx - raidEntry.x, cy - raidEntry.y) <= 9) continue;
+
+      setTile(cx, cy, TERRAIN_TO_CODE.mountain);
+      placed++;
+
+      const dirs: Array<[number, number, number]> =
+        axis === 0
+          ? [
+              [1, 0, 0.88],
+              [-1, 0, 0.88],
+              [0, 1, 0.62],
+              [0, -1, 0.62],
+            ]
+          : [
+              [0, 1, 0.88],
+              [0, -1, 0.88],
+              [1, 0, 0.62],
+              [-1, 0, 0.62],
+            ];
+      for (const [dx, dy, prob] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        const k = `${nx},${ny}`;
+        if (!visited.has(k) && rng() < prob) {
+          visited.add(k);
+          frontier.push([nx, ny]);
+        }
+      }
+    }
+  };
+
+  if (mtnCfg.maxCount > 0 && mtnCfg.maxSize > 0) {
+    const mountainCount = scaledCount(
+      mtnCfg.minCount,
+      mtnCfg.maxCount,
+      bias.hillBias,
+    );
+    for (let i = 0; i < mountainCount; i++) {
+      const cx = randInt(rng, 6, width - 7);
+      const cy = randInt(rng, 6, height - 7);
+      const sz = randInt(rng, mtnCfg.minSize, mtnCfg.maxSize);
+      growMountainRidge(cx, cy, sz);
+    }
+    // Scenic limestone escarpment framing the starter valley (just outside starter clearing, never blocking roads)
+    const scenicMx = Math.min(width - 8, spawn.x + clearingR + 6);
+    const scenicMy = Math.max(5, spawn.y - Math.floor(clearingR * 0.6));
+    growMountainRidge(
+      scenicMx,
+      scenicMy,
+      Math.max(10, Math.min(18, Math.round((mtnCfg.minSize + mtnCfg.maxSize) * 0.5))),
+    );
+  }
+
   // 2. Forests
   const forestCount = scaledCount(
     cfg.forestClusters.minCount,
@@ -465,7 +568,12 @@ function buildOrGetCachedEntry(
     for (let dy = -1; dy <= 2; dy++) {
       for (let dx = -1; dx <= 2; dx++) {
         const cur = getTile(cx + dx, cy + dy);
-        if (cur === TERRAIN_TO_CODE.river || cur === TERRAIN_TO_CODE.bridge || isOreCode(cur)) {
+        if (
+          cur === TERRAIN_TO_CODE.river ||
+          cur === TERRAIN_TO_CODE.bridge ||
+          cur === TERRAIN_TO_CODE.mountain ||
+          isOreCode(cur)
+        ) {
           return false;
         }
       }

@@ -1116,6 +1116,7 @@ export function sanitizeParameters(
       forestClusters: sanitizeClusterRange(incGen?.forestClusters, baseGen.forestClusters),
       quarryClusters: sanitizeClusterRange(incGen?.quarryClusters, baseGen.quarryClusters),
       hillClusters: sanitizeClusterRange(incGen?.hillClusters, baseGen.hillClusters),
+      mountainClusters: sanitizeClusterRange(incGen?.mountainClusters, baseGen.mountainClusters),
       goldDeposits: sanitizeDepositRange(incGen?.goldDeposits, baseGen.goldDeposits),
       ironDeposits: sanitizeDepositRange(incGen?.ironDeposits, baseGen.ironDeposits),
       coalDeposits: sanitizeDepositRange(incGen?.coalDeposits, baseGen.coalDeposits),
@@ -1229,6 +1230,8 @@ export function sanitizeParameters(
     base.modifiers.mineOutputBonusPerLevelPercent,
   );
 
+  const isLegacyPreV15 = incomingVersion < 15;
+
   for (const terrainKey of Object.keys(base.terrain) as Array<keyof GameParameters['terrain']>) {
     if (candidate.terrain?.[terrainKey]) {
       merged.terrain[terrainKey] = {
@@ -1248,9 +1251,21 @@ export function sanitizeParameters(
         terrainKey === 'road_cobble' ||
         terrainKey === 'road_royal' ||
         terrainKey === 'river' ||
-        terrainKey === 'bridge'
+        terrainKey === 'bridge' ||
+        terrainKey === 'mountain'
       ) {
         merged.terrain[terrainKey].buildable = false;
+      }
+      if (terrainKey === 'river' || terrainKey === 'mountain') {
+        merged.terrain[terrainKey].passable = false;
+        merged.terrain[terrainKey].speedModifierPercent = -100;
+      }
+      if (
+        terrainKey === 'forest' &&
+        isLegacyPreV15 &&
+        typeof candidate.terrain[terrainKey]?.passable !== 'boolean'
+      ) {
+        merged.terrain[terrainKey].passable = false;
       }
     } else {
       merged.terrain[terrainKey] = { ...base.terrain[terrainKey] };

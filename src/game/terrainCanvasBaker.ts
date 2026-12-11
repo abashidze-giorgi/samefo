@@ -55,6 +55,7 @@ const CODE_MAP: Record<TerrainType, number> = {
   road_royal: 9,
   river: 10,
   bridge: 11,
+  mountain: 12,
 };
 
 function smoothstep(t: number): number {
@@ -68,8 +69,47 @@ function microHash(px: number, py: number): number {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
 }
 
+/**
+ * Fast deterministic Voronoi cell sampler in continuous world space for hand-laid
+ * village stepping stones & cobbles (zero seams across tile or chunk borders).
+ */
+function sampleStoneCell(
+  sx: number,
+  sy: number,
+  seed: number,
+): { dist: number; edge: number; shade: number } {
+  const ix = Math.floor(sx);
+  const iy = Math.floor(sy);
+  let d1 = 99;
+  let d2 = 99;
+  let bestShade = 0.5;
+
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const cx = ix + dx;
+      const cy = iy + dy;
+      const h1 = microHash(cx + seed * 17, cy - seed * 31);
+      const h2 = microHash(cx * 3 - seed * 13, cy * 5 + seed * 29);
+      const px = cx + 0.16 + h1 * 0.68;
+      const py = cy + 0.16 + h2 * 0.68;
+      const ddx = sx - px;
+      const ddy = sy - py;
+      const dist = Math.hypot(ddx, ddy);
+      if (dist < d1) {
+        d2 = d1;
+        d1 = dist;
+        bestShade = microHash(cx * 7 + 19, cy * 11 + 37);
+      } else if (dist < d2) {
+        d2 = dist;
+      }
+    }
+  }
+  return { dist: d1, edge: d2 - d1, shade: bestShade };
+}
+
 function computeGenSig(gen?: MapGenerationConfig): string {
   const g = gen ?? DEFAULT_MAP_GENERATION;
+  const m = g.mountainClusters ?? DEFAULT_MAP_GENERATION.mountainClusters;
   return [
     g.seed,
     g.starterClearingRadius,
@@ -85,6 +125,10 @@ function computeGenSig(gen?: MapGenerationConfig): string {
     g.hillClusters.maxCount,
     g.hillClusters.minSize,
     g.hillClusters.maxSize,
+    m.minCount,
+    m.maxCount,
+    m.minSize,
+    m.maxSize,
     g.goldDeposits.minCount,
     g.goldDeposits.maxCount,
     g.ironDeposits.minCount,
@@ -241,8 +285,8 @@ function bakeTerrainChunk(
       }
 
       // Organic domain-warp perturbation (world-space deterministic -> seamless across chunk borders!)
-      const warpX = (sampleValueNoise2D(gx, gy, 1.35, 311) - 0.5) * 0.42;
-      const warpY = (sampleValueNoise2D(gx, gy, 1.35, 521) - 0.5) * 0.42;
+      const warpX = (sampleValueNoise2D(gx, gy, 1.55, 311) - 0.5) * 0.44;
+      const warpY = (sampleValueNoise2D(gx, gy, 1.55, 521) - 0.5) * 0.44;
       const wx = gx + warpX;
       const wy = gy + warpY;
 
@@ -267,6 +311,7 @@ function bakeTerrainChunk(
       let wGold = 0;
       let wCoal = 0;
       let wIron = 0;
+      let wMountain = 0;
 
       const addCode = (code: number, weight: number) => {
         if (code === 1) wForest += weight;
@@ -275,59 +320,162 @@ function bakeTerrainChunk(
         else if (code === 4) wGold += weight;
         else if (code === 5) wCoal += weight;
         else if (code === 6) wIron += weight;
+        else if (code === 12) wMountain += weight;
       };
       addCode(c00, w00);
       addCode(c10, w10);
       addCode(c01, w01);
       addCode(c11, w11);
 
-      const wPlain = Math.max(0, 1 - wForest - wHill - wQuarry - wGold - wCoal - wIron);
+      const wPlain = Math.max(
+        0,
+        1 - wForest - wHill - wQuarry - wGold - wCoal - wIron - wMountain,
+      );
 
-      const macroSun = sampleValueNoise2D(gx, gy, 6.5, 11);
-      const turfClump = sampleValueNoise2D(gx, gy, 1.6, 29);
-      const fineTuft = sampleValueNoise2D(gx, gy, 0.4, 73);
+      // Painterly multi-octave sunlit meadow grass (smooth chartreuse-gold <-> lush emerald transitions)
+      const macroGlade = sampleValueNoise2D(gx + warpX * 0.8, gy + warpY * 0.8, 10.5, 11);
+      const midMeadow = sampleValueNoise2D(gx, gy, 4.2, 47);
+      const turfClump = sampleValueNoise2D(gx, gy, 1.55, 29);
+      const fineTuft = sampleValueNoise2D(gx, gy, 0.36, 73);
+      // Anisotropic vertical grass-blade micro-texture
+      const bladeStreak =
+        (microHash(worldPx, Math.floor(worldPy * 0.55)) * 0.65 +
+          microHash(worldPx, worldPy) * 0.35 -
+          0.5) *
+        2;
       const grain = microHash(worldPx, worldPy);
 
-      let r = 104 + macroSun * 30 + turfClump * 20 + (fineTuft - 0.5) * 22 + (grain - 0.5) * 16;
-      let g = 154 + macroSun * 32 + turfClump * 22 + (fineTuft - 0.5) * 24 + (grain - 0.5) * 18;
-      let b = 40 + macroSun * 14 + turfClump * 10 + (fineTuft - 0.5) * 12 + (grain - 0.5) * 10;
+      const sunRaw = macroGlade * 0.58 + midMeadow * 0.30 + turfClump * 0.12;
+      const sunMix = smoothstep((sunRaw - 0.22) / 0.56);
 
-      if (wPlain > 0.7 && grain > 0.965 && turfClump > 0.55) {
-        r += 26;
-        g += 22;
-        b += 6;
+      // 3-stop painterly grass gradient: Deep Emerald -> Lush Pasture -> Sunlit Chartreuse Glade
+      let r: number;
+      let g: number;
+      let b: number;
+      if (sunMix < 0.52) {
+        const t = sunMix / 0.52;
+        r = 76 + (128 - 76) * t;
+        g = 122 + (172 - 122) * t;
+        b = 26 + (33 - 26) * t;
+      } else {
+        const t = (sunMix - 0.52) / 0.48;
+        r = 128 + (194 - 128) * t;
+        g = 172 + (212 - 172) * t;
+        b = 33 + (42 - 33) * t;
       }
 
+      // Soft organic turf clumps & velvety grass-blade highlights
+      const tuftDelta = (fineTuft - 0.5) * 20 + bladeStreak * 11;
+      r += tuftDelta * 0.92;
+      g += tuftDelta * 1.12;
+      b += tuftDelta * 0.38;
+
+      // Occasional warm golden sunlit grass tips in bright meadow glades
+      if (wPlain > 0.72 && sunMix > 0.62 && grain > 0.93) {
+        r += 22;
+        g += 18;
+        b += 4;
+      }
+
+      // Soft directional canopy shadow cast by nearby forests to the lower-right/south-east
+      if (wForest < 0.95) {
+        const shGx = gx - 0.55;
+        const shGy = gy - 0.22;
+        const sx0 = Math.floor(shGx);
+        const sy0 = Math.floor(shGy);
+        const sfx = smoothstep(shGx - sx0);
+        const sfy = smoothstep(shGy - sy0);
+        const forestShadow =
+          (sampleCode(sx0, sy0) === 1 ? (1 - sfx) * (1 - sfy) : 0) +
+          (sampleCode(sx0 + 1, sy0) === 1 ? sfx * (1 - sfy) : 0) +
+          (sampleCode(sx0, sy0 + 1) === 1 ? (1 - sfx) * sfy : 0) +
+          (sampleCode(sx0 + 1, sy0 + 1) === 1 ? sfx * sfy : 0);
+        if (forestShadow > 0.02) {
+          const shadeAmt = smoothstep(Math.min(1, forestShadow * 1.15)) * 0.34;
+          r *= 1 - shadeAmt * 1.12;
+          g *= 1 - shadeAmt * 0.94;
+          b *= 1 - shadeAmt * 0.85;
+        }
+      }
+
+      // Mossy woodland floor with dark pine-needle & mossy stone speckles
       if (wForest > 0.01) {
-        const fR = 62 + turfClump * 18 + (grain - 0.5) * 14;
-        const fG = 104 + turfClump * 24 + (grain - 0.5) * 16;
-        const fB = 34 + turfClump * 10 + (grain - 0.5) * 8;
-        r = r * (1 - wForest) + fR * wForest;
-        g = g * (1 - wForest) + fG * wForest;
-        b = b * (1 - wForest) + fB * wForest;
+        const fEdge = smoothstep(Math.min(1, wForest * 1.25));
+        const mossPatch = sampleValueNoise2D(gx, gy, 0.95, 193);
+        const fR = 46 + mossPatch * 34 + (fineTuft - 0.5) * 14 + (grain - 0.5) * 12;
+        const fG = 74 + mossPatch * 42 + (fineTuft - 0.5) * 16 + (grain - 0.5) * 14;
+        const fB = 22 + mossPatch * 14 + (grain - 0.5) * 8;
+        r = r * (1 - fEdge) + fR * fEdge;
+        g = g * (1 - fEdge) + fG * fEdge;
+        b = b * (1 - fEdge) + fB * fEdge;
       }
 
+      // Walkable grassy hills (warm sunlit NW ridge, deeper emerald SE slope)
       if (wHill > 0.01) {
         const hL = sampleCode(x0 - 1, y0) === 2 ? 1 : 0;
         const hR = sampleCode(x0 + 1, y0) === 2 ? 1 : 0;
         const hU = sampleCode(x0, y0 - 1) === 2 ? 1 : 0;
         const hD = sampleCode(x0, y0 + 1) === 2 ? 1 : 0;
-        const slopeLight = (hR + hD - hL - hU) * 0.12 + (macroSun - 0.5) * 0.25;
+        const slopeLight = (hR + hD - hL - hU) * 0.14 + (macroGlade - 0.5) * 0.22;
         const hillLift = 1 + slopeLight;
 
-        const hRcol = (124 + turfClump * 20) * hillLift + (grain - 0.5) * 14;
-        const hGcol = (162 + turfClump * 22) * hillLift + (grain - 0.5) * 16;
-        const hBcol = (58 + turfClump * 12) * hillLift + (grain - 0.5) * 10;
+        const hRcol = (138 + turfClump * 28) * hillLift + bladeStreak * 8;
+        const hGcol = (176 + turfClump * 24) * hillLift + bladeStreak * 10;
+        const hBcol = (46 + turfClump * 14) * hillLift + (grain - 0.5) * 8;
         r = r * (1 - wHill) + hRcol * wHill;
         g = g * (1 - wHill) + hGcol * wHill;
         b = b * (1 - wHill) + hBcol * wHill;
       }
 
+      // Limestone Mountain Cliff base & dusty scree/pebble apron (matches reference top-right cliffs)
+      const talusGx = gx - 0.28;
+      const talusGy = gy - 0.35;
+      const tx0 = Math.floor(talusGx);
+      const ty0 = Math.floor(talusGy);
+      const tfx = smoothstep(talusGx - tx0);
+      const tfy = smoothstep(talusGy - ty0);
+      const talusSpill =
+        (sampleCode(tx0, ty0) === 12 ? (1 - tfx) * (1 - tfy) : 0) +
+        (sampleCode(tx0 + 1, ty0) === 12 ? tfx * (1 - tfy) : 0) +
+        (sampleCode(tx0, ty0 + 1) === 12 ? (1 - tfx) * tfy : 0) +
+        (sampleCode(tx0 + 1, ty0 + 1) === 12 ? tfx * tfy : 0);
+      const screeMask = Math.max(wMountain, talusSpill * 0.85);
+
+      if (screeMask > 0.02) {
+        const screeEdge = smoothstep(Math.min(1, (screeMask - 0.04) * 1.45));
+        const pebble = sampleStoneCell(gx * 5.2, gy * 5.2, 41);
+        const isPebble = pebble.dist < 0.34 && (grain > 0.25 || screeMask > 0.38);
+        // Warm dusty talus earth dotted with crisp pale limestone scree
+        let mR = 172 + fineTuft * 26 + (grain - 0.5) * 18;
+        let mG = 152 + fineTuft * 22 + (grain - 0.5) * 16;
+        let mB = 124 + fineTuft * 18 + (grain - 0.5) * 14;
+        if (isPebble) {
+          const rockBright = 192 + pebble.shade * 34;
+          const rim = pebble.edge < 0.09 ? -34 : 0;
+          mR = rockBright + rim;
+          mG = rockBright - 5 + rim;
+          mB = rockBright - 14 + rim;
+        }
+        if (wMountain > 0.55) {
+          // Exposed stratified limestone rock floor directly under the cliff wall
+          const bedMix = smoothstep((wMountain - 0.55) / 0.35);
+          const rockR = 188 + fineTuft * 24 + (grain - 0.5) * 20;
+          const rockG = 181 + fineTuft * 22 + (grain - 0.5) * 18;
+          const rockB = 169 + fineTuft * 20 + (grain - 0.5) * 16;
+          mR = mR * (1 - bedMix) + rockR * bedMix;
+          mG = mG * (1 - bedMix) + rockG * bedMix;
+          mB = mB * (1 - bedMix) + rockB * bedMix;
+        }
+        r = r * (1 - screeEdge) + mR * screeEdge;
+        g = g * (1 - screeEdge) + mG * screeEdge;
+        b = b * (1 - screeEdge) + mB * screeEdge;
+      }
+
       if (wQuarry > 0.01) {
         const qEdge = smoothstep(wQuarry * 1.35);
-        const qR = 148 + fineTuft * 34 + (grain - 0.5) * 22;
-        const qG = 140 + fineTuft * 32 + (grain - 0.5) * 20;
-        const qB = 114 + fineTuft * 26 + (grain - 0.5) * 18;
+        const qR = 154 + fineTuft * 34 + (grain - 0.5) * 22;
+        const qG = 146 + fineTuft * 32 + (grain - 0.5) * 20;
+        const qB = 124 + fineTuft * 26 + (grain - 0.5) * 18;
         r = r * (1 - qEdge) + qR * qEdge;
         g = g * (1 - qEdge) + qG * qEdge;
         b = b * (1 - qEdge) + qB * qEdge;
@@ -335,9 +483,9 @@ function bakeTerrainChunk(
 
       if (wGold > 0.01) {
         const dEdge = smoothstep(wGold * 1.35);
-        const dR = 148 + fineTuft * 30 + (grain - 0.5) * 20;
-        const dG = 124 + fineTuft * 24 + (grain - 0.5) * 18;
-        const dB = 64 + fineTuft * 14 + (grain - 0.5) * 14;
+        const dR = 116 + fineTuft * 28 + (grain - 0.5) * 22;
+        const dG = 104 + fineTuft * 24 + (grain - 0.5) * 20;
+        const dB = 76 + fineTuft * 16 + (grain - 0.5) * 16;
         r = r * (1 - dEdge) + dR * dEdge;
         g = g * (1 - dEdge) + dG * dEdge;
         b = b * (1 - dEdge) + dB * dEdge;
@@ -345,9 +493,9 @@ function bakeTerrainChunk(
 
       if (wCoal > 0.01) {
         const dEdge = smoothstep(wCoal * 1.35);
-        const dR = 68 + fineTuft * 22 + (grain - 0.5) * 18;
-        const dG = 64 + fineTuft * 20 + (grain - 0.5) * 18;
-        const dB = 58 + fineTuft * 18 + (grain - 0.5) * 16;
+        const dR = 64 + fineTuft * 22 + (grain - 0.5) * 18;
+        const dG = 60 + fineTuft * 20 + (grain - 0.5) * 18;
+        const dB = 55 + fineTuft * 18 + (grain - 0.5) * 16;
         r = r * (1 - dEdge) + dR * dEdge;
         g = g * (1 - dEdge) + dG * dEdge;
         b = b * (1 - dEdge) + dB * dEdge;
@@ -355,20 +503,49 @@ function bakeTerrainChunk(
 
       if (wIron > 0.01) {
         const dEdge = smoothstep(wIron * 1.35);
-        const dR = 104 + fineTuft * 26 + (grain - 0.5) * 20;
-        const dG = 108 + fineTuft * 26 + (grain - 0.5) * 20;
-        const dB = 112 + fineTuft * 28 + (grain - 0.5) * 20;
+        const dR = 96 + fineTuft * 26 + (grain - 0.5) * 20;
+        const dG = 100 + fineTuft * 26 + (grain - 0.5) * 20;
+        const dB = 104 + fineTuft * 28 + (grain - 0.5) * 20;
         r = r * (1 - dEdge) + dR * dEdge;
         g = g * (1 - dEdge) + dG * dEdge;
         b = b * (1 - dEdge) + dB * dEdge;
       }
 
-      // Structured Roads (7=dirt, 8=cobble, 9=royal), Rivers (10), Bridges (11)
+      // Structured Roads (7=village dirt+stone, 8=cobble, 9=royal), Rivers (10), Bridges (11)
       const tileGx = Math.round(gx);
       const tileGy = Math.round(gy);
       const tileCode = sampleCode(tileGx, tileGy);
       const localU = gx - tileGx; // -0.5..0.5
       const localV = gy - tileGy; // -0.5..0.5
+
+      // Smoothly warped continuous road field so village roads curve organically with feathered earthen edges
+      const roadWarpX = (sampleValueNoise2D(gx, gy, 1.3, 613) - 0.5) * 0.28;
+      const roadWarpY = (sampleValueNoise2D(gx, gy, 1.3, 743) - 0.5) * 0.28;
+      const rwx = gx + roadWarpX;
+      const rwy = gy + roadWarpY;
+      const rx0 = Math.floor(rwx);
+      const ry0 = Math.floor(rwy);
+      const rfx = smoothstep(rwx - rx0);
+      const rfy = smoothstep(rwy - ry0);
+
+      const rc00 = sampleCode(rx0, ry0);
+      const rc10 = sampleCode(rx0 + 1, ry0);
+      const rc01 = sampleCode(rx0, ry0 + 1);
+      const rc11 = sampleCode(rx0 + 1, ry0 + 1);
+
+      let wRoadDirt = 0;
+      let wRoadCobble = 0;
+      let wRoadRoyal = 0;
+      const addRoad = (code: number, w: number) => {
+        if (code === 7) wRoadDirt += w;
+        else if (code === 8) wRoadCobble += w;
+        else if (code === 9) wRoadRoyal += w;
+      };
+      addRoad(rc00, (1 - rfx) * (1 - rfy));
+      addRoad(rc10, rfx * (1 - rfy));
+      addRoad(rc01, (1 - rfx) * rfy);
+      addRoad(rc11, rfx * rfy);
+      const wRoadTotal = wRoadDirt + wRoadCobble + wRoadRoyal;
 
       if (tileCode === 10) {
         // Georgian mountain river with muddy gravel bank fringe & deep flowing stream
@@ -384,10 +561,9 @@ function bakeTerrainChunk(
         );
         const wave = Math.sin(gx * 4.5 + gy * 3.1) * 0.5 + 0.5;
         if (bankDist < 0.14) {
-          // Wet pebbled shoreline
-          r = 96 + grain * 24;
-          g = 90 + grain * 22;
-          b = 72 + grain * 18;
+          r = 104 + grain * 24;
+          g = 96 + grain * 22;
+          b = 76 + grain * 18;
         } else {
           const depth = smoothstep(Math.min(1, (bankDist - 0.14) * 3.2));
           r = 28 + wave * 14 + (grain - 0.5) * 10 - depth * 6;
@@ -399,63 +575,90 @@ function bakeTerrainChunk(
         const plank = Math.sin((gx + gy) * 18) > 0 ? 10 : -8;
         const curb = Math.abs(localU) > 0.39 || Math.abs(localV) > 0.39;
         if (curb) {
-          r = 98 + (grain - 0.5) * 12;
-          g = 86 + (grain - 0.5) * 12;
-          b = 70 + (grain - 0.5) * 10;
+          r = 108 + (grain - 0.5) * 12;
+          g = 96 + (grain - 0.5) * 12;
+          b = 80 + (grain - 0.5) * 10;
         } else {
-          r = 152 + plank + (grain - 0.5) * 12;
-          g = 114 + plank + (grain - 0.5) * 10;
-          b = 68 + plank * 0.6 + (grain - 0.5) * 8;
+          r = 158 + plank + (grain - 0.5) * 12;
+          g = 120 + plank + (grain - 0.5) * 10;
+          b = 74 + plank * 0.6 + (grain - 0.5) * 8;
         }
-      } else if (tileCode === 7 || tileCode === 8 || tileCode === 9) {
-        const edgeJitter = (fineTuft - 0.5) * 0.08;
-        const hasRoadNeighbor = (dx: number, dy: number) => {
-          const c = sampleCode(tileGx + dx, tileGy + dy);
-          return c === 7 || c === 8 || c === 9 || c === 11;
-        };
-        const edgeDistRoad = Math.min(
-          hasRoadNeighbor(0, -1) ? 1 : localV + 0.5,
-          hasRoadNeighbor(0, 1) ? 1 : 0.5 - localV,
-          hasRoadNeighbor(-1, 0) ? 1 : localU + 0.5,
-          hasRoadNeighbor(1, 0) ? 1 : 0.5 - localU,
-        );
-        const roadBlend = smoothstep(Math.min(1, (edgeDistRoad + 0.08 + edgeJitter) * 3.8));
+      } else if (wRoadTotal > 0.16 && wMountain < 0.45) {
+        const edgeNoise = (fineTuft - 0.5) * 0.12 + (grain - 0.5) * 0.04;
+        const roadBlend = smoothstep((wRoadTotal - 0.22 + edgeNoise) / 0.34);
 
-        if (tileCode === 7) {
-          // Road Dirt (გრუნტის ვიწრო გზა): warm compacted earth & wagon rut
-          const rut = Math.abs(localU) < 0.14 ? -12 : 0;
-          const rDirt = 148 + rut + fineTuft * 16 + (grain - 0.5) * 18;
-          const gDirt = 118 + rut + fineTuft * 14 + (grain - 0.5) * 16;
-          const bDirt = 76 + rut * 0.6 + fineTuft * 10 + (grain - 0.5) * 12;
-          r = r * (1 - roadBlend) + rDirt * roadBlend;
-          g = g * (1 - roadBlend) + gDirt * roadBlend;
-          b = b * (1 - roadBlend) + bDirt * roadBlend;
-        } else if (tileCode === 8) {
-          // Road Cobble (ქვაფენილის გზა): chiseled river cobble pattern
-          const stoneGrid =
-            Math.sin(gx * 16) * Math.cos(gy * 16) > -0.35 ? 14 : -24;
-          const rCob = 142 + stoneGrid + (grain - 0.5) * 18;
-          const gCob = 138 + stoneGrid + (grain - 0.5) * 18;
-          const bCob = 128 + stoneGrid + (grain - 0.5) * 16;
-          r = r * (1 - roadBlend) + rCob * roadBlend;
-          g = g * (1 - roadBlend) + gCob * roadBlend;
-          b = b * (1 - roadBlend) + bCob * roadBlend;
-        } else {
-          // Road Royal (სამეფო გზა): dressed sandstone flagstones + gold-ochre royal curb
-          const isCurb = edgeDistRoad < 0.12;
-          const slab = Math.sin(gx * 10) * Math.sin(gy * 10) > -0.6 ? 10 : -16;
-          const rRoy = isCurb
-            ? 206 + (grain - 0.5) * 12
-            : 186 + slab + (grain - 0.5) * 14;
-          const gRoy = isCurb
-            ? 166 + (grain - 0.5) * 12
-            : 170 + slab + (grain - 0.5) * 14;
-          const bRoy = isCurb
-            ? 84 + (grain - 0.5) * 10
-            : 132 + slab + (grain - 0.5) * 12;
-          r = r * (1 - roadBlend) + rRoy * roadBlend;
-          g = g * (1 - roadBlend) + gRoy * roadBlend;
-          b = b * (1 - roadBlend) + bRoy * roadBlend;
+        if (roadBlend > 0.01) {
+          const dominantRoyal = wRoadRoyal >= wRoadCobble && wRoadRoyal >= wRoadDirt;
+          const dominantCobble = !dominantRoyal && wRoadCobble >= wRoadDirt;
+
+          if (!dominantRoyal && !dominantCobble) {
+            // Primary Village Road (სოფლის გზა): warm sandy-ochre dirt lane with organic pale limestone stepping stones
+            const coreMask = smoothstep((wRoadTotal - 0.42) / 0.32);
+            const dustyShoulder = 1 - coreMask;
+            let rDirt = 198 - dustyShoulder * 24 + (fineTuft - 0.5) * 20 + (grain - 0.5) * 18;
+            let gDirt = 166 - dustyShoulder * 22 + (fineTuft - 0.5) * 18 + (grain - 0.5) * 16;
+            let bDirt = 122 - dustyShoulder * 18 + (fineTuft - 0.5) * 14 + (grain - 0.5) * 12;
+
+            // Organic clusters of hand-laid pale stepping stones along the path core (matches reference village lane!)
+            const stoneCluster = sampleValueNoise2D(gx, gy, 2.9, 907);
+            if (coreMask > 0.18 && stoneCluster > 0.30) {
+              const cell = sampleStoneCell(gx * 3.6, gy * 3.6, 17);
+              const stoneRadius = 0.28 + stoneCluster * 0.16;
+              if (cell.dist < stoneRadius && cell.edge > 0.065) {
+                const stoneWeight = smoothstep(
+                  Math.min(1, (stoneRadius - cell.dist) * 8) *
+                    Math.min(1, (cell.edge - 0.065) * 14) *
+                    coreMask,
+                );
+                const sLit = 196 + cell.shade * 32 + (grain - 0.5) * 10;
+                const bevel = cell.edge < 0.13 ? -22 : 6;
+                const sR = sLit + bevel;
+                const sG = sLit - 8 + bevel;
+                const sB = sLit - 22 + bevel;
+                rDirt = rDirt * (1 - stoneWeight) + sR * stoneWeight;
+                gDirt = gDirt * (1 - stoneWeight) + sG * stoneWeight;
+                bDirt = bDirt * (1 - stoneWeight) + sB * stoneWeight;
+              } else if (cell.dist < stoneRadius + 0.07) {
+                // Warm recessed earth mortar around each stepping stone
+                rDirt -= 22 * coreMask;
+                gDirt -= 20 * coreMask;
+                bDirt -= 16 * coreMask;
+              }
+            }
+
+            r = r * (1 - roadBlend) + rDirt * roadBlend;
+            g = g * (1 - roadBlend) + gDirt * roadBlend;
+            b = b * (1 - roadBlend) + bDirt * roadBlend;
+          } else if (dominantCobble) {
+            // Tier 2 Cobblestone Road: tight dressed river cobbles with crisp stone border
+            const cell = sampleStoneCell(gx * 4.4, gy * 4.4, 23);
+            const isMortar = cell.edge < 0.075;
+            const sBase = isMortar ? 92 : 158 + cell.shade * 34;
+            const rCob = sBase + (grain - 0.5) * 14;
+            const gCob = sBase - 4 + (grain - 0.5) * 14;
+            const bCob = sBase - 12 + (grain - 0.5) * 12;
+            r = r * (1 - roadBlend) + rCob * roadBlend;
+            g = g * (1 - roadBlend) + gCob * roadBlend;
+            b = b * (1 - roadBlend) + bCob * roadBlend;
+          } else {
+            // Tier 3 Royal Road: dressed sandstone flagstones + golden-ochre curb
+            const isCurb = wRoadTotal < 0.56;
+            const cell = sampleStoneCell(gx * 2.8, gy * 2.8, 31);
+            const isJoint = cell.edge < 0.055;
+            const slab = isJoint ? -28 : (cell.shade - 0.5) * 20;
+            const rRoy = isCurb
+              ? 212 + (grain - 0.5) * 12
+              : 196 + slab + (grain - 0.5) * 12;
+            const gRoy = isCurb
+              ? 174 + (grain - 0.5) * 12
+              : 180 + slab + (grain - 0.5) * 12;
+            const bRoy = isCurb
+              ? 94 + (grain - 0.5) * 10
+              : 142 + slab + (grain - 0.5) * 10;
+            r = r * (1 - roadBlend) + rRoy * roadBlend;
+            g = g * (1 - roadBlend) + gRoy * roadBlend;
+            b = b * (1 - roadBlend) + bRoy * roadBlend;
+          }
         }
       }
 

@@ -51,8 +51,8 @@ import {
   isDepletableTerrain,
   isOreDepositTerrain,
   isPreBuiltRoadTile,
-  isRiverTerrain,
   isRoadTerrain,
+  isTerrainImpassable,
   normalizeTerrainType,
   tileKey,
 } from '../core/map/defaultTerrain.ts';
@@ -590,6 +590,65 @@ export class WorldSimulationEngine {
     });
   }
 
+  private isImpassableAt(gx: number, gy: number): boolean {
+    return isTerrainImpassable(this.terrainAt(gx, gy), this.parameters);
+  }
+
+  private hasPassableNeighbor(tx: number, ty: number): boolean {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = tx + dx;
+        const ny = ty + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        if (!this.isImpassableAt(nx, ny)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private findBestAdjacentStandPoint(
+    unit: EntityInstance,
+    tileX: number,
+    tileY: number,
+  ): { x: number; y: number } {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    let best: { x: number; y: number; score: number } | null = null;
+
+    let hash = 0;
+    for (let i = 0; i < unit.id.length; i++) {
+      hash = (hash * 31 + unit.id.charCodeAt(i)) | 0;
+    }
+    const jitter = ((Math.abs(hash) % 7) - 3) * 0.045;
+
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = tileX + dx;
+        const ny = tileY + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        if (this.isImpassableAt(nx, ny)) continue;
+        // Stand slightly closer to the tree boundary inside the passable neighbor tile
+        const sx = clamp(nx - dx * 0.16 + (dy !== 0 ? jitter : 0), 0.15, w - 1.15);
+        const sy = clamp(ny - dy * 0.16 + (dx !== 0 ? jitter : 0), 0.15, h - 1.15);
+        if (this.findBlockingBuilding(sx, sy)) continue;
+        const cardinalBias = dx === 0 || dy === 0 ? 0 : 0.12;
+        const score = Math.hypot(sx - unit.x, sy - unit.y) + cardinalBias;
+        if (!best || score < best.score) {
+          best = { x: sx, y: sy, score };
+        }
+      }
+    }
+
+    if (best) return { x: best.x, y: best.y };
+    return this.findNearestPassableTile(tileX, tileY);
+  }
+
   private findNearestGatherTile(
     originX: number,
     originY: number,
@@ -598,6 +657,7 @@ export class WorldSimulationEngine {
   ): { x: number; y: number } | null {
     const w = this.parameters.general.mapWidth;
     const h = this.parameters.general.mapHeight;
+    const requireEdge = isTerrainImpassable(targetTerrain, this.parameters);
     let best: { x: number; y: number } | null = null;
     let bestDist = Infinity;
 
@@ -609,6 +669,7 @@ export class WorldSimulationEngine {
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         if (this.terrainAt(x, y) !== targetTerrain) continue;
+        if (requireEdge && !this.hasPassableNeighbor(x, y)) continue;
         const d = Math.hypot(x - originX, y - originY);
         if (d < bestDist) {
           bestDist = d;
@@ -785,7 +846,7 @@ export class WorldSimulationEngine {
 
     const isClear = (cx: number, cy: number): boolean => {
       if (cx < 0.15 || cy < 0.15 || cx > maxW - 0.15 || cy > maxH - 0.15) return false;
-      if (isRiverTerrain(this.terrainAt(Math.round(cx), Math.round(cy)))) return false;
+      if (this.isImpassableAt(Math.round(cx), Math.round(cy))) return false;
       if (this.findBlockingBuilding(cx, cy)) return false;
       for (const other of Object.values(this.entities)) {
         if (
@@ -1096,6 +1157,7 @@ export class WorldSimulationEngine {
 
   public updateParameters(nextParams: GameParameters): GameParameters {
     this.parameters = sanitizeParameters(nextParams);
+    this.pathFlowCache.clear();
     // Sync maxHp proportionally on existing entities if maxHp / level / tech bonus changed
     for (const ent of Object.values(this.entities)) {
       const targetMaxHp =
@@ -1150,12 +1212,9 @@ export class WorldSimulationEngine {
         const rawTx = clamp(cmd.targetX, 0, this.parameters.general.mapWidth - 1);
         const rawTy = clamp(cmd.targetY, 0, this.parameters.general.mapHeight - 1);
         const passable = this.findNearestPassableTile(Math.round(rawTx), Math.round(rawTy));
-        const tx = isRiverTerrain(this.terrainAt(Math.round(rawTx), Math.round(rawTy)))
-          ? passable.x
-          : rawTx;
-        const ty = isRiverTerrain(this.terrainAt(Math.round(rawTx), Math.round(rawTy)))
-          ? passable.y
-          : rawTy;
+        const clickedBlocked = this.isImpassableAt(Math.round(rawTx), Math.round(rawTy));
+        const tx = clickedBlocked ? passable.x : rawTx;
+        const ty = clickedBlocked ? passable.y : rawTy;
 
         const validUnits = cmd.unitIds
           .map((id) => this.entities[id])
@@ -1173,7 +1232,7 @@ export class WorldSimulationEngine {
           const oy = validUnits.length > 1 ? (row - Math.floor((validUnits.length - 1) / cols) / 2) * formationStep : 0;
           let destX = clamp(tx + ox, 0.2, this.parameters.general.mapWidth - 1.2);
           let destY = clamp(ty + oy, 0.2, this.parameters.general.mapHeight - 1.2);
-          if (isRiverTerrain(this.terrainAt(Math.round(destX), Math.round(destY)))) {
+          if (this.isImpassableAt(Math.round(destX), Math.round(destY))) {
             const snapped = this.findNearestPassableTile(Math.round(destX), Math.round(destY));
             destX = snapped.x;
             destY = snapped.y;
@@ -1407,7 +1466,18 @@ export class WorldSimulationEngine {
             unit.carriedResource = null;
             unit.carriedAmount = 0;
           }
-          unit.gatherTile = { x: gx, y: gy };
+          let gatherTarget = { x: gx, y: gy };
+          if (
+            (terrain === 'forest' || terrain === 'quarry') &&
+            this.isImpassableAt(gx, gy) &&
+            !this.hasPassableNeighbor(gx, gy)
+          ) {
+            const edgeTile = this.findNearestGatherTile(gx, gy, terrain, 14);
+            if (edgeTile) {
+              gatherTarget = edgeTile;
+            }
+          }
+          unit.gatherTile = gatherTarget;
           const cap = this.getEffectiveCarryCapacity(senderUid, unit.moduleId);
           if ((unit.carriedAmount ?? 0) >= cap) {
             const dropoff = this.findNearestDropoff(senderUid, unit.x, unit.y);
@@ -3256,13 +3326,35 @@ export class WorldSimulationEngine {
           }
         }
 
-        const effectiveGatherRange = Math.max(0.35, this.parameters.general.gatherRange);
+        const tileIsImpassable =
+          !farmEntity && this.isImpassableAt(Math.round(targetX), Math.round(targetY));
+        if (tileIsImpassable && unit.gatherTile && !this.hasPassableNeighbor(unit.gatherTile.x, unit.gatherTile.y)) {
+          const wanted: 'forest' | 'quarry' =
+            this.terrainAt(unit.gatherTile.x, unit.gatherTile.y) === 'quarry' ? 'quarry' : 'forest';
+          const edgeTile = this.findNearestGatherTile(unit.gatherTile.x, unit.gatherTile.y, wanted, 14);
+          if (edgeTile) {
+            unit.gatherTile = edgeTile;
+            targetX = edgeTile.x;
+            targetY = edgeTile.y;
+          }
+        }
+
+        const effectiveGatherRange = tileIsImpassable
+          ? Math.max(1.38, this.parameters.general.gatherRange)
+          : Math.max(0.35, this.parameters.general.gatherRange);
         const dist = farmEntity
           ? this.getPerimeterDistance(unit.x, unit.y, farmEntity)
           : Math.hypot(targetX - unit.x, targetY - unit.y);
         if (dist > effectiveGatherRange) {
           if (farmEntity) {
             const stand = this.getExteriorStandPoint(unit.x, unit.y, farmEntity, 0.22, unit.id);
+            this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+          } else if (tileIsImpassable) {
+            const stand = this.findBestAdjacentStandPoint(
+              unit,
+              Math.round(targetX),
+              Math.round(targetY),
+            );
             this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
           } else {
             let h = 0;
@@ -3361,6 +3453,7 @@ export class WorldSimulationEngine {
                 if (nextRem <= 0) {
                   delete this.tileReserves[k];
                   this.terrainOverrides[k] = 'plain';
+                  this.pathFlowCache.clear();
                   sourceDepleted = true;
                   const nextNeighbor = this.findNearestGatherTile(
                     tileX,
@@ -3662,14 +3755,14 @@ export class WorldSimulationEngine {
 
           if (
             !this.findBlockingBuilding(ax, ay) &&
-            !isRiverTerrain(this.terrainAt(Math.round(ax), Math.round(ay)))
+            !this.isImpassableAt(Math.round(ax), Math.round(ay))
           ) {
             a.x = ax;
             a.y = ay;
           }
           if (
             !this.findBlockingBuilding(bx, by) &&
-            !isRiverTerrain(this.terrainAt(Math.round(bx), Math.round(by)))
+            !this.isImpassableAt(Math.round(bx), Math.round(by))
           ) {
             b.x = bx;
             b.y = by;
@@ -3694,17 +3787,17 @@ export class WorldSimulationEngine {
     const h = this.parameters.general.mapHeight;
     const cx = Math.max(0, Math.min(w - 1, tx));
     const cy = Math.max(0, Math.min(h - 1, ty));
-    if (!isRiverTerrain(this.terrainAt(cx, cy))) {
+    if (!this.isImpassableAt(cx, cy)) {
       return { x: cx, y: cy };
     }
-    for (let r = 1; r <= 10; r++) {
+    for (let r = 1; r <= 16; r++) {
       for (let dy = -r; dy <= r; dy++) {
         for (let dx = -r; dx <= r; dx++) {
           if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
           const nx = cx + dx;
           const ny = cy + dy;
           if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-          if (!isRiverTerrain(this.terrainAt(nx, ny))) {
+          if (!this.isImpassableAt(nx, ny)) {
             return { x: nx, y: ny };
           }
         }
@@ -3713,14 +3806,14 @@ export class WorldSimulationEngine {
     return { x: cx, y: cy };
   }
 
-  private segmentCrossesRiver(x0: number, y0: number, x1: number, y1: number): boolean {
+  private segmentCrossesImpassable(x0: number, y0: number, x1: number, y1: number): boolean {
     const dist = Math.hypot(x1 - x0, y1 - y0);
     const steps = Math.max(1, Math.ceil(dist * 2.2));
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
       const sx = Math.round(x0 + (x1 - x0) * t);
       const sy = Math.round(y0 + (y1 - y0) * t);
-      if (isRiverTerrain(this.terrainAt(sx, sy))) {
+      if (this.isImpassableAt(sx, sy)) {
         return true;
       }
     }
@@ -3771,12 +3864,12 @@ export class WorldSimulationEngine {
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
         const nIdx = ny * w + nx;
         if (distField[nIdx] !== -1) continue;
-        if (isRiverTerrain(this.terrainAt(nx, ny))) continue;
+        if (this.isImpassableAt(nx, ny)) continue;
         if (dx !== 0 && dy !== 0) {
-          // Prevent diagonal corner-cutting across river tiles
+          // Prevent diagonal corner-cutting across rivers, mountains, or impassable forests
           if (
-            isRiverTerrain(this.terrainAt(cx + dx, cy)) ||
-            isRiverTerrain(this.terrainAt(cx, cy + dy))
+            this.isImpassableAt(cx + dx, cy) ||
+            this.isImpassableAt(cx, cy + dy)
           ) {
             continue;
           }
@@ -3808,7 +3901,7 @@ export class WorldSimulationEngine {
       destY = stand.y;
     }
 
-    if (isRiverTerrain(this.terrainAt(Math.round(destX), Math.round(destY)))) {
+    if (this.isImpassableAt(Math.round(destX), Math.round(destY))) {
       const snapped = this.findNearestPassableTile(Math.round(destX), Math.round(destY));
       destX = snapped.x;
       destY = snapped.y;
@@ -3817,8 +3910,8 @@ export class WorldSimulationEngine {
     let stepTargetX = destX;
     let stepTargetY = destY;
 
-    // If a river blocks straight-line movement, follow cached bridge flow-field waypoint
-    if (this.segmentCrossesRiver(unit.x, unit.y, destX, destY)) {
+    // If a river, mountain, or impassable forest blocks straight-line movement, follow cached flow-field waypoint
+    if (this.segmentCrossesImpassable(unit.x, unit.y, destX, destY)) {
       const w = this.parameters.general.mapWidth;
       const h = this.parameters.general.mapHeight;
       const field = this.getFlowFieldTo(Math.round(destX), Math.round(destY));
@@ -3839,8 +3932,8 @@ export class WorldSimulationEngine {
           if (d >= 0 && d < bestDist) {
             if (dx !== 0 && dy !== 0) {
               if (
-                isRiverTerrain(this.terrainAt(ux + dx, uy)) ||
-                isRiverTerrain(this.terrainAt(ux, uy + dy))
+                this.isImpassableAt(ux + dx, uy) ||
+                this.isImpassableAt(ux, uy + dy)
               ) {
                 continue;
               }
@@ -3863,7 +3956,7 @@ export class WorldSimulationEngine {
     if (finalDist <= 0.14) {
       if (
         !this.findBlockingBuilding(destX, destY) &&
-        !isRiverTerrain(this.terrainAt(Math.round(destX), Math.round(destY)))
+        !this.isImpassableAt(Math.round(destX), Math.round(destY))
       ) {
         unit.x = destX;
         unit.y = destY;
@@ -3896,7 +3989,7 @@ export class WorldSimulationEngine {
 
     const speedRes = calculateSpeed({
       unit,
-      terrain: isRiverTerrain(terrain) ? 'bridge' : terrain,
+      terrain: isTerrainImpassable(terrain, this.parameters) ? 'plain' : terrain,
       researchedTechs: this.players[unit.ownerUid]?.researchedTechs ?? [],
       params: this.parameters,
     });
@@ -3915,18 +4008,18 @@ export class WorldSimulationEngine {
       maxH,
     );
 
-    const candRiver = isRiverTerrain(this.terrainAt(Math.round(candX), Math.round(candY)));
+    const candBlocked = this.isImpassableAt(Math.round(candX), Math.round(candY));
     const blocker = this.findBlockingBuilding(candX, candY);
-    if (!blocker && !candRiver) {
+    if (!blocker && !candBlocked) {
       unit.x = candX;
       unit.y = candY;
       return stepTargetX === destX && stepTargetY === destY && stepDist >= finalDist;
     }
 
-    // Slide smoothly around building exterior walls or riverbanks
+    // Slide smoothly around building exterior walls, cliffs, forests, or riverbanks
     if (
       !this.findBlockingBuilding(candX, unit.y) &&
-      !isRiverTerrain(this.terrainAt(Math.round(candX), Math.round(unit.y))) &&
+      !this.isImpassableAt(Math.round(candX), Math.round(unit.y)) &&
       Math.abs(candX - unit.x) > 0.005
     ) {
       unit.x = candX;
@@ -3934,7 +4027,7 @@ export class WorldSimulationEngine {
     }
     if (
       !this.findBlockingBuilding(unit.x, candY) &&
-      !isRiverTerrain(this.terrainAt(Math.round(unit.x), Math.round(candY))) &&
+      !this.isImpassableAt(Math.round(unit.x), Math.round(candY)) &&
       Math.abs(candY - unit.y) > 0.005
     ) {
       unit.y = candY;

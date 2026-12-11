@@ -1,6 +1,6 @@
 // Auto-synced from config/game-parameters.json for Node 22 native TS compatibility (no JSON import attributes needed)
 export const RAW_GAME_PARAMETERS = {
-  "version": 14,
+  "version": 15,
   "general": {
     "gameTitle": "სამეფო",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
@@ -57,6 +57,12 @@ export const RAW_GAME_PARAMETERS = {
       "maxCount": 24,
       "minSize": 12,
       "maxSize": 32
+    },
+    "mountainClusters": {
+      "minCount": 7,
+      "maxCount": 13,
+      "minSize": 10,
+      "maxSize": 24
     },
     "goldDeposits": {
       "minCount": 4,
@@ -175,6 +181,18 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 20,
       "defenseModifierPercent": 25,
       "buildable": true,
+      "passable": true,
+      "gatherResource": null,
+      "gatherAmount": 0
+    },
+    "mountain": {
+      "id": "mountain",
+      "name": "მთა (კლდე)",
+      "speedModifierPercent": -100,
+      "attackModifierPercent": 0,
+      "defenseModifierPercent": 0,
+      "buildable": false,
+      "passable": false,
       "gatherResource": null,
       "gatherAmount": 0
     },
@@ -185,6 +203,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 0,
       "defenseModifierPercent": 15,
       "buildable": false,
+      "passable": false,
       "gatherResource": "wood",
       "gatherAmount": 10
     },
@@ -230,11 +249,12 @@ export const RAW_GAME_PARAMETERS = {
     },
     "road_dirt": {
       "id": "road_dirt",
-      "name": "გრუნტის ვიწრო გზა",
+      "name": "სოფლის გზა",
       "speedModifierPercent": 25,
       "attackModifierPercent": 0,
       "defenseModifierPercent": -5,
       "buildable": false,
+      "passable": true,
       "gatherResource": null,
       "gatherAmount": 0
     },
@@ -245,6 +265,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 0,
       "defenseModifierPercent": 0,
       "buildable": false,
+      "passable": true,
       "gatherResource": null,
       "gatherAmount": 0
     },
@@ -255,6 +276,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 5,
       "defenseModifierPercent": 0,
       "buildable": false,
+      "passable": true,
       "gatherResource": null,
       "gatherAmount": 0
     },
@@ -265,6 +287,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": -20,
       "defenseModifierPercent": -20,
       "buildable": false,
+      "passable": false,
       "gatherResource": null,
       "gatherAmount": 0
     },

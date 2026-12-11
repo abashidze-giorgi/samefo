@@ -538,10 +538,9 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                     >
                       <div className="font-semibold">{t.name}</div>
                       <div className="text-[11px] text-[#8E8270] font-numeric mt-0.5">
-                        სიჩქარე{' '}
-                        {t.speedModifierPercent <= -100
-                          ? 'გადაუვალია'
-                          : `${t.speedModifierPercent >= 0 ? '+' : ''}${t.speedModifierPercent}%`}{' '}
+                        {t.passable === false || t.speedModifierPercent <= -100
+                          ? 'გაუვალია'
+                          : `სიჩქარე ${t.speedModifierPercent >= 0 ? '+' : ''}${t.speedModifierPercent}%`}{' '}
                         · დაცვა +{t.defenseModifierPercent}%
                       </div>
                     </button>
@@ -1142,7 +1141,58 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                 </div>
               </div>
 
-              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 md:grid-cols-3 gap-6">
+              <div className="border-t border-[#DAC8A8]/12 pt-5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 rounded bg-[#1A1713] border border-[#DAC8A8]/15">
+                  <div>
+                    <div className="text-xs font-semibold text-[#86EFAC]">
+                      ტყის გამავლობა
+                    </div>
+                    <p className="text-[11px] text-[#9E917B] mt-0.5">
+                      {draft.terrain.forest.passable === true
+                        ? 'ტყე გასავლელია — იუნიტები შედიან კორომში შენელებით და დაცვის ბონუსით.'
+                        : 'ტყე გაუვალია — იუნიტები ტყეში ვერ შედიან, ხოლო გლეხები ხეს კიდიდან ჭრიან.'}
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="ტყის გამავლობა"
+                    className="inline-flex rounded border border-[#DAC8A8]/25 bg-[#12100D] p-0.5 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft((d) => {
+                          d.terrain.forest.passable = false;
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-sm text-xs font-semibold cursor-pointer transition-colors ${
+                        draft.terrain.forest.passable !== true
+                          ? 'bg-[#C89B3C] text-[#1A1612]'
+                          : 'text-[#B8AA92] hover:text-[#F2E9D8]'
+                      }`}
+                    >
+                      გაუვალი
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft((d) => {
+                          d.terrain.forest.passable = true;
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-sm text-xs font-semibold cursor-pointer transition-colors ${
+                        draft.terrain.forest.passable === true
+                          ? 'bg-[#C89B3C] text-[#1A1612]'
+                          : 'text-[#B8AA92] hover:text-[#F2E9D8]'
+                      }`}
+                    >
+                      გასავლელი
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-[#86EFAC]">
                     ტყის კორომები (Min–Max)
@@ -1293,6 +1343,90 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       onChange={(v) =>
                         updateDraft((d) => {
                           d.mapGeneration.hillClusters.maxSize = v;
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-[#E7E0D2]">
+                    კლდოვანი მთები (გაუვალი, Min–Max)
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <NumberField
+                      label="მთები Min"
+                      value={
+                        draft.mapGeneration.mountainClusters?.minCount ??
+                        getDefaultParameters().mapGeneration.mountainClusters.minCount
+                      }
+                      min={0}
+                      max={80}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          if (!d.mapGeneration.mountainClusters) {
+                            d.mapGeneration.mountainClusters = {
+                              ...getDefaultParameters().mapGeneration.mountainClusters,
+                            };
+                          }
+                          d.mapGeneration.mountainClusters.minCount = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="მთები Max"
+                      value={
+                        draft.mapGeneration.mountainClusters?.maxCount ??
+                        getDefaultParameters().mapGeneration.mountainClusters.maxCount
+                      }
+                      min={0}
+                      max={80}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          if (!d.mapGeneration.mountainClusters) {
+                            d.mapGeneration.mountainClusters = {
+                              ...getDefaultParameters().mapGeneration.mountainClusters,
+                            };
+                          }
+                          d.mapGeneration.mountainClusters.maxCount = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="ზომა Min"
+                      value={
+                        draft.mapGeneration.mountainClusters?.minSize ??
+                        getDefaultParameters().mapGeneration.mountainClusters.minSize
+                      }
+                      min={1}
+                      max={80}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          if (!d.mapGeneration.mountainClusters) {
+                            d.mapGeneration.mountainClusters = {
+                              ...getDefaultParameters().mapGeneration.mountainClusters,
+                            };
+                          }
+                          d.mapGeneration.mountainClusters.minSize = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="ზომა Max"
+                      value={
+                        draft.mapGeneration.mountainClusters?.maxSize ??
+                        getDefaultParameters().mapGeneration.mountainClusters.maxSize
+                      }
+                      min={1}
+                      max={80}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          if (!d.mapGeneration.mountainClusters) {
+                            d.mapGeneration.mountainClusters = {
+                              ...getDefaultParameters().mapGeneration.mountainClusters,
+                            };
+                          }
+                          d.mapGeneration.mountainClusters.maxSize = v;
                         })
                       }
                     />

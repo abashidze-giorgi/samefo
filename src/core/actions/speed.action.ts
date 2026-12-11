@@ -5,6 +5,7 @@ import type {
   TerrainType,
 } from '../types.ts';
 import { getTechBonusTotal } from '../parameters.ts';
+import { isTerrainImpassable } from '../map/defaultTerrain.ts';
 import { EntityRegistry } from '../registry/entityRegistry.ts';
 import { ActionPipeline, type CalculatorModule } from './actionPipeline.ts';
 
@@ -73,15 +74,15 @@ export const terrainSpeedModifierCalculator: CalculatorModule<
   label: 'რელიეფის გავლენა სიჩქარეზე',
   order: 20,
   compute: (ctx, current) => {
-    if (ctx.terrain === 'river') {
+    const terrain = ctx.params.terrain[ctx.terrain];
+    if (isTerrainImpassable(ctx.terrain, ctx.params)) {
       return {
         value: 0,
         delta: -current,
-        reason: 'მდინარე (გადაუვალი)',
+        reason: `${terrain?.name ?? ctx.terrain} (გაუვალი)`,
         skipIfZero: false,
       };
     }
-    const terrain = ctx.params.terrain[ctx.terrain];
     const pct = terrain?.speedModifierPercent ?? 0;
     const delta = (current * pct) / 100;
     const next = Math.max(0.35, current + delta);

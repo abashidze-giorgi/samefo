@@ -25,9 +25,11 @@ import {
   getRemainingTileReserve,
   isBridgeTerrain,
   isDepletableTerrain,
+  isMountainTerrain,
   isPreBuiltRoadTile,
   isRiverTerrain,
   isRoadTerrain,
+  isTerrainImpassable,
 } from '../core/map/defaultTerrain.ts';
 
 export type TouchInteractionMode = 'pan' | 'box' | 'order';
@@ -392,7 +394,8 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           const mapH = snapshot.mapHeight;
           const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
           const overrideCount = Object.keys(snapshot.terrainOverrides).length;
-          const terrainSig = `${mapW}x${mapH}|${mapSeed}|${snapshot.regionId ?? ''}|${snapshot.sectorId ?? ''}|${overrideCount}`;
+          const mc = snapshot.parameters.mapGeneration?.mountainClusters;
+          const terrainSig = `${mapW}x${mapH}|${mapSeed}|${snapshot.regionId ?? ''}|${snapshot.sectorId ?? ''}|${overrideCount}|${mc?.minCount ?? 0}-${mc?.maxCount ?? 0}`;
 
           let base = minimapTerrainCacheRef.current;
           if (!base || base.sig !== terrainSig) {
@@ -422,14 +425,15 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                   snapshot.regionId,
                   snapshot.sectorId,
                 );
-                let col = '#6E9A30';
-                if (t === 'forest') col = '#2C5E22';
-                else if (t === 'hill') col = '#8DAE47';
+                let col = '#79A92A';
+                if (t === 'forest') col = '#26581D';
+                else if (t === 'hill') col = '#95B548';
+                else if (t === 'mountain') col = '#D8D1C4';
                 else if (t === 'quarry') col = '#B7AFA0';
                 else if (t === 'gold_deposit') col = '#EAB308';
                 else if (t === 'coal_deposit') col = '#292624';
                 else if (t === 'iron_deposit') col = '#7C93A6';
-                else if (t === 'road_dirt') col = '#9E8156';
+                else if (t === 'road_dirt') col = '#CBB084';
                 else if (t === 'road_cobble') col = '#9499A1';
                 else if (t === 'road_royal') col = '#D4AF37';
                 else if (t === 'river') col = '#2471A3';
@@ -1249,6 +1253,19 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 <span className="text-[#93C5FD]">გადაუვალია ხიდის გარეშე</span>
               </>
             )}
+            {isMountainTerrain(terrain) && (
+              <>
+                <span className="text-[#DAC8A8]/40">·</span>
+                <span className="text-[#E7E0D2]">გაუვალია</span>
+              </>
+            )}
+            {terrain === 'forest' &&
+              isTerrainImpassable(terrain, snapshot.parameters) && (
+                <>
+                  <span className="text-[#DAC8A8]/40">·</span>
+                  <span className="text-[#86EFAC]">გაუვალია · ჭრა კიდიდან</span>
+                </>
+              )}
             {(isRoadTerrain(terrain) || isBridgeTerrain(terrain)) && tInfo && (
               <>
                 <span className="text-[#DAC8A8]/40">·</span>

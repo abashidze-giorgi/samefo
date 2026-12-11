@@ -102,6 +102,7 @@ type RenderQueueItem =
       gy: number;
       terrain: TerrainType;
       reserveRatio: number;
+      neighborMask?: number;
     }
   | {
       kind: 'entity';
@@ -265,6 +266,7 @@ export function renderIsometricWorld(
       }
       if (
         terrain !== 'forest' &&
+        terrain !== 'mountain' &&
         terrain !== 'quarry' &&
         terrain !== 'gold_deposit' &&
         terrain !== 'coal_deposit' &&
@@ -285,6 +287,7 @@ export function renderIsometricWorld(
         continue;
       }
       let reserveRatio = 1;
+      let neighborMask = 0;
       if (terrain === 'forest' || terrain === 'quarry') {
         const initRes = Math.max(1, getInitialTileReserve(x, y, terrain, mapSeed, params));
         const remRes = getRemainingTileReserve(
@@ -296,14 +299,35 @@ export function renderIsometricWorld(
           params,
         );
         reserveRatio = Math.max(0, Math.min(1, remRes / initRes));
+      } else if (terrain === 'mountain') {
+        const isMtn = (nx: number, ny: number) =>
+          nx >= 0 &&
+          ny >= 0 &&
+          nx < mapW &&
+          ny < mapH &&
+          getEffectiveTerrainAt(
+            nx,
+            ny,
+            mapW,
+            mapH,
+            snapshot.terrainOverrides,
+            mapSeed,
+            genConfig,
+            regionId,
+          ) === 'mountain';
+        if (isMtn(x, y - 1)) neighborMask |= 1;
+        if (isMtn(x + 1, y)) neighborMask |= 2;
+        if (isMtn(x, y + 1)) neighborMask |= 4;
+        if (isMtn(x - 1, y)) neighborMask |= 8;
       }
       queue.push({
         kind: 'prop',
-        depth: x + y,
+        depth: x + y + (terrain === 'mountain' ? 0.16 : 0),
         gx: x,
         gy: y,
         terrain,
         reserveRatio,
+        neighborMask,
       });
     }
   }
@@ -352,6 +376,8 @@ export function renderIsometricWorld(
       const { sx, sy } = gridToScreen(item.gx, item.gy, camera, width, height);
       if (item.terrain === 'forest') {
         drawColchianForestCluster(ctx, sx, sy, z, item.gx, item.gy, item.reserveRatio);
+      } else if (item.terrain === 'mountain') {
+        drawLimestoneMountain(ctx, sx, sy, z, item.gx, item.gy, item.neighborMask ?? 0);
       } else if (item.terrain === 'quarry') {
         drawLimestoneQuarry(ctx, sx, sy, z, item.gx, item.gy, item.reserveRatio);
       } else if (item.terrain === 'gold_deposit') {
@@ -518,7 +544,9 @@ function tileSeed(gx: number, gy: number, salt: number): number {
 }
 
 /**
- * Cossacks-style painterly Colchian oak & Caucasian spruce tree grove (soft canopy layers + NW sunlight).
+ * Painterly multi-species Colchian woodland cluster:
+ * mixes towering scalloped spruces, broad billowing oaks, slender sunlit beeches,
+ * and low forest understory with crisp directional shadows matching the valley sunlight.
  */
 function drawColchianForestCluster(
   ctx: CanvasRenderingContext2D,
@@ -529,126 +557,426 @@ function drawColchianForestCluster(
   gy: number,
   reserveRatio = 1,
 ): void {
-  const standingCount = reserveRatio > 0.66 ? 3 : reserveRatio > 0.33 ? 2 : 1;
+  const standingCount = reserveRatio > 0.66 ? 4 : reserveRatio > 0.33 ? 2 : 1;
   const slots = [
-    { dx: -13, dy: -5, s: 0.92 },
-    { dx: 12, dy: -2, s: 0.98 },
-    { dx: -1, dy: 5, s: 1.08 },
+    { dx: -14, dy: -6, s: 0.96 },
+    { dx: 12, dy: -5, s: 1.02 },
+    { dx: -4, dy: 2, s: 1.12 },
+    { dx: 9, dy: 5, s: 0.86 },
   ];
 
-  // Draw small cut stumps for harvested slots
-  for (let i = standingCount; i < 3; i++) {
+  // Draw small cut timber stumps for harvested slots
+  for (let i = standingCount; i < 4; i++) {
     const slot = slots[i];
     const jx = (tileSeed(gx, gy, i * 3 + 1) - 0.5) * 6;
     const jy = (tileSeed(gx, gy, i * 3 + 2) - 0.5) * 4;
     const tx = cx + (slot.dx + jx) * z;
     const ty = cy + (slot.dy + jy) * z;
-    ctx.fillStyle = '#5B4028';
-    ctx.fillRect(tx - 2.2 * z, ty - 2.2 * z, 4.4 * z, 3.2 * z);
-    ctx.fillStyle = '#B89566';
+    ctx.fillStyle = '#4B3420';
+    ctx.fillRect(tx - 2.3 * z, ty - 2.2 * z, 4.6 * z, 3.2 * z);
+    ctx.fillStyle = '#C6A372';
     ctx.beginPath();
-    ctx.ellipse(tx, ty - 2.1 * z, 2.2 * z, 1.1 * z, 0, 0, Math.PI * 2);
+    ctx.ellipse(tx, ty - 2.1 * z, 2.3 * z, 1.1 * z, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
   for (let i = 0; i < standingCount; i++) {
     const slot = slots[i];
-    const jx = (tileSeed(gx, gy, i * 3 + 1) - 0.5) * 6;
-    const jy = (tileSeed(gx, gy, i * 3 + 2) - 0.5) * 4;
+    const jx = (tileSeed(gx, gy, i * 5 + 1) - 0.5) * 7;
+    const jy = (tileSeed(gx, gy, i * 5 + 2) - 0.5) * 4.5;
     const tx = cx + (slot.dx + jx) * z;
     const ty = cy + (slot.dy + jy) * z;
-    const scale = slot.s * (0.92 + tileSeed(gx, gy, i * 3 + 3) * 0.22);
-    const isSpruce = tileSeed(gx, gy, i + 40) > 0.62;
+    const scale = slot.s * (0.9 + tileSeed(gx, gy, i * 5 + 3) * 0.28);
+    const speciesRoll = tileSeed(gx, gy, i * 7 + 41);
+    const species: 'spruce' | 'oak' | 'beech' | 'bush' =
+      i === 3 && speciesRoll < 0.55
+        ? 'bush'
+        : speciesRoll > 0.64
+          ? 'spruce'
+          : speciesRoll > 0.28
+            ? 'oak'
+            : 'beech';
 
-    // Ground cast shadow toward SE
-    ctx.fillStyle = 'rgba(18, 32, 14, 0.34)';
+    // Crisp elongated directional ground drop shadow toward lower-right
+    ctx.fillStyle = 'rgba(15, 29, 9, 0.38)';
     ctx.beginPath();
     ctx.ellipse(
-      tx + 5 * z * scale,
-      ty + 2.5 * z * scale,
-      11.5 * z * scale,
-      5.2 * z * scale,
-      0.1,
+      tx + (species === 'bush' ? 4 : 8.5) * z * scale,
+      ty + (species === 'bush' ? 1.8 : 3.2) * z * scale,
+      (species === 'bush' ? 8.5 : 14.5) * z * scale,
+      (species === 'bush' ? 3.8 : 6.2) * z * scale,
+      0.16,
       0,
       Math.PI * 2,
     );
     ctx.fill();
 
-    // Bark trunk
-    ctx.fillStyle = '#4A3422';
-    ctx.fillRect(
-      tx - 1.8 * z * scale,
-      ty - 10 * z * scale,
-      3.6 * z * scale,
-      11.5 * z * scale,
-    );
-    ctx.fillStyle = '#6B4C33';
-    ctx.fillRect(
-      tx - 1.8 * z * scale,
-      ty - 10 * z * scale,
-      1.4 * z * scale,
-      10 * z * scale,
-    );
+    if (species === 'bush') {
+      const r = 7.2 * z * scale;
+      const by = ty - 4.2 * z * scale;
+      ctx.fillStyle = '#183A14';
+      ctx.beginPath();
+      ctx.arc(tx + 1.5 * z * scale, by + 1.2 * z * scale, r * 0.95, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2F681D';
+      ctx.beginPath();
+      ctx.arc(tx - 2.6 * z * scale, by + 0.5 * z * scale, r * 0.72, 0, Math.PI * 2);
+      ctx.arc(tx + 2.6 * z * scale, by + 0.6 * z * scale, r * 0.68, 0, Math.PI * 2);
+      ctx.arc(tx, by - 1.8 * z * scale, r * 0.76, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5F9A29';
+      ctx.beginPath();
+      ctx.arc(tx - 2.2 * z * scale, by - 2.4 * z * scale, r * 0.44, 0, Math.PI * 2);
+      ctx.arc(tx + 0.8 * z * scale, by - 3.2 * z * scale, r * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
 
-    if (isSpruce) {
-      // Layered Caucasian spruce tiers
+    // Tapered gnarled bark trunk with subtle root flare
+    const trunkH = (species === 'beech' ? 14.5 : species === 'spruce' ? 11 : 12.5) * z * scale;
+    const trunkW = (species === 'oak' ? 4.4 : 3.2) * z * scale;
+    ctx.fillStyle = '#3B2819';
+    ctx.beginPath();
+    ctx.moveTo(tx - trunkW * 0.68, ty + 1.4 * z * scale);
+    ctx.lineTo(tx - trunkW * 0.42, ty - trunkH);
+    ctx.lineTo(tx + trunkW * 0.44, ty - trunkH);
+    ctx.lineTo(tx + trunkW * 0.72, ty + 1.4 * z * scale);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sunlit NW bark highlight
+    ctx.fillStyle = '#6C4D33';
+    ctx.beginPath();
+    ctx.moveTo(tx - trunkW * 0.58, ty + 0.8 * z * scale);
+    ctx.lineTo(tx - trunkW * 0.40, ty - trunkH);
+    ctx.lineTo(tx - trunkW * 0.04, ty - trunkH);
+    ctx.lineTo(tx - trunkW * 0.08, ty + 0.8 * z * scale);
+    ctx.closePath();
+    ctx.fill();
+
+    if (species === 'spruce') {
+      // Sculpted 5-tier Caucasian spruce/fir with scalloped needle boughs
       const tiers = [
-        { yOff: 9, w: 10.5, h: 11, dark: '#1D421C', lit: '#336B28' },
-        { yOff: 16, w: 8.5, h: 10, dark: '#234D1E', lit: '#427E2E' },
-        { yOff: 23, w: 6.0, h: 9, dark: '#2D5D22', lit: '#589734' },
+        { yOff: 8.5, w: 12.4, h: 11.5, dark: '#132D14', mid: '#1E461C', lit: '#336B27' },
+        { yOff: 15.2, w: 10.6, h: 10.5, dark: '#173617', mid: '#25521F', lit: '#3F7B2C' },
+        { yOff: 21.5, w: 8.4, h: 9.8, dark: '#1C3F19', mid: '#2D6022', lit: '#4E8C31' },
+        { yOff: 27.2, w: 6.1, h: 8.6, dark: '#214A1C', mid: '#387026', lit: '#63A136' },
+        { yOff: 32.0, w: 3.7, h: 7.4, dark: '#28571E', mid: '#47842C', lit: '#7BB63E' },
       ];
       for (const tier of tiers) {
         const baseY = ty - tier.yOff * z * scale;
         const tw = tier.w * z * scale;
         const th = tier.h * z * scale;
-        // Full dark silhouette
+
+        // Scalloped dark evergreen bough silhouette
         ctx.fillStyle = tier.dark;
         ctx.beginPath();
         ctx.moveTo(tx, baseY - th);
-        ctx.lineTo(tx + tw, baseY);
-        ctx.lineTo(tx - tw, baseY);
+        ctx.lineTo(tx + tw * 0.52, baseY - th * 0.34);
+        ctx.lineTo(tx + tw, baseY + 1.2 * z * scale);
+        ctx.lineTo(tx + tw * 0.45, baseY - 0.6 * z * scale);
+        ctx.lineTo(tx, baseY + 1.5 * z * scale);
+        ctx.lineTo(tx - tw * 0.45, baseY - 0.6 * z * scale);
+        ctx.lineTo(tx - tw, baseY + 1.2 * z * scale);
+        ctx.lineTo(tx - tw * 0.52, baseY - th * 0.34);
         ctx.closePath();
         ctx.fill();
-        // NW sunlit side
+
+        // Mid-tone central bough volume
+        ctx.fillStyle = tier.mid;
+        ctx.beginPath();
+        ctx.moveTo(tx, baseY - th);
+        ctx.lineTo(tx + tw * 0.38, baseY - 0.2 * z * scale);
+        ctx.lineTo(tx - tw * 0.08, baseY + 1.1 * z * scale);
+        ctx.lineTo(tx - tw * 0.88, baseY + 0.6 * z * scale);
+        ctx.lineTo(tx - tw * 0.45, baseY - th * 0.4);
+        ctx.closePath();
+        ctx.fill();
+
+        // Sunlit upper-left needle fronds
         ctx.fillStyle = tier.lit;
         ctx.beginPath();
         ctx.moveTo(tx, baseY - th);
-        ctx.lineTo(tx + tw * 0.18, baseY);
-        ctx.lineTo(tx - tw, baseY);
+        ctx.lineTo(tx + tw * 0.06, baseY - th * 0.25);
+        ctx.lineTo(tx - tw * 0.34, baseY - 0.8 * z * scale);
+        ctx.lineTo(tx - tw * 0.78, baseY + 0.1 * z * scale);
+        ctx.lineTo(tx - tw * 0.42, baseY - th * 0.44);
         ctx.closePath();
         ctx.fill();
       }
+    } else if (species === 'beech') {
+      // Tall sunlit Georgian beech/hornbeam (airy multi-tiered vertical deciduous crown)
+      const r = 9.4 * z * scale;
+      const topY = ty - 22.5 * z * scale;
+
+      ctx.fillStyle = '#183C14';
+      ctx.beginPath();
+      ctx.arc(tx + 2.4 * z * scale, topY + 5.5 * z * scale, r * 0.88, 0, Math.PI * 2);
+      ctx.arc(tx + 1.8 * z * scale, topY - 1.5 * z * scale, r * 0.78, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#2F671D';
+      ctx.beginPath();
+      ctx.arc(tx - 4.4 * z * scale, topY + 4.2 * z * scale, r * 0.74, 0, Math.PI * 2);
+      ctx.arc(tx + 4.2 * z * scale, topY + 3.2 * z * scale, r * 0.68, 0, Math.PI * 2);
+      ctx.arc(tx - 2.6 * z * scale, topY - 2.4 * z * scale, r * 0.74, 0, Math.PI * 2);
+      ctx.arc(tx + 2.5 * z * scale, topY - 3.6 * z * scale, r * 0.62, 0, Math.PI * 2);
+      ctx.arc(tx, topY - 8.2 * z * scale, r * 0.64, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#579628';
+      ctx.beginPath();
+      ctx.arc(tx - 4.0 * z * scale, topY + 1.5 * z * scale, r * 0.52, 0, Math.PI * 2);
+      ctx.arc(tx - 2.2 * z * scale, topY - 4.6 * z * scale, r * 0.56, 0, Math.PI * 2);
+      ctx.arc(tx + 0.6 * z * scale, topY - 9.0 * z * scale, r * 0.46, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#89C035';
+      ctx.beginPath();
+      ctx.arc(tx - 4.6 * z * scale, topY - 4.2 * z * scale, r * 0.30, 0, Math.PI * 2);
+      ctx.arc(tx - 1.2 * z * scale, topY - 10.2 * z * scale, r * 0.32, 0, Math.PI * 2);
+      ctx.arc(tx - 5.4 * z * scale, topY + 0.4 * z * scale, r * 0.24, 0, Math.PI * 2);
+      ctx.fill();
     } else {
-      // Lush rounded Colchian oak/beech foliage cluster
-      const r = 10.5 * z * scale;
-      const topY = ty - 17 * z * scale;
+      // Broad billowing Colchian oak (dense multi-lobe crown matching reference deciduous canopy)
+      const r = 12.2 * z * scale;
+      const topY = ty - 19.5 * z * scale;
+      const tintShift = tileSeed(gx, gy, i + 91) > 0.5;
 
-      // Deep shadowed underside
-      ctx.fillStyle = '#1E4618';
+      // Deep shaded lower & right canopy volume
+      ctx.fillStyle = '#153411';
       ctx.beginPath();
-      ctx.arc(tx + 2 * z * scale, topY + 2.5 * z * scale, r * 0.96, 0, Math.PI * 2);
+      ctx.arc(tx + 2.8 * z * scale, topY + 3.8 * z * scale, r * 0.92, 0, Math.PI * 2);
+      ctx.arc(tx - 3.2 * z * scale, topY + 4.4 * z * scale, r * 0.72, 0, Math.PI * 2);
       ctx.fill();
 
-      // Main leafy body clusters
-      ctx.fillStyle = '#336C21';
+      // Rich forest-green mid-foliage clusters
+      ctx.fillStyle = tintShift ? '#285A19' : '#2D621C';
       ctx.beginPath();
-      ctx.arc(tx - 4 * z * scale, topY + 1 * z * scale, r * 0.78, 0, Math.PI * 2);
-      ctx.arc(tx + 4.5 * z * scale, topY + 1.5 * z * scale, r * 0.72, 0, Math.PI * 2);
-      ctx.arc(tx, topY - 3 * z * scale, r * 0.85, 0, Math.PI * 2);
+      ctx.arc(tx - 6.0 * z * scale, topY + 2.2 * z * scale, r * 0.72, 0, Math.PI * 2);
+      ctx.arc(tx + 5.8 * z * scale, topY + 1.8 * z * scale, r * 0.68, 0, Math.PI * 2);
+      ctx.arc(tx - 2.4 * z * scale, topY - 3.0 * z * scale, r * 0.80, 0, Math.PI * 2);
+      ctx.arc(tx + 3.4 * z * scale, topY - 2.4 * z * scale, r * 0.66, 0, Math.PI * 2);
+      ctx.arc(tx + 0.2 * z * scale, topY - 6.6 * z * scale, r * 0.68, 0, Math.PI * 2);
       ctx.fill();
 
-      // Warm sunlit mid-crown
-      ctx.fillStyle = '#53932A';
+      // Sunlit emerald-olive foliage puffs
+      ctx.fillStyle = tintShift ? '#4B8924' : '#559627';
       ctx.beginPath();
-      ctx.arc(tx - 3 * z * scale, topY - 2.5 * z * scale, r * 0.65, 0, Math.PI * 2);
-      ctx.arc(tx + 1.5 * z * scale, topY - 4 * z * scale, r * 0.56, 0, Math.PI * 2);
+      ctx.arc(tx - 5.4 * z * scale, topY - 0.8 * z * scale, r * 0.54, 0, Math.PI * 2);
+      ctx.arc(tx - 1.2 * z * scale, topY - 4.8 * z * scale, r * 0.60, 0, Math.PI * 2);
+      ctx.arc(tx + 3.0 * z * scale, topY - 4.6 * z * scale, r * 0.44, 0, Math.PI * 2);
+      ctx.arc(tx - 0.4 * z * scale, topY - 8.4 * z * scale, r * 0.46, 0, Math.PI * 2);
       ctx.fill();
 
-      // Sunlit lime-gold canopy flecks (NW sun)
-      ctx.fillStyle = '#7DC039';
+      // Warm sunlit lime-gold upper-left leaf tufts
+      ctx.fillStyle = tintShift ? '#7DB831' : '#8FC636';
       ctx.beginPath();
-      ctx.arc(tx - 4.2 * z * scale, topY - 5 * z * scale, r * 0.36, 0, Math.PI * 2);
-      ctx.arc(tx - 0.5 * z * scale, topY - 6.8 * z * scale, r * 0.3, 0, Math.PI * 2);
+      ctx.arc(tx - 6.2 * z * scale, topY - 2.4 * z * scale, r * 0.30, 0, Math.PI * 2);
+      ctx.arc(tx - 2.6 * z * scale, topY - 6.6 * z * scale, r * 0.34, 0, Math.PI * 2);
+      ctx.arc(tx - 0.2 * z * scale, topY - 9.8 * z * scale, r * 0.28, 0, Math.PI * 2);
+      ctx.arc(tx + 2.2 * z * scale, topY - 6.4 * z * scale, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+/**
+ * Connected stratified pale-limestone mountain cliffs matching the reference top-right escarpment:
+ * vertical rock faces, sunlit cream ledges, deep geological fissures, moss crevices, and base boulders.
+ */
+function drawLimestoneMountain(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  z: number,
+  gx: number,
+  gy: number,
+  neighborMask: number,
+): void {
+  const hasN = (neighborMask & 1) !== 0;
+  const hasE = (neighborMask & 2) !== 0;
+  const hasS = (neighborMask & 4) !== 0;
+  const hasW = (neighborMask & 8) !== 0;
+  const neighborCount = (hasN ? 1 : 0) + (hasE ? 1 : 0) + (hasS ? 1 : 0) + (hasW ? 1 : 0);
+
+  const s1 = tileSeed(gx, gy, 101);
+  const s2 = tileSeed(gx, gy, 203);
+  const s3 = tileSeed(gx, gy, 307);
+
+  // Ridge height scales organically higher toward interior of mountain massif
+  const peakH = (32 + neighborCount * 7.5 + s1 * 14) * z;
+  const halfW = (28 + (hasE || hasW ? 6 : 0) + s2 * 4) * z;
+  const baseDrop = (13 + (hasS ? 3 : 0)) * z;
+
+  // 1. Broad directional cliff drop shadow cast onto meadow/scree toward SE
+  if (!hasS || !hasE) {
+    ctx.fillStyle = 'rgba(26, 24, 18, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(
+      cx + 12 * z,
+      cy + 8 * z,
+      halfW * 1.04,
+      14 * z,
+      0.14,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+  }
+
+  // Build 2–3 layered vertical limestone cliff buttresses per tile so clusters fuse into a massive rock wall
+  const pillars = [
+    {
+      ox: (s2 - 0.5) * 14 * z,
+      oy: -5 * z,
+      w: halfW * 0.96,
+      h: peakH,
+      topW: halfW * 0.56,
+    },
+    {
+      ox: -halfW * 0.42 + s3 * 5 * z,
+      oy: 4 * z,
+      w: halfW * 0.66,
+      h: peakH * (0.68 + s3 * 0.14),
+      topW: halfW * 0.38,
+    },
+    {
+      ox: halfW * 0.38 - s1 * 5 * z,
+      oy: 5 * z,
+      w: halfW * 0.62,
+      h: peakH * (0.62 + s2 * 0.16),
+      topW: halfW * 0.34,
+    },
+  ];
+
+  for (let pIdx = 0; pIdx < pillars.length; pIdx++) {
+    const p = pillars[pIdx];
+    const px = cx + p.ox;
+    const py = cy + p.oy;
+    const topY = py - p.h;
+    const ridgeX = px + (s1 - 0.5) * 5 * z;
+
+    // Shadowed SE/right vertical limestone cliff face
+    ctx.fillStyle = pIdx === 0 ? '#968D80' : '#857C70';
+    ctx.beginPath();
+    ctx.moveTo(ridgeX, topY + 3 * z);
+    ctx.lineTo(px + p.topW * 0.85, topY + 6 * z);
+    ctx.lineTo(px + p.w * 0.95, py + baseDrop * 0.35);
+    ctx.lineTo(px + p.w * 0.12, py + baseDrop * 0.92);
+    ctx.lineTo(ridgeX - 2 * z, py + baseDrop * 0.72);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sunlit NW/left vertical stratified rock face (warm cream-limestone)
+    ctx.fillStyle = pIdx === 0 ? '#D4CCC0' : '#C6BEB1';
+    ctx.beginPath();
+    ctx.moveTo(px - p.w * 0.96, py + baseDrop * 0.25);
+    ctx.lineTo(px - p.topW * 0.88, topY + 5 * z);
+    ctx.lineTo(ridgeX, topY + 3 * z);
+    ctx.lineTo(ridgeX - 2 * z, py + baseDrop * 0.72);
+    ctx.lineTo(px - p.w * 0.38, py + baseDrop * 0.86);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sunlit flat-topped fractured limestone cap ledge (bright warm ivory)
+    ctx.fillStyle = '#E7E0D4';
+    ctx.beginPath();
+    ctx.moveTo(px - p.topW * 0.88, topY + 5 * z);
+    ctx.lineTo(px - p.topW * 0.22, topY - 2 * z);
+    ctx.lineTo(px + p.topW * 0.54, topY + 1 * z);
+    ctx.lineTo(px + p.topW * 0.85, topY + 6 * z);
+    ctx.lineTo(ridgeX, topY + 9 * z);
+    ctx.closePath();
+    ctx.fill();
+
+    // Vertical dark rock fissures & horizontal bedding strata lines
+    ctx.strokeStyle = 'rgba(58, 51, 44, 0.56)';
+    ctx.lineWidth = Math.max(0.8, 1.25 * z);
+    ctx.beginPath();
+    // Main central vertical fault
+    ctx.moveTo(ridgeX, topY + 6 * z);
+    ctx.lineTo(ridgeX - 2.4 * z, py + baseDrop * 0.65);
+    // Secondary vertical cracks
+    ctx.moveTo(px - p.w * 0.42, topY + p.h * 0.26);
+    ctx.lineTo(px - p.w * 0.48, py + baseDrop * 0.52);
+    ctx.moveTo(px + p.w * 0.36, topY + p.h * 0.32);
+    ctx.lineTo(px + p.w * 0.44, py + baseDrop * 0.48);
+    ctx.stroke();
+
+    // Horizontal stepped limestone strata shadow ledges
+    ctx.strokeStyle = 'rgba(76, 68, 59, 0.38)';
+    ctx.lineWidth = Math.max(0.7, 1.0 * z);
+    const shelfY1 = topY + p.h * 0.42;
+    const shelfY2 = topY + p.h * 0.70;
+    ctx.beginPath();
+    ctx.moveTo(px - p.w * 0.72, shelfY1);
+    ctx.lineTo(ridgeX - 1 * z, shelfY1 + 2.5 * z);
+    ctx.lineTo(px + p.w * 0.68, shelfY1 - 1 * z);
+    ctx.moveTo(px - p.w * 0.84, shelfY2);
+    ctx.lineTo(ridgeX - 2 * z, shelfY2 + 3 * z);
+    ctx.lineTo(px + p.w * 0.78, shelfY2 + 0.5 * z);
+    ctx.stroke();
+
+    // Crisp sunlit ledge highlight edges
+    ctx.strokeStyle = 'rgba(248, 244, 236, 0.55)';
+    ctx.lineWidth = Math.max(0.6, 0.9 * z);
+    ctx.beginPath();
+    ctx.moveTo(px - p.w * 0.70, shelfY1 - 1.1 * z);
+    ctx.lineTo(ridgeX - 1 * z, shelfY1 + 1.4 * z);
+    ctx.stroke();
+  }
+
+  // 2. Hardy mountain moss tuft tucked into a sunlit rock crevice (matches reference cliff details)
+  if (s3 > 0.52) {
+    ctx.fillStyle = '#4B7222';
+    ctx.beginPath();
+    ctx.ellipse(
+      cx - 8 * z + s1 * 12 * z,
+      cy + 4 * z,
+      4.5 * z,
+      2.4 * z,
+      -0.2,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+    ctx.fillStyle = '#73A232';
+    ctx.beginPath();
+    ctx.ellipse(
+      cx - 9 * z + s1 * 12 * z,
+      cy + 3.2 * z,
+      2.4 * z,
+      1.3 * z,
+      -0.2,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+  }
+
+  // 3. Fallen limestone base boulders along exposed southern/western cliff edges
+  if (!hasS || !hasW) {
+    const boulders = [
+      { bx: -16 + s1 * 8, by: 10 + s2 * 4, r: 4.8 },
+      { bx: 6 + s3 * 12, by: 12 + s1 * 3, r: 4.0 },
+      { bx: -3 + s2 * 7, by: 14, r: 3.1 },
+    ];
+    for (const b of boulders) {
+      const bx = cx + b.bx * z;
+      const by = cy + b.by * z;
+      const br = b.r * z;
+      ctx.fillStyle = 'rgba(28, 24, 18, 0.3)';
+      ctx.beginPath();
+      ctx.ellipse(bx + 1.5 * z, by + 1.4 * z, br * 1.1, br * 0.55, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#B8AFA1';
+      ctx.beginPath();
+      ctx.ellipse(bx, by, br, br * 0.7, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#E5DDD0';
+      ctx.beginPath();
+      ctx.ellipse(bx - br * 0.25, by - br * 0.22, br * 0.55, br * 0.36, -0.2, 0, Math.PI * 2);
       ctx.fill();
     }
   }

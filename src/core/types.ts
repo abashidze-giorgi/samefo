@@ -19,6 +19,7 @@ export type RoadTier = 1 | 2 | 3;
 export type TerrainType =
   | 'plain'
   | 'hill'
+  | 'mountain'
   | 'forest'
   | 'quarry'
   | 'gold_deposit'
@@ -33,6 +34,7 @@ export type TerrainType =
 export const TERRAIN_TYPES: TerrainType[] = [
   'plain',
   'hill',
+  'mountain',
   'forest',
   'quarry',
   'gold_deposit',
@@ -284,6 +286,7 @@ export interface MapGenerationConfig {
   forestClusters: MapClusterRange;
   quarryClusters: MapClusterRange;
   hillClusters: MapClusterRange;
+  mountainClusters: MapClusterRange;
   goldDeposits: MapDepositRange;
   ironDeposits: MapDepositRange;
   coalDeposits: MapDepositRange;
@@ -395,6 +398,8 @@ export interface TerrainParam {
   attackModifierPercent: number;
   defenseModifierPercent: number;
   buildable: boolean;
+  /** Whether ground units may walk through this terrain (defaults to true except river/mountain and forest=false) */
+  passable?: boolean;
   gatherResource: ResourceId | null;
   gatherAmount: number;
 }
