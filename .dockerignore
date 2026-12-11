@@ -1,9 +1,17 @@
 # Dependencies & local build artifacts
 node_modules/
 build/
+dist-electron/
+release/
 coverage/
 .aistudio/
 .git/
+.github/
+electron/
+electron-builder.yml
+tsconfig.electron.json
+GAME_BIBLE.md
+security_spec.md
 *.log
 .DS_Store
 .env*

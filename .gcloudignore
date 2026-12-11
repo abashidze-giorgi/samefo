@@ -1,9 +1,17 @@
 # Exclude dependencies, VCS metadata, and local artifacts from Google Cloud / Cloud Run uploads
 .git
 .gitignore
+.github/
 .aistudio/
 node_modules/
 build/
+dist-electron/
+release/
+electron/
+electron-builder.yml
+tsconfig.electron.json
+GAME_BIBLE.md
+security_spec.md
 coverage/
 *.log
 .DS_Store
