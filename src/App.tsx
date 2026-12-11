@@ -265,7 +265,6 @@ export default function App() {
   });
 
   const [savingBusy, setSavingBusy] = useState(false);
-  const [muted, setMuted] = useState(false);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [mapEditorEnabled, setMapEditorEnabled] = useState(false);
   const [toast, setToast] = useState<{
@@ -290,6 +289,7 @@ export default function App() {
     Map<string, (saved: SavedEstateSnapshot | null) => void>
   >(new Map());
   const saveRequestSeqRef = useRef<number>(0);
+  const seenEffectIdsRef = useRef<Set<string>>(new Set());
 
   const admin = isAdminUser(user);
 
@@ -310,6 +310,72 @@ export default function App() {
       setMode('play');
     }
   }, [admin, mode]);
+
+  // Unlock Web Audio on first user interaction
+  useEffect(() => {
+    const unlock = () => {
+      tacticalAudio.unlockFromGesture();
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock);
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Toggle ambient nature soundscape while viewing the playable estate map
+  useEffect(() => {
+    tacticalAudio.setAmbientActive(Boolean(user && screen === 'world'));
+    return () => {
+      tacticalAudio.setAmbientActive(false);
+    };
+  }, [user, screen]);
+
+  // Trigger structured faction-agnostic combat, construction, and gathering cues from live simulation effects
+  useEffect(() => {
+    const effects = snapshot.recentEffects;
+    if (!effects || effects.length === 0) return;
+    const seen = seenEffectIdsRef.current;
+
+    if (screen === 'world') {
+      for (const fx of effects) {
+        if (seen.has(fx.id)) continue;
+        seen.add(fx.id);
+        switch (fx.kind) {
+          case 'melee':
+            tacticalAudio.playCue('sword_clash');
+            break;
+          case 'arrow':
+            tacticalAudio.playCue('arrow_loose');
+            break;
+          case 'build':
+          case 'repair':
+            tacticalAudio.playCue('hammer_strike');
+            break;
+          case 'upgrade':
+            tacticalAudio.playCue('build_complete');
+            break;
+          case 'gather':
+            tacticalAudio.playCue('gather_work');
+            break;
+          default:
+            break;
+        }
+      }
+    } else {
+      for (const fx of effects) {
+        seen.add(fx.id);
+      }
+    }
+
+    if (seen.size > 400) {
+      const activeIds = new Set(effects.map((e) => e.id));
+      seenEffectIdsRef.current = activeIds;
+    }
+  }, [snapshot.recentEffects, screen]);
 
   const sendCommand = useCallback((cmd: ClientCommand) => {
     const ws = wsRef.current;
@@ -924,7 +990,7 @@ export default function App() {
               sectorId: msg.sectorId,
               attackerName: msg.attackerName,
             });
-            tacticalAudio.play('combat');
+            tacticalAudio.playCue('battle_horn');
             showToast(
               `განგაში! ${msg.attackerName} თავს დაესხა თქვენს სამფლობელოს!`,
               'error',
@@ -1833,7 +1899,7 @@ export default function App() {
           targetX: gx,
           targetY: gy,
         });
-        tacticalAudio.play('click');
+        tacticalAudio.playCue('unit_move');
       }
       setPendingPatrolMode(false);
       return;
@@ -1933,7 +1999,7 @@ export default function App() {
           unitIds: myWorkerIds,
           buildingEntityId: clickedEntity.id,
         });
-        tacticalAudio.play('click');
+        tacticalAudio.playCue('unit_move');
         return;
       }
 
@@ -1948,7 +2014,7 @@ export default function App() {
             workerIds: carryingIds,
             dropoffEntityId: clickedEntity.id,
           });
-          tacticalAudio.play('click');
+          tacticalAudio.playCue('unit_move');
           return;
         }
       }
@@ -1972,7 +2038,7 @@ export default function App() {
         tileX: gx,
         tileY: gy,
       });
-      tacticalAudio.play('click');
+      tacticalAudio.playCue('unit_move');
       return;
     }
 
@@ -1993,7 +2059,7 @@ export default function App() {
       targetX: gx,
       targetY: gy,
     });
-    tacticalAudio.play('click');
+    tacticalAudio.playCue('unit_move');
   };
 
   const handleDeletePermanentElement = async (elementId: string) => {
@@ -2255,7 +2321,6 @@ export default function App() {
             userProfile={userProfile}
             isAdmin={admin}
             mode={mode}
-            muted={muted}
             isRaiding={isRaiding}
             savingEstate={savingEstate}
             raidAlert={raidAlert}
@@ -2266,11 +2331,6 @@ export default function App() {
             }
             onRetreatHome={() => void handleRetreatHome()}
             onDefendHomeEstate={() => void handleDefendHomeEstate()}
-            onToggleMute={() => {
-              const next = !muted;
-              setMuted(next);
-              tacticalAudio.muted = next;
-            }}
             onSetMode={(nextMode) => {
               handleSwitchGameMode(nextMode);
             }}
@@ -2294,7 +2354,12 @@ export default function App() {
                 currentUid={user.uid}
                 selectedIds={selectedIds}
                 onSelectEntities={(ids, additive) => {
-                  if (ids.length > 0) tacticalAudio.play('click');
+                  if (ids.length > 0) {
+                    const hasUnit = ids.some(
+                      (id) => snapshotRef.current.entities[id]?.entityType === 'unit',
+                    );
+                    tacticalAudio.playCue(hasUnit ? 'unit_select' : 'ui_click');
+                  }
                   setPendingPatrolMode(false);
                   setPendingRoadAction(null);
                   setSelectedIds((prev) => {

@@ -45,3 +45,52 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(200, 155, 60, 0.55);
 }
+
+.audio-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 3px;
+  background: #14120f;
+  border: 1px solid rgba(218, 200, 168, 0.16);
+  accent-color: #c89b3c;
+  cursor: pointer;
+}
+
+.audio-range:focus-visible {
+  outline: 2px solid #c89b3c;
+  outline-offset: 2px;
+}
+
+.audio-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: #c89b3c;
+  border: 1px solid #f7e7b8;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.audio-range::-webkit-slider-thumb:hover {
+  background: #dfba63;
+  transform: scale(1.08);
+}
+
+.audio-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: #c89b3c;
+  border: 1px solid #f7e7b8;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.audio-range:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+

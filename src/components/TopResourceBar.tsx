@@ -3,8 +3,6 @@ import {
   Pause,
   Play,
   FastForward,
-  Volume2,
-  VolumeX,
   Wrench,
   Swords,
   LogOut,
@@ -15,6 +13,7 @@ import {
   ShieldAlert,
   Crown,
 } from 'lucide-react';
+import { SoundMixerPanel } from './SoundMixerPanel.tsx';
 import type {
   GameParameters,
   PlayerState,
@@ -34,7 +33,6 @@ interface TopResourceBarProps {
   userProfile: UserProfileDoc | null;
   isAdmin: boolean;
   mode: 'play' | 'editor';
-  muted: boolean;
   isRaiding: boolean;
   savingEstate: boolean;
   raidAlert: { sectorId: string; attackerName: string } | null;
@@ -43,7 +41,6 @@ interface TopResourceBarProps {
   onSaveEstateNow: () => void;
   onRetreatHome: () => void;
   onDefendHomeEstate: () => void;
-  onToggleMute: () => void;
   onSetMode: (mode: 'play' | 'editor') => void;
   onSetTime: (paused: boolean, speed: number) => void;
   onSignOut: () => void;
@@ -55,7 +52,6 @@ export const TopResourceBar: React.FC<TopResourceBarProps> = ({
   userProfile,
   isAdmin,
   mode,
-  muted,
   isRaiding,
   savingEstate,
   raidAlert,
@@ -64,7 +60,6 @@ export const TopResourceBar: React.FC<TopResourceBarProps> = ({
   onSaveEstateNow,
   onRetreatHome,
   onDefendHomeEstate,
-  onToggleMute,
   onSetMode,
   onSetTime,
   onSignOut,
@@ -98,7 +93,7 @@ export const TopResourceBar: React.FC<TopResourceBarProps> = ({
     currentPlayer?.displayName || userProfile?.displayName || 'ფეოდალი';
 
   return (
-    <header className="w-full bg-[#24201B] border-b border-[#DAC8A8]/18 px-2.5 sm:px-4 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 shrink-0 z-20">
+    <header className="relative w-full bg-[#24201B] border-b border-[#DAC8A8]/18 px-2.5 sm:px-4 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 shrink-0 z-30">
       {/* Zone 1: Brand + Profile/Kingdom + Georgia Global Map Switcher */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 order-1">
         <span className="font-display text-base sm:text-lg font-bold tracking-tight text-[#F2E9D8] whitespace-nowrap">
@@ -297,14 +292,7 @@ export const TopResourceBar: React.FC<TopResourceBarProps> = ({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={onToggleMute}
-          title={muted ? 'ხმის ჩართვა' : 'ხმის გამორთვა'}
-          className="p-1.5 sm:p-2 rounded text-[#B8AA92] hover:text-[#F2E9D8] hover:bg-[#2E2923] transition-colors cursor-pointer"
-        >
-          {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-        </button>
+        <SoundMixerPanel />
 
         <button
           type="button"

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "description": "Shared faction-agnostic audio asset directory. Unit, combat, construction, ambient, and UI sounds are stored once and reused across all 12 Georgian principalities without duplication.",
+  "categories": {
+    "ambient": {
+      "channel": "ambient",
+      "files": ["valley_nature.ogg", "river_stream.ogg"]
+    },
+    "combat": {
+      "channel": "combat",
+      "files": ["sword_clash.ogg", "arrow_loose.ogg", "battle_horn.ogg"]
+    },
+    "construction": {
+      "channel": "construction",
+      "files": ["hammer_strike.ogg", "build_place.ogg", "build_complete.ogg", "gather_work.ogg"]
+    },
+    "units": {
+      "channel": "ui",
+      "sharedAcrossAllFactions": true,
+      "files": ["select.ogg", "move_order.ogg", "death.ogg"]
+    },
+    "ui": {
+      "channel": "ui",
+      "files": ["click.ogg", "save.ogg", "error.ogg"]
+    }
+  }
+}
