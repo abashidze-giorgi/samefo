@@ -236,7 +236,9 @@ export function getContinuousVillageLayout(
     const riverId = riverMatch?.river.id ?? 'aragvi';
     const { minW, maxW } = getMajorRiverWidthRange(riverId);
     const segs = ctrlPts.length - 1;
-    const stepsPerSeg = 140;
+    // Scale sample density proportionally with total village size so consecutive points are <= 1 tile apart
+    const stepsPerSeg = Math.max(180, Math.ceil((span * 2.2) / segs));
+    const polyStride = Math.max(6, Math.round(stepsPerSeg / 24));
     const totalSamples = segs * stepsPerSeg;
 
     for (let s = 0; s < segs; s++) {
@@ -273,10 +275,22 @@ export function getContinuousVillageLayout(
         }
 
         riverSamples.push({ vx, vy, halfWidth, tx, ty });
-        if ((riverSamples.length - 1) % 6 === 0) {
+        if ((riverSamples.length - 1) % polyStride === 0) {
           riverPolyline.push({ vx, vy, width: fullWidthTiles });
         }
       }
+    }
+    const lastSample = riverSamples[riverSamples.length - 1];
+    const lastPoly = riverPolyline[riverPolyline.length - 1];
+    if (
+      lastSample &&
+      (!lastPoly || Math.hypot(lastSample.vx - lastPoly.vx, lastSample.vy - lastPoly.vy) > 1)
+    ) {
+      riverPolyline.push({
+        vx: lastSample.vx,
+        vy: lastSample.vy,
+        width: lastSample.halfWidth * 2,
+      });
     }
   }
 
@@ -454,8 +468,17 @@ export function sampleVillageRiverDistance(
   vy: number,
 ): { dist: number; halfWidth: number; tx: number; ty: number } | null {
   if (!layout.hasRiver || layout.riverSamples.length === 0) return null;
-  // Coarse scan every 8th sample first, then refine +-10 around closest hit
   const samples = layout.riverSamples;
+  if (samples.length === 1) {
+    const s = samples[0];
+    return {
+      dist: Math.hypot(vx - s.vx, vy - s.vy),
+      halfWidth: s.halfWidth,
+      tx: s.tx,
+      ty: s.ty,
+    };
+  }
+  // Coarse point scan every 8th sample, then refine along consecutive capsule segments
   let bestIdx = 0;
   let bestDistSq = Infinity;
   for (let i = 0; i < samples.length; i += 8) {
@@ -468,24 +491,29 @@ export function sampleVillageRiverDistance(
       bestIdx = i;
     }
   }
-  const lo = Math.max(0, bestIdx - 10);
-  const hi = Math.min(samples.length - 1, bestIdx + 10);
-  for (let i = lo; i <= hi; i++) {
-    const s = samples[i];
-    const dx = vx - s.vx;
-    const dy = vy - s.vy;
-    const dSq = dx * dx + dy * dy;
-    if (dSq < bestDistSq) {
-      bestDistSq = dSq;
-      bestIdx = i;
+  const loSeg = Math.max(0, bestIdx - 12);
+  const hiSeg = Math.min(samples.length - 2, bestIdx + 12);
+  let bestSegDist = Infinity;
+  let bestHalfWidth = samples[bestIdx].halfWidth;
+  let bestTx = samples[bestIdx].tx;
+  let bestTy = samples[bestIdx].ty;
+
+  for (let i = loSeg; i <= hiSeg; i++) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    const hit = closestPointOnSegment(vx, vy, a.vx, a.vy, b.vx, b.vy);
+    if (hit.dist < bestSegDist) {
+      bestSegDist = hit.dist;
+      bestHalfWidth = a.halfWidth + (b.halfWidth - a.halfWidth) * hit.t;
+      bestTx = hit.tx;
+      bestTy = hit.ty;
     }
   }
-  const best = samples[bestIdx];
   return {
-    dist: Math.sqrt(bestDistSq),
-    halfWidth: best.halfWidth,
-    tx: best.tx,
-    ty: best.ty,
+    dist: bestSegDist,
+    halfWidth: bestHalfWidth,
+    tx: bestTx,
+    ty: bestTy,
   };
 }
 
@@ -518,16 +546,17 @@ export function rasterizeSlotContinuousBase(params: {
   const centralRoadMask = new Uint8Array(size);
   const villageRoadMask = new Uint8Array(size);
 
-  // Step A: River channel mask (2..10 tiles wide, smooth organic edges)
+  // Step A: Continuous capsule-segment river channel mask (2..10 tiles wide, zero discrete puddle gaps)
   if (layout.hasRiver && layout.riverSamples.length > 0) {
+    const samples = layout.riverSamples;
     const margin = 8;
     const minVx = ox - margin;
     const maxVx = ox + slotW + margin;
     const minVy = oy - margin;
     const maxVy = oy + slotH + margin;
 
-    for (const s of layout.riverSamples) {
-      if (s.vx < minVx || s.vx > maxVx || s.vy < minVy || s.vy > maxVy) continue;
+    if (samples.length === 1) {
+      const s = samples[0];
       const r = s.halfWidth;
       const x0 = Math.max(0, Math.floor(s.vx - ox - r - 1));
       const x1 = Math.min(slotW - 1, Math.ceil(s.vx - ox + r + 1));
@@ -539,6 +568,48 @@ export function rasterizeSlotContinuousBase(params: {
           const dx = ox + lx - s.vx;
           if (dx * dx + dy * dy <= r * r) {
             riverMask[ly * slotW + lx] = 1;
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < samples.length - 1; i++) {
+        const a = samples[i];
+        const b = samples[i + 1];
+        const segMinX = Math.min(a.vx, b.vx);
+        const segMaxX = Math.max(a.vx, b.vx);
+        const segMinY = Math.min(a.vy, b.vy);
+        const segMaxY = Math.max(a.vy, b.vy);
+        if (segMaxX < minVx || segMinX > maxVx || segMaxY < minVy || segMinY > maxVy) {
+          continue;
+        }
+        const maxR = Math.max(a.halfWidth, b.halfWidth);
+        const x0 = Math.max(0, Math.floor(segMinX - ox - maxR - 1));
+        const x1 = Math.min(slotW - 1, Math.ceil(segMaxX - ox + maxR + 1));
+        const y0 = Math.max(0, Math.floor(segMinY - oy - maxR - 1));
+        const y1 = Math.min(slotH - 1, Math.ceil(segMaxY - oy + maxR + 1));
+
+        const segDx = b.vx - a.vx;
+        const segDy = b.vy - a.vy;
+        const lenSq = segDx * segDx + segDy * segDy;
+
+        for (let ly = y0; ly <= y1; ly++) {
+          const py = oy + ly;
+          const apy = py - a.vy;
+          for (let lx = x0; lx <= x1; lx++) {
+            const px = ox + lx;
+            const apx = px - a.vx;
+            const t =
+              lenSq > 1e-6
+                ? Math.max(0, Math.min(1, (apx * segDx + apy * segDy) / lenSq))
+                : 0;
+            const cx = a.vx + segDx * t;
+            const cy = a.vy + segDy * t;
+            const r = a.halfWidth + (b.halfWidth - a.halfWidth) * t;
+            const dx = px - cx;
+            const dy = py - cy;
+            if (dx * dx + dy * dy <= r * r) {
+              riverMask[ly * slotW + lx] = 1;
+            }
           }
         }
       }
@@ -626,7 +697,8 @@ export function rasterizeSlotContinuousBase(params: {
       const a = pts[i];
       const b = pts[i + 1];
       const dist = Math.hypot(b.vx - a.vx, b.vy - a.vy);
-      const steps = Math.max(1, Math.ceil(dist * 0.35));
+      // Sub-tile stepping ensures roads never jump over narrow 2-tile rivers without spawning a bridge
+      const steps = Math.max(1, Math.ceil(dist * 1.5));
 
       let prevDryVx = a.vx;
       let prevDryVy = a.vy;

@@ -37,6 +37,10 @@ import {
   getDefaultParameters,
   getEffectiveBuildingUpgradeLevels,
 } from '../core/parameters.ts';
+import {
+  UniversalBuildingUpgradeIcon,
+  UniversalTechIcon,
+} from './UniversalProgressionIcons.tsx';
 
 export type EditorToolMode = 'place_entity' | 'paint_terrain' | 'delete_entity';
 
@@ -1582,9 +1586,9 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                     />
                     <NumberField
                       label="მუშის დათესვის დრო (წმ)"
-                      value={draft.mapGeneration.farmEconomy.sowTimeSec ?? 3}
+                      value={draft.mapGeneration.farmEconomy.sowTimeSec ?? 30}
                       min={0.5}
-                      max={60}
+                      max={300}
                       step={0.5}
                       onChange={(v) =>
                         updateDraft((d) => {
@@ -1596,7 +1600,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       label="მოსავლის გაზრდის დრო (წმ)"
                       value={draft.mapGeneration.farmEconomy.reseedTimeSec}
                       min={0.5}
-                      max={60}
+                      max={300}
                       step={0.5}
                       onChange={(v) =>
                         updateDraft((d) => {
@@ -2036,9 +2040,9 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         />
                         <NumberField
                           label="მუშის დათესვის დრო (წმ)"
-                          value={draft.mapGeneration.farmEconomy.sowTimeSec ?? 3}
+                          value={draft.mapGeneration.farmEconomy.sowTimeSec ?? 30}
                           min={0.5}
-                          max={60}
+                          max={300}
                           step={0.5}
                           onChange={(v) =>
                             updateDraft((d) => {
@@ -2050,7 +2054,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           label="მოსავლის გაზრდის დრო (წმ)"
                           value={draft.mapGeneration.farmEconomy.reseedTimeSec}
                           min={0.5}
-                          max={60}
+                          max={300}
                           step={0.5}
                           onChange={(v) =>
                             updateDraft((d) => {
@@ -2245,19 +2249,26 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                 key={lvl.level}
                                 type="button"
                                 onClick={() => setSelectedUpgradeLevel(lvl.level)}
-                                className={`px-3 py-1.5 rounded border text-left transition-colors cursor-pointer ${
+                                className={`px-3 py-1.5 rounded border text-left transition-colors cursor-pointer flex items-center gap-2 ${
                                   active
                                     ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8]'
                                     : 'bg-[#14120F] border-[#DAC8A8]/14 text-[#B8AA92] hover:text-[#F2E9D8]'
                                 }`}
                               >
-                                <div className="text-xs font-semibold font-numeric">
-                                  დონე {lvl.level}
-                                </div>
-                                <div className="text-[10px] text-[#8E8270] font-numeric">
-                                  {sum.length > 0
-                                    ? sum.map((s) => s.value).join(' · ')
-                                    : 'უეფექტო'}
+                                <UniversalBuildingUpgradeIcon
+                                  buildingId={selectedBuildingId}
+                                  targetLevel={lvl.level}
+                                  className="w-7 h-7 shrink-0"
+                                />
+                                <div>
+                                  <div className="text-xs font-semibold font-numeric">
+                                    დონე {lvl.level}
+                                  </div>
+                                  <div className="text-[10px] text-[#8E8270] font-numeric">
+                                    {sum.length > 0
+                                      ? sum.map((s) => s.value).join(' · ')
+                                      : 'უეფექტო'}
+                                  </div>
                                 </div>
                               </button>
                             );
@@ -2268,8 +2279,20 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         {activeLevelDef && (
                           <div className="pt-4 border-t border-[#DAC8A8]/12 space-y-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="text-xs font-bold text-[#F7E7B8] font-numeric">
-                                დონე {activeLevelDef.level} — ბარათის რედაქტირება
+                              <div className="flex items-center gap-2.5">
+                                <UniversalBuildingUpgradeIcon
+                                  buildingId={selectedBuildingId}
+                                  targetLevel={activeLevelDef.level}
+                                  className="w-9 h-9 shrink-0"
+                                />
+                                <div>
+                                  <div className="text-xs font-bold text-[#F7E7B8] font-numeric">
+                                    დონე {activeLevelDef.level} — ბარათის რედაქტირება
+                                  </div>
+                                  <div className="text-[10px] text-[#8E8270]">
+                                    ყველა ფრაქციისთვის საერთო ხატულა და სისტემა
+                                  </div>
+                                </div>
                               </div>
                               <button
                                 type="button"
@@ -2356,7 +2379,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                 label="განვითარების დრო (წმ)"
                                 value={activeLevelDef.upgradeTimeSec}
                                 min={2}
-                                max={300}
+                                max={600}
                                 onChange={(v) =>
                                   updateDraft((d) => {
                                     const target =
@@ -3035,12 +3058,19 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                             : 'bg-[#1D1915] border-[#DAC8A8]/12 text-[#B8AA92] hover:text-[#F2E9D8] hover:border-[#DAC8A8]/30'
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold truncate">
-                            {tech.name}
-                          </div>
-                          <div className="text-[10px] text-[#8E8270] truncate">
-                            {hostName} · დონე {tech.requiredBuildingLevel}+
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <UniversalTechIcon
+                            techId={tech.id}
+                            effectKind={tech.effectKind}
+                            className="w-7 h-7 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold truncate">
+                              {tech.name}
+                            </div>
+                            <div className="text-[10px] text-[#8E8270] truncate">
+                              {hostName} · დონე {tech.requiredBuildingLevel}+
+                            </div>
                           </div>
                         </div>
                         <ChevronRight className="w-3.5 h-3.5 text-[#8E8270] shrink-0" />
@@ -3055,13 +3085,20 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
               {selectedTech ? (
                 <div className="max-w-4xl space-y-6">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <h2 className="font-display text-lg font-bold text-[#F2E9D8]">
-                        {selectedTech.name}
-                      </h2>
-                      <p className="text-xs text-[#A89B86] mt-0.5 font-numeric">
-                        იდენტიფიკატორი: {selectedTechId}
-                      </p>
+                    <div className="flex items-center gap-3">
+                      <UniversalTechIcon
+                        techId={selectedTech.id}
+                        effectKind={selectedTech.effectKind}
+                        className="w-11 h-11 shrink-0"
+                      />
+                      <div>
+                        <h2 className="font-display text-lg font-bold text-[#F2E9D8]">
+                          {selectedTech.name}
+                        </h2>
+                        <p className="text-xs text-[#A89B86] mt-0.5 font-numeric">
+                          იდენტიფიკატორი: {selectedTechId} · ყველა ფრაქციისთვის საერთო
+                        </p>
+                      </div>
                     </div>
                     <button
                       type="button"

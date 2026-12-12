@@ -1,12 +1,12 @@
 {
-  "version": "2.1.13-02065219",
-  "buildId": "2.1.13-f1b66b2f",
+  "version": "2.1.13-c2a9de17",
+  "buildId": "2.1.13-d14f6557",
   "baseVersion": "2.1.13",
-  "buildTimestamp": 1797090083480,
+  "buildTimestamp": 1797092160954,
   "minClientVersion": "1.0.0",
   "githubBaseUrl": "https://raw.githubusercontent.com/abashidze-giorgi/samefo/main",
-  "totalBytes": 21257819,
-  "assetCount": 45,
+  "totalBytes": 30982568,
+  "assetCount": 58,
   "assets": [
     {
       "id": "sprite:adjara/buildings/academy/active/sprite.jpg",
@@ -313,6 +313,110 @@
       "hash": "558a1ff3199a9b9c"
     },
     {
+      "id": "map:georgia-country-blueprint.json",
+      "category": "map",
+      "url": "/assets/maps/georgia-country-blueprint.json",
+      "githubPath": "public/assets/maps/georgia-country-blueprint.json",
+      "size": 182518,
+      "hash": "ba4141617fb5cf86"
+    },
+    {
+      "id": "map:villages/abkhazia.json",
+      "category": "map",
+      "url": "/assets/maps/villages/abkhazia.json",
+      "githubPath": "public/assets/maps/villages/abkhazia.json",
+      "size": 402000,
+      "hash": "04e6d9faaba71a7e"
+    },
+    {
+      "id": "map:villages/adjara.json",
+      "category": "map",
+      "url": "/assets/maps/villages/adjara.json",
+      "githubPath": "public/assets/maps/villages/adjara.json",
+      "size": 3078444,
+      "hash": "3f61de33cefc1740"
+    },
+    {
+      "id": "map:villages/guria.json",
+      "category": "map",
+      "url": "/assets/maps/villages/guria.json",
+      "githubPath": "public/assets/maps/villages/guria.json",
+      "size": 675123,
+      "hash": "c93a37fb8d4d312c"
+    },
+    {
+      "id": "map:villages/imereti.json",
+      "category": "map",
+      "url": "/assets/maps/villages/imereti.json",
+      "githubPath": "public/assets/maps/villages/imereti.json",
+      "size": 846942,
+      "hash": "6d8210141a9f344c"
+    },
+    {
+      "id": "map:villages/kakheti.json",
+      "category": "map",
+      "url": "/assets/maps/villages/kakheti.json",
+      "githubPath": "public/assets/maps/villages/kakheti.json",
+      "size": 646627,
+      "hash": "4ba407101517eaf1"
+    },
+    {
+      "id": "map:villages/kvemo_kartli.json",
+      "category": "map",
+      "url": "/assets/maps/villages/kvemo_kartli.json",
+      "githubPath": "public/assets/maps/villages/kvemo_kartli.json",
+      "size": 437924,
+      "hash": "f4e6eaafd5d2257c"
+    },
+    {
+      "id": "map:villages/mtskheta_mtianeti.json",
+      "category": "map",
+      "url": "/assets/maps/villages/mtskheta_mtianeti.json",
+      "githubPath": "public/assets/maps/villages/mtskheta_mtianeti.json",
+      "size": 441793,
+      "hash": "aac60b58a1509a9b"
+    },
+    {
+      "id": "map:villages/racha_lechkhumi_kvemo_svaneti.json",
+      "category": "map",
+      "url": "/assets/maps/villages/racha_lechkhumi_kvemo_svaneti.json",
+      "githubPath": "public/assets/maps/villages/racha_lechkhumi_kvemo_svaneti.json",
+      "size": 332563,
+      "hash": "250caad7d776a00e"
+    },
+    {
+      "id": "map:villages/samegrelo_zemo_svaneti.json",
+      "category": "map",
+      "url": "/assets/maps/villages/samegrelo_zemo_svaneti.json",
+      "githubPath": "public/assets/maps/villages/samegrelo_zemo_svaneti.json",
+      "size": 1083474,
+      "hash": "03e5edcce50d7a1d"
+    },
+    {
+      "id": "map:villages/samtskhe_javakheti.json",
+      "category": "map",
+      "url": "/assets/maps/villages/samtskhe_javakheti.json",
+      "githubPath": "public/assets/maps/villages/samtskhe_javakheti.json",
+      "size": 399797,
+      "hash": "154dcc11639a8c14"
+    },
+    {
+      "id": "map:villages/shida_kartli.json",
+      "category": "map",
+      "url": "/assets/maps/villages/shida_kartli.json",
+      "githubPath": "public/assets/maps/villages/shida_kartli.json",
+      "size": 559431,
+      "hash": "04ec64ed8cbf322c"
+    },
+    {
+      "id": "map:villages/tbilisi.json",
+      "category": "map",
+      "url": "/assets/maps/villages/tbilisi.json",
+      "githubPath": "public/assets/maps/villages/tbilisi.json",
+      "size": 634672,
+      "hash": "f5cff1b33a65e564"
+    },
+    {
       "id": "image:adjara_landscape_concept_1796535406730.jpg",
       "category": "image",
       "url": "/src/assets/images/adjara_landscape_concept_1796535406730.jpg",
@@ -365,8 +469,8 @@
       "category": "config",
       "url": "/config/game-parameters.json",
       "githubPath": "config/game-parameters.json",
-      "size": 40835,
-      "hash": "0f2b5719621aff15"
+      "size": 44276,
+      "hash": "a7bca6722632ff24"
     }
   ]
 }

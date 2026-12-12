@@ -1101,7 +1101,7 @@ export default function App() {
             const incoming = msg.snapshot;
             const incomingParams = incoming.parameters;
             const resolvedParams = incomingParams
-              ? incomingParams.version >= 16 &&
+              ? incomingParams.version >= 18 &&
                 incomingParams.buildings?.house &&
                 incomingParams.buildings?.market &&
                 incomingParams.buildings?.artillery_foundry &&
@@ -2653,6 +2653,28 @@ export default function App() {
       }
 
       if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.code === 'KeyP' || e.key === 'p' || e.key === 'P' || e.key === 'პ')
+      ) {
+        e.preventDefault();
+        handleSelectIdleMyWorkers();
+        return;
+      }
+
+      if (e.code === 'Delete' || e.key === 'Delete' || e.key === 'Del') {
+        if (selectedEntities.length > 0) {
+          e.preventDefault();
+          const entityIds = selectedEntities.map((ent) => ent.id);
+          sendCommand({ type: 'command:destroy_entities', entityIds });
+          setSelectedIds(new Set());
+          tacticalAudio.play('click');
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (
         e.code === 'KeyF' ||
         e.key === 'f' ||
         e.key === 'F' ||
@@ -2706,6 +2728,7 @@ export default function App() {
     pendingPatrolMode,
     selectedEntities.length,
     handleFocusSelection,
+    handleSelectIdleMyWorkers,
     sendCommand,
     showToast,
   ]);

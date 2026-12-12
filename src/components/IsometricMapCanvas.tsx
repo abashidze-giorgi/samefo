@@ -95,6 +95,36 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   onCameraChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [minimapSizeMode, setMinimapSizeMode] = useState<'1x' | '2x' | '4x'>(() => {
+    try {
+      const saved = localStorage.getItem('feodalebi_minimap_size_mode');
+      if (saved === '2x' || saved === '4x' || saved === '1x') return saved;
+    } catch {}
+    return '1x';
+  });
+
+  const cycleMinimapSize = () => {
+    setMinimapSizeMode((prev) => {
+      const next = prev === '1x' ? '2x' : prev === '2x' ? '4x' : '1x';
+      try {
+        localStorage.setItem('feodalebi_minimap_size_mode', next);
+      } catch {}
+      return next;
+    });
+  };
+
+  const minimapClickStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const mmWidth = minimapSizeMode === '4x' ? 672 : minimapSizeMode === '2x' ? 336 : 168;
+  const mmHeight = minimapSizeMode === '4x' ? 384 : minimapSizeMode === '2x' ? 192 : 96;
+  const mmCssClass =
+    minimapSizeMode === '4x'
+      ? 'w-[504px] h-[288px] sm:w-[672px] sm:h-[384px]'
+      : minimapSizeMode === '2x'
+        ? 'w-[252px] h-[144px] sm:w-[336px] sm:h-[192px]'
+        : 'w-[126px] h-[72px] sm:w-[168px] sm:h-[96px]';
+
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapTerrainCacheRef = useRef<{ sig: string; canvas: HTMLCanvasElement } | null>(null);
@@ -1365,16 +1395,24 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         );
       })()}
 
+
+
       {/* Interactive Minimap for fast navigation across 256x256 estate */}
       <div className="absolute bottom-2 lg:bottom-9 right-2.5 z-10 bg-[#1B1713]/92 border border-[#DAC8A8]/25 rounded p-1 shadow-lg">
         <canvas
           ref={minimapCanvasRef}
-          width={168}
-          height={96}
-          className="w-[126px] h-[72px] sm:w-[168px] sm:h-[96px] block cursor-pointer rounded-sm"
-          title="მინირუკა — დააწკაპუნე ან გაათრიე კამერის გადასაადგილებლად"
+          width={mmWidth}
+          height={mmHeight}
+          className={`${mmCssClass} block cursor-pointer rounded-sm`}
+          title="მინირუკა — მარცხენა კლიკი: ზომის შეცვლა (1x->2x->4x) · მარჯვენა კლიკი/ჩათრევა: კამერის გადატანა"
           onMouseDown={(e) => {
             e.stopPropagation();
+            minimapClickStartRef.current = { x: e.clientX, y: e.clientY };
+            if (e.button === 2) {
+              e.preventDefault();
+              handleMinimapPointer(e.clientX, e.clientY);
+              return;
+            }
             minimapDraggingRef.current = true;
             handleMinimapPointer(e.clientX, e.clientY);
           }}
@@ -1383,11 +1421,21 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             e.stopPropagation();
             handleMinimapPointer(e.clientX, e.clientY);
           }}
-          onMouseUp={() => {
+          onMouseUp={(e) => {
+            const start = minimapClickStartRef.current;
+            minimapClickStartRef.current = null;
             minimapDraggingRef.current = false;
+            if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4 && e.button === 0) {
+              cycleMinimapSize();
+            }
           }}
           onMouseLeave={() => {
+            minimapClickStartRef.current = null;
             minimapDraggingRef.current = false;
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            handleMinimapPointer(e.clientX, e.clientY);
           }}
           onTouchStart={(e) => {
             e.stopPropagation();

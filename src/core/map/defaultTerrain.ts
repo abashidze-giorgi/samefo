@@ -181,26 +181,26 @@ function randInt(rng: () => number, min: number, max: number): number {
 }
 
 export const DEFAULT_MAP_GENERATION: MapGenerationConfig = {
-  seed: 1011,
+  seed: 1980,
   starterClearingRadius: 10,
-  forestClusters: { minCount: 24, maxCount: 38, minSize: 12, maxSize: 30 },
-  quarryClusters: { minCount: 10, maxCount: 18, minSize: 4, maxSize: 10 },
+  forestClusters: { minCount: 30, maxCount: 50, minSize: 30, maxSize: 120 },
+  quarryClusters: { minCount: 20, maxCount: 50, minSize: 20, maxSize: 50 },
   hillClusters: { minCount: 14, maxCount: 24, minSize: 12, maxSize: 32 },
   mountainClusters: { minCount: 7, maxCount: 13, minSize: 10, maxSize: 24 },
   goldDeposits: { minCount: 4, maxCount: 7 },
   ironDeposits: { minCount: 5, maxCount: 9 },
   coalDeposits: { minCount: 5, maxCount: 9 },
   tileReserves: {
-    woodMin: 140,
-    woodMax: 260,
-    stoneMin: 220,
-    stoneMax: 420,
+    woodMin: 2000,
+    woodMax: 5000,
+    stoneMin: 2000,
+    stoneMax: 5000,
   },
   farmEconomy: {
-    initialFoodReserve: 600,
-    reseedWoodCost: 40,
-    sowTimeSec: 3,
-    reseedTimeSec: 4,
+    initialFoodReserve: 3000,
+    reseedWoodCost: 100,
+    sowTimeSec: 30,
+    reseedTimeSec: 60,
     farmRetryIntervalSec: 5,
   },
 };
@@ -241,7 +241,7 @@ function buildGenSignature(
   sectorId?: string,
 ): string {
   return [
-    'v6',
+    'v7',
     width,
     height,
     seed,

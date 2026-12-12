@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Anchor,
-  ArrowUpCircle,
   Check,
   ChevronDown,
   ChevronUp,
@@ -9,7 +8,6 @@ import {
   Crosshair,
   Eraser,
   Flag,
-  FlaskConical,
   Hammer,
   Loader2,
   Lock,
@@ -19,7 +17,6 @@ import {
   RotateCcw,
   Route,
   Scale,
-  ScrollText,
   Shield,
   ShieldAlert,
   Skull,
@@ -32,7 +29,6 @@ import {
   Wind,
   Wrench,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   CouncilEvaluationResult,
@@ -41,11 +37,15 @@ import {
   PlayerState,
   RESOURCE_IDS,
   ResourceId,
-  TechnologyEffectKind,
   UnitCombatStance,
   WorkerGender,
   WorldSnapshot,
 } from '../core/types.ts';
+import {
+  UniversalBuildingUpgradeIcon,
+  UniversalMaxLevelSealIcon,
+  UniversalTechIcon,
+} from './UniversalProgressionIcons.tsx';
 import { EntityRegistry } from '../core/registry/entityRegistry.ts';
 import {
   calculateMarketTradeQuote,
@@ -243,35 +243,6 @@ function describeEntityActivity(
     return `რეჟიმი: ${stanceLabel}`;
   }
   return 'თავისუფალია';
-}
-
-function TechEmblem({ effectKind }: { effectKind: TechnologyEffectKind }) {
-  const cls = 'w-6 h-6 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]';
-  switch (effectKind) {
-    case 'attack_percent':
-    case 'infantry_attack_percent':
-      return <Swords className={`${cls} text-[#F3D17A]`} />;
-    case 'ranged_attack_percent':
-      return <Crosshair className={`${cls} text-[#E2E8F0]`} />;
-    case 'defense_percent':
-      return <Shield className={`${cls} text-[#93C5FD]`} />;
-    case 'gather_speed_percent':
-      return <Hammer className={`${cls} text-[#D9A05B]`} />;
-    case 'carry_capacity_flat':
-      return <Package className={`${cls} text-[#E6B86A]`} />;
-    case 'farm_gather_percent':
-      return <Wheat className={`${cls} text-[#F5C542]`} />;
-    case 'mine_output_percent':
-      return <Pickaxe className={`${cls} text-[#B0C4DE]`} />;
-    case 'cavalry_speed_percent':
-      return <Zap className={`${cls} text-[#FBBF24]`} />;
-    case 'build_speed_percent':
-      return <Wrench className={`${cls} text-[#CBD5E1]`} />;
-    case 'building_hp_percent':
-      return <ScrollText className={`${cls} text-[#E9D5A1]`} />;
-    default:
-      return <FlaskConical className={`${cls} text-[#C89B3C]`} />;
-  }
 }
 
 interface CossacksIconTileProps {
@@ -649,6 +620,22 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   );
   const primaryDipLabel = getDiplomaticLabel(primaryRelation);
 
+  const [workerCategory, setWorkerCategory] = useState<'none' | 'economic' | 'military'>('none');
+  useEffect(() => {
+    if (mySelectedWorkers.length === 0) {
+      setWorkerCategory('none');
+    }
+  }, [mySelectedWorkers.length]);
+
+  const ECONOMIC_BUILDING_IDS = useMemo(
+    () => ['samamasakhliso', 'house', 'warehouse', 'farm', 'market', UNIFIED_MINE_BUILD_ID],
+    [],
+  );
+  const MILITARY_TECH_BUILDING_IDS = useMemo(
+    () => ['smithy', 'academy', 'infantry_barracks', 'archer_barracks', 'cavalry_barracks', 'artillery_foundry'],
+    [],
+  );
+
   // Ordered building list for Cossacks 2x6 worker construction grid (3 mines unified into 1 Mine button)
   const buildingMenuItems = useMemo(() => {
     const all = EntityRegistry.listBuildings();
@@ -673,6 +660,16 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
     }
     return items;
   }, []);
+
+  const activeBuildingItems = useMemo(() => {
+    if (workerCategory === 'none') return [];
+    return buildingMenuItems.filter((item) => {
+      const id = item.kind === 'unified_mine' ? UNIFIED_MINE_BUILD_ID : item.module.id;
+      return workerCategory === 'economic'
+        ? ECONOMIC_BUILDING_IDS.includes(id)
+        : MILITARY_TECH_BUILDING_IDS.includes(id);
+    });
+  }, [buildingMenuItems, workerCategory, ECONOMIC_BUILDING_IDS, MILITARY_TECH_BUILDING_IDS]);
 
   const primaryBuildingTechs = useMemo(() => {
     if (!primary || primary.entityType !== 'building') return [];
@@ -1421,8 +1418,40 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
             {/* CASE A: OWNED WORKER(S) SELECTED → 12-BUILDING PICTORIAL ICON GRID */}
             {mySelectedWorkers.length > 0 && (
               <div className="space-y-1.5">
-                <div className="grid grid-cols-6 gap-1.5">
-                  {buildingMenuItems.map((item) => {
+                {workerCategory === 'none' ? (
+                  <div className="grid grid-cols-2 gap-2 py-2 px-1">
+                    <button
+                      onClick={() => setWorkerCategory('economic')}
+                      className="flex flex-col items-center justify-center gap-1.5 p-3.5 bg-[#201C17] border border-[#DAC8A8]/30 rounded-lg hover:border-[#DAC8A8] hover:bg-[#2A241E] transition-all group shadow-md"
+                    >
+                      <Coins className="w-7 h-7 text-[#E5C169] group-hover:scale-110 transition-transform" />
+                      <span className="text-xs font-bold text-[#F2E9D8]">ეკონომიკური</span>
+                      <span className="text-[10px] text-[#B8AA92] text-center">დარბაზი, სახლი, საწყობი, ფერმა, მაღარო, ბაზარი</span>
+                    </button>
+                    <button
+                      onClick={() => setWorkerCategory('military')}
+                      className="flex flex-col items-center justify-center gap-1.5 p-3.5 bg-[#201C17] border border-[#DAC8A8]/30 rounded-lg hover:border-[#DAC8A8] hover:bg-[#2A241E] transition-all group shadow-md"
+                    >
+                      <Swords className="w-7 h-7 text-[#EF4444] group-hover:scale-110 transition-transform" />
+                      <span className="text-xs font-bold text-[#F2E9D8]">სამხედრო და ტექნოლოგიური</span>
+                      <span className="text-[10px] text-[#B8AA92] text-center">სამჭედლო, სასწავლებელი, ყაზარმები, სახელოსნო</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-bold text-[#E5D3A6]">
+                        {workerCategory === 'economic' ? 'ეკონომიკური ნაგებობები' : 'სამხედრო და ტექნოლოგიური ნაგებობები'}
+                      </span>
+                      <button
+                        onClick={() => setWorkerCategory('none')}
+                        className="px-2.5 py-0.5 bg-[#332C24] hover:bg-[#443C32] border border-[#DAC8A8]/30 rounded text-[10px] text-[#DAC8A8] transition-colors"
+                      >
+                        ← უკან
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-6 gap-1.5">
+                      {activeBuildingItems.map((item) => {
                     if (item.kind === 'unified_mine') {
                       const baseMineParams = params.buildings.coal_mine;
                       const mineChecks = MINE_MODULE_IDS.map((mId) =>
@@ -1591,6 +1620,8 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                     );
                   })}
                 </div>
+              </div>
+            )}
 
                 {/* Row 3 utility actions for peasants (Roads + Return Cargo + Stop + 2-step Kill) */}
                 <div className="flex items-center justify-end gap-1.5">
@@ -2209,7 +2240,11 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                     : undefined
                                 }
                               >
-                                <ArrowUpCircle className="w-6 h-6 text-[#60A5FA]" />
+                                <UniversalBuildingUpgradeIcon
+                                  buildingId={primary.moduleId}
+                                  targetLevel={curLevel + 1}
+                                  className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+                                />
                               </CossacksIconTile>
                             );
                           })()
@@ -2229,7 +2264,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                             onHoverTooltip={handleHoverTooltip}
                             onExecute={() => {}}
                           >
-                            <ArrowUpCircle className="w-6 h-6 text-[#4ADE80]" />
+                            <UniversalMaxLevelSealIcon className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]" />
                           </CossacksIconTile>
                         )}
 
@@ -2496,7 +2531,11 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                       : undefined
                                   }
                                 >
-                                  <TechEmblem effectKind={tech.effectKind} />
+                                  <UniversalTechIcon
+                                    techId={tech.id}
+                                    effectKind={tech.effectKind}
+                                    className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+                                  />
                                 </CossacksIconTile>
                               );
                             })}

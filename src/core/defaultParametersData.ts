@@ -1,6 +1,6 @@
 // Auto-synced from config/game-parameters.json for Node 22 native TS compatibility (no JSON import attributes needed)
 export const RAW_GAME_PARAMETERS = {
-  "version": 17,
+  "version": 18,
   "general": {
     "gameTitle": "სამეფო",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
@@ -38,19 +38,19 @@ export const RAW_GAME_PARAMETERS = {
     "defaultZoom": 1
   },
   "mapGeneration": {
-    "seed": 1011,
+    "seed": 1980,
     "starterClearingRadius": 10,
     "forestClusters": {
-      "minCount": 24,
-      "maxCount": 38,
-      "minSize": 12,
-      "maxSize": 30
+      "minCount": 30,
+      "maxCount": 50,
+      "minSize": 30,
+      "maxSize": 120
     },
     "quarryClusters": {
-      "minCount": 10,
-      "maxCount": 18,
-      "minSize": 4,
-      "maxSize": 10
+      "minCount": 20,
+      "maxCount": 50,
+      "minSize": 20,
+      "maxSize": 50
     },
     "hillClusters": {
       "minCount": 14,
@@ -77,16 +77,16 @@ export const RAW_GAME_PARAMETERS = {
       "maxCount": 9
     },
     "tileReserves": {
-      "woodMin": 140,
-      "woodMax": 260,
-      "stoneMin": 220,
-      "stoneMax": 420
+      "woodMin": 2000,
+      "woodMax": 5000,
+      "stoneMin": 2000,
+      "stoneMax": 5000
     },
     "farmEconomy": {
-      "initialFoodReserve": 600,
-      "reseedWoodCost": 40,
-      "sowTimeSec": 3,
-      "reseedTimeSec": 4,
+      "initialFoodReserve": 3000,
+      "reseedWoodCost": 100,
+      "sowTimeSec": 30,
+      "reseedTimeSec": 60,
       "farmRetryIntervalSec": 5
     }
   },
@@ -111,13 +111,13 @@ export const RAW_GAME_PARAMETERS = {
       "mine": 8
     },
     "maxUnitCounts": {
-      "worker": 300,
-      "swordsman": 300,
-      "spearman": 300,
-      "archer": 300,
-      "crossbowman": 300,
-      "cavalry": 300,
-      "heavy_cavalry": 300
+      "worker": 9999,
+      "swordsman": 9999,
+      "spearman": 9999,
+      "archer": 9999,
+      "crossbowman": 9999,
+      "cavalry": 9999,
+      "heavy_cavalry": 9999
     }
   },
   "resources": {
@@ -330,7 +330,7 @@ export const RAW_GAME_PARAMETERS = {
       "mineOreVisual": null,
       "maxHp": 1500,
       "baseDefense": 8,
-      "buildTimeSec": 20,
+      "buildTimeSec": 30,
       "cost": {
         "food": 0,
         "wood": 120,
@@ -351,7 +351,9 @@ export const RAW_GAME_PARAMETERS = {
       "extractsResources": [],
       "trainsUnits": [
         "worker"
-      ]
+      ],
+      "requirements": [],
+      "requiredTerrain": null
     },
     "house": {
       "id": "house",
@@ -400,7 +402,9 @@ export const RAW_GAME_PARAMETERS = {
       },
       "productionCycleSec": 6,
       "extractsResources": [],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "requirements": [],
+      "requiredTerrain": null
     },
     "warehouse": {
       "id": "warehouse",
@@ -449,7 +453,9 @@ export const RAW_GAME_PARAMETERS = {
       },
       "productionCycleSec": 6,
       "extractsResources": [],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "requiredTerrain": null,
+      "requirements": []
     },
     "farm": {
       "id": "farm",
@@ -482,8 +488,8 @@ export const RAW_GAME_PARAMETERS = {
       "buildTimeSec": 9,
       "cost": {
         "food": 0,
-        "wood": 80,
-        "stone": 15,
+        "wood": 300,
+        "stone": 150,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -503,42 +509,87 @@ export const RAW_GAME_PARAMETERS = {
         {
           "level": 2,
           "name": "დონე 2 — გაფართოებული ყანა",
-          "description": "ზრდის ფერმის გამძლეობას და საკვების მარაგს.",
-          "upgradeTimeSec": 10,
+          "description": "ზრდის ფერმის  საკვების მარაგს.",
+          "upgradeTimeSec": 300,
           "cost": {
-            "food": 30,
-            "wood": 85,
-            "stone": 30,
-            "iron": 10,
+            "food": 1500,
+            "wood": 1500,
+            "stone": 500,
+            "iron": 500,
             "gold": 0,
             "coal": 0
           },
           "effects": [
-            { "kind": "hp_percent", "value": 25 },
-            { "kind": "resource_reserve_flat", "value": 250 }
+            {
+              "kind": "resource_reserve_flat",
+              "value": 250
+            }
           ],
           "requirements": []
         },
         {
           "level": 3,
           "name": "დონე 3 — ნაყოფიერი მამულის ყანა",
-          "description": "მაქსიმალურად ზრდის ფერმის გამძლეობასა და საკვების მარაგს.",
+          "description": "მაქსიმალურად ზრდის ფერმის  საკვების მარაგს და მოპოვების სიჩქარეს.",
           "upgradeTimeSec": 12,
           "cost": {
-            "food": 45,
-            "wood": 128,
-            "stone": 45,
-            "iron": 15,
-            "gold": 0,
-            "coal": 0
+            "food": 3000,
+            "wood": 3000,
+            "stone": 1500,
+            "iron": 1500,
+            "gold": 1500,
+            "coal": 1500
           },
           "effects": [
-            { "kind": "hp_percent", "value": 25 },
-            { "kind": "resource_reserve_flat", "value": 350 }
+            {
+              "kind": "production_percent",
+              "value": 100
+            },
+            {
+              "kind": "resource_reserve_flat",
+              "value": 100
+            }
           ],
-          "requirements": []
+          "requirements": [
+            {
+              "kind": "tech",
+              "techId": "tech_wheelbarrows"
+            },
+            {
+              "kind": "building",
+              "buildingId": "house",
+              "minLevel": 1
+            },
+            {
+              "kind": "building",
+              "buildingId": "warehouse",
+              "minLevel": 1
+            },
+            {
+              "kind": "building",
+              "buildingId": "smithy",
+              "minLevel": 1
+            },
+            {
+              "kind": "building",
+              "buildingId": "market",
+              "minLevel": 1
+            },
+            {
+              "kind": "tech",
+              "techId": "tech_iron_plow"
+            }
+          ]
         }
-      ]
+      ],
+      "requirements": [
+        {
+          "kind": "building",
+          "buildingId": "samamasakhliso",
+          "minLevel": 1
+        }
+      ],
+      "requiredTerrain": null
     },
     "coal_mine": {
       "id": "coal_mine",
@@ -590,7 +641,8 @@ export const RAW_GAME_PARAMETERS = {
       "extractsResources": [
         "coal"
       ],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "requirements": []
     },
     "iron_mine": {
       "id": "iron_mine",
@@ -642,7 +694,8 @@ export const RAW_GAME_PARAMETERS = {
       "extractsResources": [
         "iron"
       ],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "requirements": []
     },
     "gold_mine": {
       "id": "gold_mine",
@@ -694,7 +747,8 @@ export const RAW_GAME_PARAMETERS = {
       "extractsResources": [
         "gold"
       ],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "requirements": []
     },
     "smithy": {
       "id": "smithy",
@@ -745,7 +799,9 @@ export const RAW_GAME_PARAMETERS = {
       },
       "productionCycleSec": 8,
       "extractsResources": [],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "requirements": [],
+      "requiredTerrain": null
     },
     "infantry_barracks": {
       "id": "infantry_barracks",
@@ -797,7 +853,9 @@ export const RAW_GAME_PARAMETERS = {
       "trainsUnits": [
         "swordsman",
         "spearman"
-      ]
+      ],
+      "requiredTerrain": null,
+      "requirements": []
     },
     "archer_barracks": {
       "id": "archer_barracks",
@@ -849,7 +907,9 @@ export const RAW_GAME_PARAMETERS = {
       "trainsUnits": [
         "archer",
         "crossbowman"
-      ]
+      ],
+      "requiredTerrain": null,
+      "requirements": []
     },
     "cavalry_barracks": {
       "id": "cavalry_barracks",
@@ -901,7 +961,9 @@ export const RAW_GAME_PARAMETERS = {
       "trainsUnits": [
         "cavalry",
         "heavy_cavalry"
-      ]
+      ],
+      "requirements": [],
+      "requiredTerrain": null
     },
     "academy": {
       "id": "academy",
@@ -950,7 +1012,9 @@ export const RAW_GAME_PARAMETERS = {
       },
       "productionCycleSec": 8,
       "extractsResources": [],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "requiredTerrain": null,
+      "requirements": []
     },
     "market": {
       "id": "market",
@@ -999,7 +1063,10 @@ export const RAW_GAME_PARAMETERS = {
       },
       "productionCycleSec": 8,
       "extractsResources": [],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "requirements": [],
+      "upgradeLevels": [],
+      "requiredTerrain": null
     },
     "artillery_foundry": {
       "id": "artillery_foundry",
@@ -1049,7 +1116,9 @@ export const RAW_GAME_PARAMETERS = {
       },
       "productionCycleSec": 10,
       "extractsResources": [],
-      "trainsUnits": []
+      "trainsUnits": [],
+      "requiredTerrain": null,
+      "requirements": []
     }
   },
   "units": {
@@ -1060,14 +1129,14 @@ export const RAW_GAME_PARAMETERS = {
       "branch": "civilian",
       "requiredBuildingLevel": 1,
       "maxHp": 75,
-      "baseAttack": 1,
+      "baseAttack": 0.8,
       "baseDefense": 2,
-      "baseSpeed": 1,
+      "baseSpeed": 0.5,
       "attackRange": 0.4,
       "attackCooldownSec": 1.5,
-      "trainTimeSec": 6,
+      "trainTimeSec": 15,
       "canBuild": true,
-      "gatherCycleSec": 3,
+      "gatherCycleSec": 1,
       "carryCapacity": 15,
       "cost": {
         "food": 100,
@@ -1230,42 +1299,6 @@ export const RAW_GAME_PARAMETERS = {
     }
   },
   "technologies": {
-    "tech_steel_forging": {
-      "id": "tech_steel_forging",
-      "name": "ფოლადის წრთობა",
-      "description": "ზრდის ყველა საბრძოლო იუნიტის შეტევას.",
-      "buildingModuleId": "smithy",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
-      "cost": {
-        "food": 40,
-        "wood": 0,
-        "stone": 0,
-        "iron": 45,
-        "gold": 25,
-        "coal": 35
-      },
-      "effectKind": "attack_percent",
-      "value": 20
-    },
-    "tech_chainmail_armor": {
-      "id": "tech_chainmail_armor",
-      "name": "ჯაჭვის პერანგის გამოჭედვა",
-      "description": "ზრდის ყველა იუნიტის თავდაცვას.",
-      "buildingModuleId": "smithy",
-      "requiredBuildingLevel": 2,
-      "researchTimeSec": 14,
-      "cost": {
-        "food": 50,
-        "wood": 0,
-        "stone": 0,
-        "iron": 60,
-        "gold": 35,
-        "coal": 45
-      },
-      "effectKind": "defense_percent",
-      "value": 20
-    },
     "tech_wheelbarrows": {
       "id": "tech_wheelbarrows",
       "name": "საზიდარი ურიკები",
@@ -1273,6 +1306,8 @@ export const RAW_GAME_PARAMETERS = {
       "buildingModuleId": "warehouse",
       "requiredBuildingLevel": 1,
       "researchTimeSec": 10,
+      "value": 10,
+      "effectKind": "carry_capacity_flat",
       "cost": {
         "food": 40,
         "wood": 90,
@@ -1281,152 +1316,7 @@ export const RAW_GAME_PARAMETERS = {
         "gold": 15,
         "coal": 0
       },
-      "effectKind": "carry_capacity_flat",
-      "value": 10
-    },
-    "tech_iron_plow": {
-      "id": "tech_iron_plow",
-      "name": "რკინის გუთანი",
-      "description": "აჩქარებს ფერმიდან საჭმლის მოსავლის აღებას.",
-      "buildingModuleId": "farm",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 10,
-      "cost": {
-        "food": 50,
-        "wood": 60,
-        "stone": 0,
-        "iron": 25,
-        "gold": 10,
-        "coal": 0
-      },
-      "effectKind": "farm_gather_percent",
-      "value": 25
-    },
-    "tech_deep_shafts": {
-      "id": "tech_deep_shafts",
-      "name": "ღრმა შახტის გამაგრება",
-      "description": "ზრდის ყველა მაღაროს მოპოვების სიჩქარეს.",
-      "buildingModuleId": "smithy",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
-      "cost": {
-        "food": 30,
-        "wood": 100,
-        "stone": 40,
-        "iron": 30,
-        "gold": 20,
-        "coal": 20
-      },
-      "effectKind": "mine_output_percent",
-      "value": 25
-    },
-    "tech_infantry_drill": {
-      "id": "tech_infantry_drill",
-      "name": "სპას საბრძოლო წყობა",
-      "description": "აძლიერებს ქვეითი სპას შეტევას.",
-      "buildingModuleId": "infantry_barracks",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
-      "cost": {
-        "food": 60,
-        "wood": 20,
-        "stone": 0,
-        "iron": 35,
-        "gold": 30,
-        "coal": 10
-      },
-      "effectKind": "infantry_attack_percent",
-      "value": 18
-    },
-    "tech_fletching": {
-      "id": "tech_fletching",
-      "name": "ფოლადის ისრისპირები",
-      "description": "ზრდის მშვილდოსნებისა და მეარბალეტეების შეტევას.",
-      "buildingModuleId": "archer_barracks",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
-      "cost": {
-        "food": 50,
-        "wood": 70,
-        "stone": 0,
-        "iron": 30,
-        "gold": 25,
-        "coal": 10
-      },
-      "effectKind": "ranged_attack_percent",
-      "value": 18
-    },
-    "tech_stirrups": {
-      "id": "tech_stirrups",
-      "name": "რკინის უზანგი",
-      "description": "ზრდის მხედრების გადაადგილების სიჩქარეს.",
-      "buildingModuleId": "cavalry_barracks",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
-      "cost": {
-        "food": 70,
-        "wood": 30,
-        "stone": 0,
-        "iron": 35,
-        "gold": 35,
-        "coal": 15
-      },
-      "effectKind": "cavalry_speed_percent",
-      "value": 15
-    },
-    "tech_architecture": {
-      "id": "tech_architecture",
-      "name": "ქართული ხუროთმოძღვრება",
-      "description": "აჩქარებს ყველა შენობის მშენებლობას.",
-      "buildingModuleId": "academy",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 14,
-      "cost": {
-        "food": 60,
-        "wood": 110,
-        "stone": 90,
-        "iron": 20,
-        "gold": 45,
-        "coal": 15
-      },
-      "effectKind": "build_speed_percent",
-      "value": 25
-    },
-    "tech_royal_tactics": {
-      "id": "tech_royal_tactics",
-      "name": "სამეფო სტრატეგია",
-      "description": "ზრდის ყველა რესურსის შეგროვების სიჩქარეს.",
-      "buildingModuleId": "academy",
-      "requiredBuildingLevel": 2,
-      "researchTimeSec": 16,
-      "cost": {
-        "food": 90,
-        "wood": 90,
-        "stone": 60,
-        "iron": 35,
-        "gold": 75,
-        "coal": 25
-      },
-      "effectKind": "gather_speed_percent",
-      "value": 20
-    },
-    "tech_stone_bridges": {
-      "id": "tech_stone_bridges",
-      "name": "ქვის ხიდების არქიტექტურა",
-      "description": "ხსნის მრავალთაღიანი ქვის ხიდების აშენებას და ხის ხიდების ქვაზე გადაყვანას.",
-      "buildingModuleId": "academy",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 15,
-      "cost": {
-        "food": 40,
-        "wood": 60,
-        "stone": 120,
-        "iron": 20,
-        "gold": 80,
-        "coal": 10
-      },
-      "effectKind": "stone_bridges",
-      "value": 1
+      "requirements": []
     },
     "tech_bronze_ordnance": {
       "id": "tech_bronze_ordnance",
@@ -1435,6 +1325,8 @@ export const RAW_GAME_PARAMETERS = {
       "buildingModuleId": "artillery_foundry",
       "requiredBuildingLevel": 1,
       "researchTimeSec": 16,
+      "value": 25,
+      "effectKind": "attack_percent",
       "cost": {
         "food": 70,
         "wood": 80,
@@ -1443,8 +1335,197 @@ export const RAW_GAME_PARAMETERS = {
         "gold": 75,
         "coal": 70
       },
+      "requirements": []
+    },
+    "tech_steel_forging": {
+      "id": "tech_steel_forging",
+      "name": "ფოლადის წრთობა",
+      "description": "ზრდის ყველა საბრძოლო იუნიტის შეტევას.",
+      "buildingModuleId": "smithy",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 12,
+      "value": 20,
       "effectKind": "attack_percent",
-      "value": 25
+      "cost": {
+        "food": 40,
+        "wood": 0,
+        "stone": 0,
+        "iron": 45,
+        "gold": 25,
+        "coal": 35
+      },
+      "requirements": []
+    },
+    "tech_royal_tactics": {
+      "id": "tech_royal_tactics",
+      "name": "სამეფო სტრატეგია",
+      "description": "ზრდის ყველა რესურსის შეგროვების სიჩქარეს.",
+      "buildingModuleId": "academy",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 16,
+      "value": 20,
+      "effectKind": "gather_speed_percent",
+      "cost": {
+        "food": 90,
+        "wood": 90,
+        "stone": 60,
+        "iron": 35,
+        "gold": 75,
+        "coal": 25
+      },
+      "requirements": []
+    },
+    "tech_iron_plow": {
+      "id": "tech_iron_plow",
+      "name": "რკინის გუთანი",
+      "description": "აჩქარებს ფერმიდან საჭმლის მოსავლის აღებას.",
+      "buildingModuleId": "farm",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 10,
+      "value": 25,
+      "effectKind": "farm_gather_percent",
+      "cost": {
+        "food": 50,
+        "wood": 60,
+        "stone": 0,
+        "iron": 25,
+        "gold": 10,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_stirrups": {
+      "id": "tech_stirrups",
+      "name": "რკინის უზანგი",
+      "description": "ზრდის მხედრების გადაადგილების სიჩქარეს.",
+      "buildingModuleId": "cavalry_barracks",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 12,
+      "value": 15,
+      "effectKind": "cavalry_speed_percent",
+      "cost": {
+        "food": 70,
+        "wood": 30,
+        "stone": 0,
+        "iron": 35,
+        "gold": 35,
+        "coal": 15
+      },
+      "requirements": []
+    },
+    "tech_infantry_drill": {
+      "id": "tech_infantry_drill",
+      "name": "სპას საბრძოლო წყობა",
+      "description": "აძლიერებს ქვეითი სპას შეტევას.",
+      "buildingModuleId": "infantry_barracks",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 12,
+      "value": 18,
+      "effectKind": "infantry_attack_percent",
+      "cost": {
+        "food": 60,
+        "wood": 20,
+        "stone": 0,
+        "iron": 35,
+        "gold": 30,
+        "coal": 10
+      },
+      "requirements": []
+    },
+    "tech_fletching": {
+      "id": "tech_fletching",
+      "name": "ფოლადის ისრისპირები",
+      "description": "ზრდის მშვილდოსნებისა და მეარბალეტეების შეტევას.",
+      "buildingModuleId": "archer_barracks",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 12,
+      "value": 18,
+      "effectKind": "ranged_attack_percent",
+      "cost": {
+        "food": 50,
+        "wood": 70,
+        "stone": 0,
+        "iron": 30,
+        "gold": 25,
+        "coal": 10
+      },
+      "requirements": []
+    },
+    "tech_deep_shafts": {
+      "id": "tech_deep_shafts",
+      "name": "ღრმა შახტის გამაგრება",
+      "description": "ზრდის ყველა მაღაროს მოპოვების სიჩქარეს.",
+      "buildingModuleId": "smithy",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 12,
+      "value": 25,
+      "effectKind": "mine_output_percent",
+      "cost": {
+        "food": 30,
+        "wood": 100,
+        "stone": 40,
+        "iron": 30,
+        "gold": 20,
+        "coal": 20
+      },
+      "requirements": []
+    },
+    "tech_architecture": {
+      "id": "tech_architecture",
+      "name": "ქართული ხუროთმოძღვრება",
+      "description": "აჩქარებს ყველა შენობის მშენებლობას.",
+      "buildingModuleId": "academy",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 14,
+      "value": 25,
+      "effectKind": "build_speed_percent",
+      "cost": {
+        "food": 60,
+        "wood": 110,
+        "stone": 90,
+        "iron": 20,
+        "gold": 45,
+        "coal": 15
+      },
+      "requirements": []
+    },
+    "tech_chainmail_armor": {
+      "id": "tech_chainmail_armor",
+      "name": "ჯაჭვის პერანგის გამოჭედვა",
+      "description": "ზრდის ყველა იუნიტის თავდაცვას.",
+      "buildingModuleId": "smithy",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 14,
+      "value": 20,
+      "effectKind": "defense_percent",
+      "cost": {
+        "food": 50,
+        "wood": 0,
+        "stone": 0,
+        "iron": 60,
+        "gold": 35,
+        "coal": 45
+      },
+      "requirements": []
+    },
+    "tech_stone_bridges": {
+      "id": "tech_stone_bridges",
+      "name": "ქვის ხიდების არქიტექტურა",
+      "description": "ხსნის მრავალთაღიანი ქვის ხიდების აშენებას და ხის ხიდების ქვაზე გადაყვანას.",
+      "buildingModuleId": "academy",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 15,
+      "value": 1,
+      "effectKind": "stone_bridges",
+      "cost": {
+        "food": 40,
+        "wood": 60,
+        "stone": 120,
+        "iron": 20,
+        "gold": 80,
+        "coal": 10
+      },
+      "requirements": []
     }
   },
   "modifiers": {
@@ -1458,7 +1539,7 @@ export const RAW_GAME_PARAMETERS = {
     "defenseMitigationPercentPerPoint": 3,
     "maxDefenseMitigationPercent": 65,
     "minimumDamage": 2,
-    "bulkBuildingCostIncreasePercent": 10,
+    "bulkBuildingCostIncreasePercent": 150,
     "gatherVillageBonusPercent": 15
   },
   "factions": {
@@ -1478,4 +1559,4 @@ export const RAW_GAME_PARAMETERS = {
     "enemyFactionName": "მტრის გარნიზონი",
     "neutralFactionName": "ნეიტრალური"
   }
-};
+} as const;

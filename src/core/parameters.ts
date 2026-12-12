@@ -1002,8 +1002,16 @@ export function sanitizeParameters(
     return { minCount, maxCount };
   };
 
+  const isLegacyPreV17 = incomingVersion < 17;
+  const isLegacyPreV18 = incomingVersion < 18;
+  const legacyDim128 =
+    isLegacyPreV17 &&
+    candidate.general?.mapWidth === 128 &&
+    candidate.general?.mapHeight === 128;
+
   const baseGen = base.mapGeneration ?? DEFAULT_MAP_GENERATION;
-  const incGen = candidate.mapGeneration;
+  const incGen = isLegacyPreV18 ? baseGen : candidate.mapGeneration;
+
   const woodMin = clampInt(incGen?.tileReserves?.woodMin, 20, 5000, baseGen.tileReserves.woodMin);
   const woodMax = clampInt(
     incGen?.tileReserves?.woodMax,
@@ -1018,12 +1026,6 @@ export function sanitizeParameters(
     10000,
     Math.max(stoneMin, baseGen.tileReserves.stoneMax),
   );
-
-  const isLegacyPreV17 = incomingVersion < 17;
-  const legacyDim128 =
-    isLegacyPreV17 &&
-    candidate.general?.mapWidth === 128 &&
-    candidate.general?.mapHeight === 128;
 
   const merged: GameParameters = {
     version: Math.max(incomingVersion, base.version),
@@ -1174,13 +1176,13 @@ export function sanitizeParameters(
         sowTimeSec: clampNumber(
           incGen?.farmEconomy?.sowTimeSec,
           0.5,
-          60,
-          baseGen.farmEconomy?.sowTimeSec ?? 3,
+          300,
+          baseGen.farmEconomy?.sowTimeSec ?? 30,
         ),
         reseedTimeSec: clampNumber(
           incGen?.farmEconomy?.reseedTimeSec,
           0.5,
-          60,
+          300,
           baseGen.farmEconomy.reseedTimeSec,
         ),
         farmRetryIntervalSec: clampNumber(
@@ -1206,11 +1208,11 @@ export function sanitizeParameters(
       ),
       maxBuildingCounts: {
         ...base.limits.maxBuildingCounts,
-        ...(candidate.limits?.maxBuildingCounts ?? {}),
+        ...(isLegacyPreV18 ? {} : candidate.limits?.maxBuildingCounts ?? {}),
       },
       maxUnitCounts: {
         ...base.limits.maxUnitCounts,
-        ...(candidate.limits?.maxUnitCounts ?? {}),
+        ...(isLegacyPreV18 ? {} : candidate.limits?.maxUnitCounts ?? {}),
       },
     },
     resources: { ...base.resources },
@@ -1220,7 +1222,7 @@ export function sanitizeParameters(
     technologies: { ...base.technologies },
     modifiers: {
       ...base.modifiers,
-      ...(candidate.modifiers ?? {}),
+      ...(isLegacyPreV18 ? {} : candidate.modifiers ?? {}),
     },
     factions: {
       ...base.factions,
@@ -1358,7 +1360,7 @@ export function sanitizeParameters(
   };
 
   for (const bKey of Object.keys(base.buildings)) {
-    const incomingB = candidate.buildings?.[bKey];
+    const incomingB = isLegacyPreV18 ? undefined : candidate.buildings?.[bKey];
     if (incomingB) {
       const sanitizedUpgradeLevels: BuildingUpgradeLevelParam[] | undefined = Array.isArray(
         incomingB.upgradeLevels,
@@ -1389,7 +1391,7 @@ export function sanitizeParameters(
                 level: clampInt(u.level, 2, 10, idx + 2),
                 name: typeof u.name === 'string' ? u.name.slice(0, 80) : `დონე ${idx + 2}`,
                 description: typeof u.description === 'string' ? u.description.slice(0, 240) : '',
-                upgradeTimeSec: clampInt(u.upgradeTimeSec, 2, 300, 12),
+                upgradeTimeSec: clampInt(u.upgradeTimeSec, 2, 600, 12),
                 cost,
                 effects,
                 requirements: sanitizePrerequisiteRules(u.requirements),
@@ -1528,7 +1530,7 @@ export function sanitizeParameters(
   }
 
   for (const uKey of Object.keys(base.units)) {
-    const incomingU = candidate.units?.[uKey];
+    const incomingU = isLegacyPreV18 ? undefined : candidate.units?.[uKey];
     if (incomingU) {
       merged.units[uKey] = {
         ...base.units[uKey],
@@ -1598,7 +1600,16 @@ export function sanitizeParameters(
     };
   };
 
-  if (!isLegacyPreV12 && candidate.technologies && typeof candidate.technologies === 'object') {
+  if (isLegacyPreV18) {
+    merged.technologies = {};
+    for (const [tKey, baseTech] of Object.entries(base.technologies)) {
+      merged.technologies[tKey] = {
+        ...baseTech,
+        cost: { ...baseTech.cost },
+        requirements: [...(baseTech.requirements ?? [])],
+      };
+    }
+  } else if (!isLegacyPreV12 && candidate.technologies && typeof candidate.technologies === 'object') {
     merged.technologies = {};
     for (const [tKey, incomingT] of Object.entries(candidate.technologies)) {
       if (!incomingT || typeof incomingT !== 'object') continue;
