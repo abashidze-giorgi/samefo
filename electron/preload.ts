@@ -19,6 +19,9 @@ const bridge: FeodalebiDesktopBridge = {
   toggleFullscreen: () => ipcRenderer.invoke('feodalebi:toggleFullscreen'),
   relaunchApp: () => ipcRenderer.invoke('feodalebi:relaunchApp'),
   signInWithGoogle: () => ipcRenderer.invoke('feodalebi:signInWithGoogle'),
+  reopenGoogleSignInBrowser: () =>
+    ipcRenderer.invoke('feodalebi:reopenGoogleSignInBrowser'),
+  cancelGoogleSignIn: () => ipcRenderer.invoke('feodalebi:cancelGoogleSignIn'),
 
   getAutoUpdateState: () => ipcRenderer.invoke('feodalebi:getAutoUpdateState'),
   checkDesktopUpdate: () => ipcRenderer.invoke('feodalebi:checkDesktopUpdate'),

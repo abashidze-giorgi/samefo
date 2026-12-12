@@ -11,6 +11,8 @@ import {
   HardDrive,
   Monitor,
   CheckCircle2,
+  ExternalLink,
+  X,
 } from 'lucide-react';
 import { GameParameters } from '../core/types.ts';
 import { APP_BUILD_ID } from '../core/buildInfo.ts';
@@ -40,6 +42,9 @@ interface TitleScreenProps {
   onCheckAssetUpdates: () => Promise<void>;
   onOpenStorageManager: () => void;
   onGoogleSignIn: () => Promise<void>;
+  desktopBrowserAuthPending?: boolean;
+  onReopenBrowserAuth?: () => Promise<void>;
+  onCancelBrowserAuth?: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onEnterGame: () => void;
   onEnterEditor: () => void;
@@ -61,6 +66,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onCheckAssetUpdates,
   onOpenStorageManager,
   onGoogleSignIn,
+  desktopBrowserAuthPending = false,
+  onReopenBrowserAuth,
+  onCancelBrowserAuth,
   onSignOut,
   onEnterGame,
   onEnterEditor,
@@ -215,11 +223,41 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <div className="py-5 text-sm text-[#B8AA92]">
               ავტორიზაციის შემოწმება...
             </div>
+          ) : !user && desktopBrowserAuthPending ? (
+            <div className="space-y-3">
+              <div className="p-3.5 rounded bg-[#1D1A16] border border-[#C89B3C]/35 space-y-1">
+                <div className="text-xs font-semibold text-[#C89B3C]">
+                  ბრაუზერში Google ავტორიზაცია მიმდინარეობს...
+                </div>
+                <p className="text-xs text-[#B8AA92] leading-relaxed">
+                  დაასრულეთ შესვლა გახსნილ ბრაუზერში და ავტომატურად დაბრუნდებით
+                  აპლიკაციაში.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onReopenBrowserAuth?.()}
+                  className="min-h-[42px] py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/45 text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
+                  <span>თავიდან გახსნა</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onCancelBrowserAuth?.()}
+                  className="min-h-[42px] py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#DAC8A8]/15 text-[#B8AA92] hover:text-[#F2E9D8] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                  <span>გაუქმება</span>
+                </button>
+              </div>
+            </div>
           ) : !user ? (
             <button
               type="button"
               onClick={() => void onGoogleSignIn()}
-              className="w-full min-h-[46px] py-3 px-5 rounded bg-[#9E2A2B] hover:bg-[#B43435] text-[#F2E9D8] font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer"
+              className="w-full min-h-[46px] py-3 px-5 rounded bg-[#9E2A2B] hover:bg-[#B43435] text-[#F2E9D8] font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <LogIn className="w-4 h-4 shrink-0" />
               <span>Google ანგარიშით შესვლა</span>

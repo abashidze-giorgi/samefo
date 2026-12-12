@@ -20,6 +20,10 @@ asarUnpack:
   - dist-electron/serverWorker.cjs
   - config/game-parameters.json
   - firebase-applet-config.json
+protocols:
+  - name: Feodalebi
+    schemes:
+      - feodalebi
 publish:
   - provider: github
     owner: abashidze-giorgi

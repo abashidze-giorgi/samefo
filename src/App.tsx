@@ -157,6 +157,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [desktopBrowserAuthPending, setDesktopBrowserAuthPending] = useState(false);
 
   const [screen, setScreen] = useState<'title' | 'global_map' | 'world'>('title');
   const [mode, setMode] = useState<'play' | 'editor'>('play');
@@ -1581,9 +1582,10 @@ export default function App() {
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
-    try {
-      const desktop = getDesktopBridge();
-      if (desktop) {
+    const desktop = getDesktopBridge();
+    if (desktop) {
+      setDesktopBrowserAuthPending(true);
+      try {
         const result = await desktop.signInWithGoogle();
         if (result.canceled) {
           return;
@@ -1592,14 +1594,24 @@ export default function App() {
           setAuthError(result.error || 'Google ავტორიზაცია ვერ შესრულდა.');
           return;
         }
-        const credential = GoogleAuthProvider.credential(
-          result.idToken ?? null,
-          result.accessToken ?? null,
-        );
+        const credential = result.accessToken
+          ? GoogleAuthProvider.credential(null, result.accessToken)
+          : GoogleAuthProvider.credential(result.idToken ?? null, null);
         await signInWithCredential(auth, credential);
         tacticalAudio.play('save');
-        return;
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Google ავტორიზაცია ვერ შესრულდა.',
+        );
+      } finally {
+        setDesktopBrowserAuthPending(false);
       }
+      return;
+    }
+
+    try {
       await signInWithPopup(auth, googleProvider);
       tacticalAudio.play('save');
     } catch (err) {
@@ -1615,6 +1627,15 @@ export default function App() {
         setAuthError(msg);
       }
     }
+  };
+
+  const handleReopenDesktopBrowserAuth = async () => {
+    await getDesktopBridge()?.reopenGoogleSignInBrowser();
+  };
+
+  const handleCancelDesktopBrowserAuth = async () => {
+    await getDesktopBridge()?.cancelGoogleSignIn();
+    setDesktopBrowserAuthPending(false);
   };
 
   const handleSignOut = async () => {
@@ -2433,6 +2454,9 @@ export default function App() {
           onCheckAssetUpdates={() => runAssetSync(true)}
           onOpenStorageManager={handleOpenStorageManager}
           onGoogleSignIn={handleGoogleSignIn}
+          desktopBrowserAuthPending={desktopBrowserAuthPending}
+          onReopenBrowserAuth={handleReopenDesktopBrowserAuth}
+          onCancelBrowserAuth={handleCancelDesktopBrowserAuth}
           onSignOut={handleSignOut}
           onEnterGame={() => {
             handleSwitchGameMode('play');

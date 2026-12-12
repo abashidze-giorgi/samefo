@@ -1,11 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { DesktopDiskManager } from './diskManager.ts';
 import { DesktopAutoUpdater } from './autoUpdater.ts';
-import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 import type {
   DesktopChooseDataDirResult,
   DesktopGoogleSignInResult,
@@ -145,235 +145,397 @@ function isAllowedAuthPopupUrl(rawUrl: string): boolean {
   }
 }
 
-let activeAuthPromise: Promise<DesktopGoogleSignInResult> | null = null;
+const DESKTOP_AUTH_PROTOCOL = 'feodalebi';
+const DEFAULT_AUTH_BRIDGE_ORIGIN = 'https://samefo-448980144596.europe-west1.run.app';
+const SYSTEM_AUTH_TIMEOUT_MS = 3 * 60 * 1000;
 
-function buildCleanChromeUserAgent(rawUa: string): string {
-  return rawUa
-    .replace(/\s*Electron\/[^\s]+/gi, '')
-    .replace(/\s*react-example\/[^\s]+/gi, '')
-    .replace(/\s*Feodalebi\/[^\s]+/gi, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+interface PendingSystemAuthSession {
+  authUrl: string;
+  promise: Promise<DesktopGoogleSignInResult>;
+  cancel: (result?: DesktopGoogleSignInResult) => void;
 }
 
-function extractGoogleOAuthTokensFromUrl(
-  rawUrl: string,
-  redirectPrefix: string,
-  expectedState: string,
-): { matchedCallback: boolean; result?: DesktopGoogleSignInResult } {
-  let parsed: URL;
+let pendingSystemAuth: PendingSystemAuthSession | null = null;
+
+function registerDesktopProtocolClient(): void {
   try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return { matchedCallback: false };
-  }
-
-  const normalizedBase = `${parsed.origin}${parsed.pathname}`;
-  if (normalizedBase !== redirectPrefix) {
-    return { matchedCallback: false };
-  }
-
-  const hashParams = new URLSearchParams(
-    parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash,
-  );
-  const queryParams = parsed.searchParams;
-
-  const errorCode = hashParams.get('error') || queryParams.get('error');
-  const errorDesc =
-    hashParams.get('error_description') || queryParams.get('error_description');
-  if (errorCode) {
-    if (errorCode === 'access_denied') {
-      return { matchedCallback: true, result: { ok: false, canceled: true } };
+    if (process.defaultApp && process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient(DESKTOP_AUTH_PROTOCOL, process.execPath, [
+        path.resolve(process.argv[1]),
+      ]);
+    } else {
+      app.setAsDefaultProtocolClient(DESKTOP_AUTH_PROTOCOL);
     }
-    return {
-      matchedCallback: true,
-      result: {
-        ok: false,
-        error: errorDesc || `Google OAuth შეცდომა (${errorCode}).`,
-      },
-    };
+  } catch {
+    // Non-fatal; NSIS installer registers feodalebi:// in Windows Registry
   }
-
-  const accessToken = hashParams.get('access_token') || queryParams.get('access_token');
-  const idToken = hashParams.get('id_token') || queryParams.get('id_token');
-  if (!accessToken && !idToken) {
-    return { matchedCallback: true };
-  }
-
-  const returnedState = hashParams.get('state') || queryParams.get('state');
-  if (returnedState !== expectedState) {
-    return {
-      matchedCallback: true,
-      result: {
-        ok: false,
-        error: 'უსაფრთხოების state პარამეტრი არ დაემთხვა. სცადეთ თავიდან.',
-      },
-    };
-  }
-
-  return {
-    matchedCallback: true,
-    result: {
-      ok: true,
-      accessToken: accessToken || undefined,
-      idToken: idToken || undefined,
-    },
-  };
 }
 
-function performNativeGoogleSignIn(): Promise<DesktopGoogleSignInResult> {
-  if (activeAuthPromise) {
-    return activeAuthPromise;
+function bringMainWindowToFront(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
   }
-
-  const clientId = (firebaseConfig.oAuthClientId ?? '').trim();
-  const authDomain = (firebaseConfig.authDomain ?? '').trim();
-  if (!clientId || !authDomain) {
-    return Promise.resolve({
-      ok: false,
-      error: 'Firebase Google OAuth კონფიგურაცია არასრულია.',
-    });
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
   }
-
-  const redirectUri = `https://${authDomain}/__/auth/handler`;
-  const expectedState = crypto.randomBytes(16).toString('hex');
-  const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-  authUrl.searchParams.set('client_id', clientId);
-  authUrl.searchParams.set('redirect_uri', redirectUri);
-  authUrl.searchParams.set('response_type', 'token');
-  authUrl.searchParams.set('scope', 'openid email profile');
-  authUrl.searchParams.set('state', expectedState);
-  authUrl.searchParams.set('prompt', 'select_account');
-
-  const authPartition = 'persist:feodalebi-auth';
-  const authSession = session.fromPartition(authPartition);
-  const cleanUa = buildCleanChromeUserAgent(app.userAgentFallback);
-  if (cleanUa) {
-    authSession.setUserAgent(cleanUa);
+  const wasAlwaysOnTop = mainWindow.isAlwaysOnTop();
+  try {
+    mainWindow.setAlwaysOnTop(true);
+    mainWindow.focus();
+    app.focus({ steal: true });
+  } catch {
+    // ignore focus errors on restricted window managers
   }
+  if (!wasAlwaysOnTop) {
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setAlwaysOnTop(false);
+      }
+    }, 150);
+  }
+}
 
-  const iconPath = path.join(
-    resolveAppResourcesRoot(),
-    'public',
-    'pwa-512x512.png',
-  );
+function renderLoopbackCallbackHtml(options: {
+  ok: boolean;
+  title: string;
+  heading: string;
+  body: string;
+}): string {
+  const accentColor = options.ok ? '#C89B3C' : '#E07A7A';
+  const autoReturnScript = options.ok
+    ? `<script>
+      setTimeout(function () {
+        try { window.location.href = '${DESKTOP_AUTH_PROTOCOL}://auth-complete'; } catch (e) {}
+      }, 120);
+    </script>`
+    : '';
 
-  const runPromise = new Promise<DesktopGoogleSignInResult>((resolve) => {
-    let settled = false;
-    const authWin = new BrowserWindow({
-      width: 520,
-      height: 680,
-      parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-      modal: Boolean(mainWindow && !mainWindow.isDestroyed()),
-      autoHideMenuBar: true,
-      backgroundColor: '#1B241E',
-      title: 'Google ავტორიზაცია — ფეოდალები',
-      icon: iconPath,
-      webPreferences: {
-        partition: authPartition,
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        spellcheck: false,
-      },
-    });
-
-    if (cleanUa && typeof authWin.webContents.setUserAgent === 'function') {
-      authWin.webContents.setUserAgent(cleanUa);
+  return `<!DOCTYPE html>
+<html lang="ka">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${options.title}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: #1B241E;
+      color: #F2E9D8;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     }
+    .panel {
+      width: 100%;
+      max-width: 440px;
+      background: #24201B;
+      border: 1px solid rgba(218, 200, 168, 0.22);
+      border-radius: 10px;
+      padding: 28px 26px;
+      text-align: center;
+    }
+    .kicker {
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      color: ${accentColor};
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 21px;
+      line-height: 1.3;
+      color: #F2E9D8;
+    }
+    p {
+      margin: 0 0 22px;
+      font-size: 14px;
+      line-height: 1.55;
+      color: #B8AA92;
+    }
+    .btn {
+      display: inline-block;
+      padding: 12px 22px;
+      border-radius: 6px;
+      background: #9E2A2B;
+      color: #F2E9D8;
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .btn:hover { background: #B43435; }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <div class="kicker">ფეოდალები · Windows აპლიკაცია</div>
+    <h1>${options.heading}</h1>
+    <p>${options.body}</p>
+    <a class="btn" href="${DESKTOP_AUTH_PROTOCOL}://auth-complete">ფეოდალებში დაბრუნება</a>
+  </main>
+  ${autoReturnScript}
+</body>
+</html>`;
+}
 
-    const onBeforeRedirect = (details: Electron.OnBeforeRedirectDetails) => {
-      handlePossibleCallback(details.redirectURL);
-    };
-    authSession.webRequest.onBeforeRedirect(onBeforeRedirect);
+function parseCallbackPayload(
+  rawBody: string,
+  contentType: string,
+  queryParams: URLSearchParams,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of queryParams.entries()) {
+    out[k] = v;
+  }
+  const trimmed = rawBody.trim();
+  if (!trimmed) return out;
+  if (contentType.includes('application/json')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string') out[k] = v;
+      }
+      return out;
+    } catch {
+      return out;
+    }
+  }
+  const form = new URLSearchParams(trimmed);
+  for (const [k, v] of form.entries()) {
+    out[k] = v;
+  }
+  return out;
+}
 
-    const settle = (res: DesktopGoogleSignInResult) => {
+function performSystemBrowserGoogleSignIn(): Promise<DesktopGoogleSignInResult> {
+  if (pendingSystemAuth) {
+    void shell.openExternal(pendingSystemAuth.authUrl);
+    return pendingSystemAuth.promise;
+  }
+
+  const expectedState = crypto.randomBytes(16).toString('hex');
+  const bridgeOrigin = (
+    process.env.FEODALEBI_DESKTOP_AUTH_BRIDGE_URL?.trim() ||
+    DEFAULT_AUTH_BRIDGE_ORIGIN
+  ).replace(/\/+$/, '');
+
+  let settleRef: (res: DesktopGoogleSignInResult) => void = () => {};
+  let settled = false;
+  let loopbackServer: http.Server | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  const cleanup = (delayCloseMs = 0) => {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    const srv = loopbackServer;
+    loopbackServer = null;
+    if (srv) {
+      if (delayCloseMs > 0) {
+        setTimeout(() => {
+          try {
+            srv.close();
+          } catch {
+            // ignore
+          }
+        }, delayCloseMs);
+      } else {
+        try {
+          srv.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  const promise = new Promise<DesktopGoogleSignInResult>((resolve) => {
+    settleRef = (res: DesktopGoogleSignInResult) => {
       if (settled) return;
       settled = true;
-      activeAuthPromise = null;
-      try {
-        authSession.webRequest.onBeforeRedirect(null);
-      } catch {
-        // ignore cleanup error
-      }
-      if (!authWin.isDestroyed()) {
-        authWin.close();
-      }
+      pendingSystemAuth = null;
       resolve(res);
     };
 
-    const handlePossibleCallback = (
-      rawUrl: string,
-      preventable?: { preventDefault: () => void },
-    ) => {
-      if (settled) return;
-      const parsed = extractGoogleOAuthTokensFromUrl(
-        rawUrl,
-        redirectUri,
-        expectedState,
-      );
-      if (parsed.matchedCallback && parsed.result) {
-        preventable?.preventDefault();
-        settle(parsed.result);
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      if (reqUrl.pathname !== '/auth-callback') {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+        return;
       }
-    };
 
-    authWin.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) {
-        void shell.openExternal(url);
-      }
-      return { action: 'deny' };
-    });
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let tooLarge = false;
 
-    authWin.webContents.on('will-redirect', (event, url) => {
-      handlePossibleCallback(url, event);
-    });
-    authWin.webContents.on('will-navigate', (event, url) => {
-      handlePossibleCallback(url, event);
-    });
-    authWin.webContents.on('did-navigate', (_event, url) => {
-      handlePossibleCallback(url);
-    });
-    authWin.webContents.on('did-navigate-in-page', (_event, url) => {
-      handlePossibleCallback(url);
-    });
-    authWin.webContents.on('did-finish-load', async () => {
-      if (settled || authWin.isDestroyed()) return;
-      try {
-        const href = await authWin.webContents.executeJavaScript(
-          'window.location.href',
-        );
-        if (typeof href === 'string') {
-          handlePossibleCallback(href);
+      req.on('data', (chunk: Buffer) => {
+        totalBytes += chunk.length;
+        if (totalBytes > 64 * 1024) {
+          tooLarge = true;
+          req.destroy();
+          return;
         }
-      } catch {
-        // ignore if window closed mid-navigation
-      }
-    });
-    authWin.webContents.on(
-      'did-fail-load',
-      (_event, errorCode, errorDesc, _validatedUrl, isMainFrame) => {
-        // -3 is ERR_ABORTED when we preventDefault/close on successful callback redirect
-        if (!isMainFrame || settled || errorCode === -3) return;
-        settle({
-          ok: false,
-          error: `Google ავტორიზაციის ფანჯარა ვერ ჩაიტვირთა (${errorDesc || errorCode}).`,
+        chunks.push(chunk);
+      });
+
+      req.on('end', () => {
+        if (tooLarge) {
+          res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Payload Too Large');
+          return;
+        }
+
+        const rawBody = Buffer.concat(chunks).toString('utf-8');
+        const contentType = String(req.headers['content-type'] || '').toLowerCase();
+        const payload = parseCallbackPayload(rawBody, contentType, reqUrl.searchParams);
+
+        if (payload.state !== expectedState) {
+          res.writeHead(400, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end(
+            renderLoopbackCallbackHtml({
+              ok: false,
+              title: 'ავტორიზაცია ვერ დადასტურდა — ფეოდალები',
+              heading: 'უსაფრთხოების შემოწმება ვერ გაიარა',
+              body: 'დაბრუნდით Windows აპლიკაციაში და ხელახლა სცადეთ Google ანგარიშით შესვლა.',
+            }),
+          );
+          return;
+        }
+
+        const errorText = payload.error?.trim();
+        const accessToken = payload.accessToken?.trim() || payload.access_token?.trim();
+        const idToken = payload.idToken?.trim() || payload.id_token?.trim();
+
+        if (errorText === 'canceled') {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end(
+            renderLoopbackCallbackHtml({
+              ok: false,
+              title: 'ავტორიზაცია გაუქმებულია — ფეოდალები',
+              heading: 'ავტორიზაცია გაუქმდა',
+              body: 'შეგიძლიათ დახუროთ ეს გვერდი და დაბრუნდეთ ფეოდალებში.',
+            }),
+          );
+          cleanup(1200);
+          bringMainWindowToFront();
+          settleRef({ ok: false, canceled: true });
+          return;
+        }
+
+        if (errorText || (!accessToken && !idToken)) {
+          const friendlyErr =
+            errorText || 'Google ავტორიზაციის ტოკენი ვერ დაბრუნდა.';
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end(
+            renderLoopbackCallbackHtml({
+              ok: false,
+              title: 'ავტორიზაციის შეცდომა — ფეოდალები',
+              heading: 'ავტორიზაცია ვერ დასრულდა',
+              body: friendlyErr,
+            }),
+          );
+          cleanup(1200);
+          bringMainWindowToFront();
+          settleRef({ ok: false, error: friendlyErr });
+          return;
+        }
+
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
         });
-      },
-    );
+        res.end(
+          renderLoopbackCallbackHtml({
+            ok: true,
+            title: 'ავტორიზაცია დასრულებულია — ფეოდალები',
+            heading: 'ავტორიზაცია წარმატებით დასრულდა',
+            body: 'შეგიძლიათ დახუროთ ბრაუზერის ეს ტაბი და დაბრუნდეთ ფეოდალების Windows აპლიკაციაში.',
+          }),
+        );
 
-    authWin.on('closed', () => {
-      settle({ ok: false, canceled: true });
+        cleanup(1500);
+        bringMainWindowToFront();
+        settleRef({
+          ok: true,
+          accessToken: accessToken || undefined,
+          idToken: idToken || undefined,
+        });
+      });
     });
 
-    void authWin.loadURL(
-      authUrl.toString(),
-      cleanUa ? { userAgent: cleanUa } : undefined,
-    );
+    loopbackServer = server;
+    server.on('error', (err) => {
+      cleanup(0);
+      settleRef({
+        ok: false,
+        error: `ლოკალური ავტორიზაციის სერვერი ვერ ჩაირთო: ${err.message}`,
+      });
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (!addr || typeof addr !== 'object' || !addr.port) {
+        cleanup(0);
+        settleRef({
+          ok: false,
+          error: 'ლოკალური პორტის მიღება ვერ მოხერხდა.',
+        });
+        return;
+      }
+
+      const authBridgeUrl = new URL(bridgeOrigin);
+      authBridgeUrl.searchParams.set('desktop_auth_port', String(addr.port));
+      authBridgeUrl.searchParams.set('desktop_auth_state', expectedState);
+
+      const authUrlString = authBridgeUrl.toString();
+      pendingSystemAuth = {
+        authUrl: authUrlString,
+        promise,
+        cancel: (customResult) => {
+          cleanup(0);
+          settleRef(customResult ?? { ok: false, canceled: true });
+        },
+      };
+
+      timeoutId = setTimeout(() => {
+        cleanup(0);
+        settleRef({
+          ok: false,
+          error: 'ბრაუზერში ავტორიზაციის დრო ამოიწურა (3 წუთი). სცადეთ თავიდან.',
+        });
+      }, SYSTEM_AUTH_TIMEOUT_MS);
+
+      void shell.openExternal(authUrlString).catch((err) => {
+        cleanup(0);
+        settleRef({
+          ok: false,
+          error:
+            err instanceof Error
+              ? `სისტემური ბრაუზერი ვერ გაიხსნა: ${err.message}`
+              : 'სისტემური ბრაუზერი ვერ გაიხსნა.',
+        });
+      });
+    });
   });
 
-  activeAuthPromise = runPromise;
-  return runPromise;
+  return promise;
 }
 
 function createMainWindow(targetUrl: string): BrowserWindow {
@@ -565,7 +727,24 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('feodalebi:signInWithGoogle', () => {
-    return performNativeGoogleSignIn();
+    return performSystemBrowserGoogleSignIn();
+  });
+
+  ipcMain.handle('feodalebi:reopenGoogleSignInBrowser', async () => {
+    if (!pendingSystemAuth) return { ok: false };
+    try {
+      await shell.openExternal(pendingSystemAuth.authUrl);
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  ipcMain.handle('feodalebi:cancelGoogleSignIn', () => {
+    if (pendingSystemAuth) {
+      pendingSystemAuth.cancel({ ok: false, canceled: true });
+    }
+    return { ok: true };
   });
 
   ipcMain.handle('feodalebi:getAutoUpdateState', () => {
@@ -645,14 +824,24 @@ function registerIpcHandlers(): void {
   });
 }
 
-app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+app.on('second-instance', (_event, commandLine) => {
+  const hasProtocolArg = commandLine.some((arg) =>
+    arg.toLowerCase().startsWith(`${DESKTOP_AUTH_PROTOCOL}://`),
+  );
+  if (hasProtocolArg || mainWindow) {
+    bringMainWindowToFront();
+  }
+});
+
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  if (url.toLowerCase().startsWith(`${DESKTOP_AUTH_PROTOCOL}://`)) {
+    bringMainWindowToFront();
   }
 });
 
 app.whenReady().then(async () => {
+  registerDesktopProtocolClient();
   registerIpcHandlers();
   autoUpdater.subscribe((state) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -685,6 +874,9 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  if (pendingSystemAuth) {
+    pendingSystemAuth.cancel({ ok: false, canceled: true });
+  }
   autoUpdater.stopAutoChecks();
   if (serverWorker) {
     try {

@@ -133,8 +133,10 @@ export interface FeodalebiDesktopBridge {
   toggleFullscreen(): Promise<boolean>;
   relaunchApp(): Promise<void>;
 
-  // Native Desktop OAuth (bypasses localhost auth/unauthorized-domain on Windows)
+  // Native System-Browser OAuth + Loopback + feodalebi:// deep-link focus
   signInWithGoogle(): Promise<DesktopGoogleSignInResult>;
+  reopenGoogleSignInBrowser(): Promise<{ ok: boolean }>;
+  cancelGoogleSignIn(): Promise<{ ok: boolean }>;
 
   // Native GitHub Releases Desktop Auto-Updater
   getAutoUpdateState(): Promise<DesktopAutoUpdateState>;
