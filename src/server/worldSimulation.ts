@@ -5296,7 +5296,7 @@ export class WorldSimulationEngine {
 
     const distField = new Int16Array(w * h);
     distField.fill(-1);
-    const queue = new Uint16Array(w * h);
+    const queue = new Uint32Array(w * h);
     let head = 0;
     let tail = 0;
 

@@ -1019,18 +1019,26 @@ export function sanitizeParameters(
     Math.max(stoneMin, baseGen.tileReserves.stoneMax),
   );
 
+  const isLegacyPreV17 = incomingVersion < 17;
+  const legacyDim128 =
+    isLegacyPreV17 &&
+    candidate.general?.mapWidth === 128 &&
+    candidate.general?.mapHeight === 128;
+
   const merged: GameParameters = {
     version: Math.max(incomingVersion, base.version),
     general: {
       ...base.general,
       ...(candidate.general ?? {}),
       defaultRegionalStyle: 'adjara',
-      mapWidth: isLegacyPreV8
-        ? base.general.mapWidth
-        : clampInt(candidate.general?.mapWidth, 24, 256, base.general.mapWidth),
-      mapHeight: isLegacyPreV8
-        ? base.general.mapHeight
-        : clampInt(candidate.general?.mapHeight, 24, 256, base.general.mapHeight),
+      mapWidth:
+        isLegacyPreV8 || legacyDim128
+          ? base.general.mapWidth
+          : clampInt(candidate.general?.mapWidth, 24, 256, base.general.mapWidth),
+      mapHeight:
+        isLegacyPreV8 || legacyDim128
+          ? base.general.mapHeight
+          : clampInt(candidate.general?.mapHeight, 24, 256, base.general.mapHeight),
       tickRateMs: clampInt(candidate.general?.tickRateMs, 50, 500, base.general.tickRateMs),
       startingWorkersCount: clampInt(
         candidate.general?.startingWorkersCount,

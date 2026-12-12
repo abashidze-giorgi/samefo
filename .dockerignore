@@ -17,8 +17,9 @@ security_spec.md
 .env*
 !.env.example
 
-# Media assets served exclusively from GitHub Raw CDN
+# Media and map blueprint assets served exclusively from GitHub Raw CDN
 public/assets/sprites/
+public/assets/maps/
 public/assets/aistudio/
 public/audio/
 public/video/

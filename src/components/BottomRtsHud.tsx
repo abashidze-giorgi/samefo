@@ -107,6 +107,7 @@ interface BottomRtsHudProps {
   onSelectAllMyWorkers: () => void;
   onSelectIdleMyWorkers: () => void;
   onFocusSingleEntity: (entity: EntityInstance) => void;
+  onFocusSelection: () => void;
   onTrainUnit: (
     buildingEntityId: string,
     unitModuleId: string,
@@ -485,6 +486,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   onSelectAllMyWorkers,
   onSelectIdleMyWorkers,
   onFocusSingleEntity,
+  onFocusSelection,
   onTrainUnit,
   onUpgradeBuilding,
   onReseedFarm,
@@ -839,6 +841,74 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
       : params.buildings[pendingBuildModuleId]
     : null;
 
+  const hasActivePlacementStrip = Boolean(
+    activeBuildParam || pendingRoadAction || pendingRallyBuildingId,
+  );
+
+  if (selectedEntities.length === 0) {
+    if (!hasActivePlacementStrip) {
+      return null;
+    }
+    return (
+      <section
+        aria-label="მშენებლობის მართვის ზოლი"
+        className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 sm:right-auto z-20 flex flex-col items-start gap-1.5 max-w-[calc(100vw-12px)] sm:max-w-[660px] pb-2"
+      >
+        {activeBuildParam && (
+          <div className="pointer-events-auto flex items-center gap-2 px-3 py-1 bg-[#282012]/95 border border-[#E5C169] text-[11px] text-[#F7DC8C] shadow">
+            <Hammer className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              დააწკაპუნეთ რუკაზე ასაშენებლად: <strong>{activeBuildParam.shortName}</strong> ({activeBuildParam.footprintW}×{activeBuildParam.footprintH})
+            </span>
+            <button
+              type="button"
+              onClick={() => onStartBuildPlacement(null)}
+              className="ml-1 px-1.5 py-0.5 bg-black/50 hover:bg-black/80 border border-[#C89B3C]/60 text-[#F4E9D2] cursor-pointer"
+            >
+              გაუქმება
+            </button>
+          </div>
+        )}
+        {pendingRoadAction && !activeBuildParam && !pendingRallyBuildingId && (
+          <div className="pointer-events-auto flex items-center gap-2 px-3 py-1 bg-[#282012]/95 border border-[#E5C169] text-[11px] text-[#F7DC8C] shadow">
+            {pendingRoadAction === 'delete' ? (
+              <Eraser className="w-3.5 h-3.5 shrink-0 text-[#FCA5A5]" />
+            ) : (
+              <Route className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>
+              {pendingRoadAction === 'delete'
+                ? 'დააწკაპუნეთ მოთამაშის გაყვანილ გზაზე წასაშლელად (საწყისი გზა დაცულია)'
+                : 'დააწკაპუნეთ რუკაზე გზის დაგებისთვის / გასაუმჯობესებლად'}
+            </span>
+            <button
+              type="button"
+              onClick={() => onStartRoadAction(null)}
+              className="ml-1 px-1.5 py-0.5 bg-black/50 hover:bg-black/80 border border-[#C89B3C]/60 text-[#F4E9D2] cursor-pointer"
+            >
+              გაუქმება
+            </button>
+          </div>
+        )}
+        {pendingRallyBuildingId && !activeBuildParam && (
+          <div className="pointer-events-auto flex items-center gap-2 px-3 py-1 bg-[#282012]/95 border border-[#F2C94C] text-[11px] text-[#F7DC8C] shadow">
+            <Flag className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              დააწკაპუნეთ რუკაზე <strong>შეკრების ადგილის</strong> დროშის დასაყენებლად
+            </span>
+            <button
+              type="button"
+              onClick={() => onStartRallyPlacement(null)}
+              className="ml-1 px-1.5 py-0.5 bg-black/50 hover:bg-black/80 border border-[#C89B3C]/60 text-[#F4E9D2] cursor-pointer"
+            >
+              გაუქმება
+            </button>
+          </div>
+        )}
+      </section>
+    );
+  }
+
   if (collapsed) {
     return (
       <div className="pointer-events-none absolute bottom-2 left-2 z-20 flex items-center gap-1.5">
@@ -848,7 +918,16 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
           className="pointer-events-auto flex items-center gap-2 px-3 py-2 bg-[#141D11]/90 border-2 border-[#7A5730] text-xs font-semibold text-[#F4E7C8] shadow-lg cursor-pointer hover:border-[#E5C169]"
         >
           <ChevronUp className="w-4 h-4 text-[#E5C169]" />
-          <span>მენიუ ({selectedEntities.length > 0 ? primaryTitle : `მოსახლ. ${usedPop}/${popCap}`})</span>
+          <span>მენიუ ({primaryTitle})</span>
+        </button>
+        <button
+          type="button"
+          onClick={onFocusSelection}
+          title="მონიშნულზე ფოკუსირება (F)"
+          className="pointer-events-auto flex items-center gap-1 px-2.5 py-2 bg-[#141D11]/90 border-2 border-[#7A5730] text-xs font-semibold text-[#E5C169] shadow-lg cursor-pointer hover:border-[#E5C169]"
+        >
+          <Crosshair className="w-4 h-4 shrink-0" />
+          <span>F</span>
         </button>
       </div>
     );
@@ -1216,6 +1295,21 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                 გლეხები: <strong className="font-numeric text-[#F4E9D2]">{allMyWorkersCount}</strong>
               </div>
             )}
+
+            {/* Focus Camera Button (1 entity or average centroid of multi-selection) */}
+            <button
+              type="button"
+              onClick={onFocusSelection}
+              title={
+                selectedEntities.length > 1
+                  ? 'ჯგუფის საშუალო ცენტრზე ფოკუსირება (F)'
+                  : 'მონიშნულ ობიექტზე ფოკუსირება (F)'
+              }
+              className="w-full py-1 px-2 bg-[#1D2818] hover:bg-[#273820] border border-[#C89B3C]/55 text-[11px] font-semibold text-[#F7DC8C] flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-[#E5C169] shrink-0" />
+              <span>ფოკუსი (F)</span>
+            </button>
 
             {/* Always-clear Cossacks Population Counter */}
             <div className="pt-1 border-t border-[#6B4A27]/60 flex items-center justify-between text-[10px] font-numeric">

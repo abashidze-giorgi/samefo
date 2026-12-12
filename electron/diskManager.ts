@@ -448,13 +448,19 @@ export class DesktopDiskManager {
       image: { count: 0, bytes: 0 },
       audio: { count: 0, bytes: 0 },
       video: { count: 0, bytes: 0 },
+      map: { count: 0, bytes: 0 },
       config: { count: 0, bytes: 0 },
     };
 
     let assetsCount = 0;
     let assetsBytes = 0;
 
-    const classifyExt = (fileName: string): keyof DesktopCategoryBreakdown => {
+    const classifyAsset = (
+      relPath: string,
+      fileName: string,
+    ): keyof DesktopCategoryBreakdown => {
+      const normalizedRel = relPath.replace(/\\/g, '/').toLowerCase();
+      if (normalizedRel.startsWith('maps/')) return 'map';
       const lower = fileName.toLowerCase();
       if (/\.(mp3|ogg|wav|m4a|flac)$/.test(lower)) return 'audio';
       if (/\.(mp4|webm|mov|mkv)$/.test(lower)) return 'video';
@@ -462,7 +468,7 @@ export class DesktopDiskManager {
       return 'image';
     };
 
-    const walkAssets = async (dir: string): Promise<void> => {
+    const walkAssets = async (dir: string, prefix = ''): Promise<void> => {
       let entries: fs.Dirent[];
       try {
         entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -471,12 +477,13 @@ export class DesktopDiskManager {
       }
       for (const entry of entries) {
         const full = path.join(dir, entry.name);
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
-          await walkAssets(full);
+          await walkAssets(full, rel);
         } else if (entry.isFile()) {
           const stat = await fsp.stat(full).catch(() => null);
           if (!stat) continue;
-          const cat = classifyExt(entry.name);
+          const cat = classifyAsset(rel, entry.name);
           categories[cat].count += 1;
           categories[cat].bytes += stat.size;
           assetsCount += 1;

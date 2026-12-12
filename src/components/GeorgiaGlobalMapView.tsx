@@ -31,6 +31,12 @@ import {
   sampleVillageRiverDistance,
 } from '../core/map/continuousWorld.ts';
 import {
+  decodeRleTerrainGrid,
+  loadGeorgiaCountryBlueprint,
+  loadVillageBlueprint,
+  type VillageBlueprintEntry,
+} from '../core/map/mapBlueprintLoader.ts';
+import {
   ADMIN_UNIT_MAP,
   buildGlobalMunicipalityRoads,
   GEORGIA_RIVERS,
@@ -91,6 +97,100 @@ function buildSectorDefFromSlot(
   };
 }
 
+function drawMosaicFromBlueprint(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  bp: VillageBlueprintEntry,
+) {
+  const gSize = bp.gridSize || 160;
+  const cells = decodeRleTerrainGrid(bp.terrainRle, gSize * gSize);
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let py = 0; py < size; py++) {
+    const gy = Math.min(gSize - 1, Math.floor((py / size) * gSize));
+    const rowOff = gy * gSize;
+    for (let px = 0; px < size; px++) {
+      const gx = Math.min(gSize - 1, Math.floor((px / size) * gSize));
+      const code = cells[rowOff + gx] ?? 0;
+      const idx = (py * size + px) * 4;
+      const fine = (((px * 73856093) ^ (py * 19349663)) >>> 0) % 7 - 3;
+
+      let r = 58 + fine;
+      let g = 89 + fine;
+      let b = 46 + fine;
+
+      if (code === 4) {
+        r = 36 + Math.round(fine * 0.5);
+        g = 104 + Math.round(fine * 0.5);
+        b = 148 + Math.round(fine * 0.5);
+      } else if (code === 5) {
+        r = 76;
+        g = 94;
+        b = 62;
+      } else if (code === 1) {
+        r = 34 + fine;
+        g = 62 + fine;
+        b = 31 + fine;
+      } else if (code === 2) {
+        r = 81 + fine;
+        g = 104 + fine;
+        b = 53 + fine;
+      } else if (code === 3) {
+        r = 109 + fine;
+        g = 100 + fine;
+        b = 88 + fine;
+      }
+
+      data[idx] = Math.max(0, Math.min(255, r));
+      data[idx + 1] = Math.max(0, Math.min(255, g));
+      data[idx + 2] = Math.max(0, Math.min(255, b));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const toPxX = (vx: number) => (vx / bp.totalW) * size;
+  const toPxY = (vy: number) => (vy / bp.totalH) * size;
+
+  if (bp.hasRiver && bp.riverPolyline.length >= 2) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < bp.riverPolyline.length - 1; i++) {
+      const [x0, y0, w0] = bp.riverPolyline[i];
+      const [x1, y1, w1] = bp.riverPolyline[i + 1];
+      ctx.strokeStyle = 'rgba(72, 152, 198, 0.35)';
+      ctx.lineWidth = Math.max(1.2, (((w0 + w1) * 0.5) / bp.totalW) * size * 0.7);
+      ctx.beginPath();
+      ctx.moveTo(toPxX(x0), toPxY(y0));
+      ctx.lineTo(toPxX(x1), toPxY(y1));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  const sortedRoads = [...bp.roads].sort((a, b) => a.w - b.w);
+  for (const road of sortedRoads) {
+    if (road.pts.length < 2) continue;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = road.k === 'c' ? '#5A4D38' : '#57432E';
+    ctx.lineWidth = road.w === 2 ? 4.2 : 2.5;
+    ctx.beginPath();
+    ctx.moveTo(toPxX(road.pts[0][0]), toPxY(road.pts[0][1]));
+    for (let i = 1; i < road.pts.length; i++) {
+      ctx.lineTo(toPxX(road.pts[i][0]), toPxY(road.pts[i][1]));
+    }
+    ctx.stroke();
+    ctx.strokeStyle = road.k === 'c' ? '#D6C49E' : '#AA8964';
+    ctx.lineWidth = road.w === 2 ? 2.4 : 1.3;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 const VillageMosaicCanvas: React.FC<{ village: GeorgiaHierarchyVillage }> = ({
   village,
 }) => {
@@ -107,143 +207,154 @@ const VillageMosaicCanvas: React.FC<{ village: GeorgiaHierarchyVillage }> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const layout = getContinuousVillageLayout(village.id, 128, 128);
-    const region = getRegionById(village.regionId);
-    const bias = region.biomeBias;
-    const img = ctx.createImageData(size, size);
-    const data = img.data;
-    const scaleX = layout.totalW / size;
-    const scaleY = layout.totalH / size;
+    let cancelled = false;
 
-    // 1. Pre-generated continuous 10x10 landscape & river rasterization
-    for (let py = 0; py < size; py++) {
-      const vy = (py + 0.5) * scaleY;
-      for (let px = 0; px < size; px++) {
-        const vx = (px + 0.5) * scaleX;
-        const idx = (py * size + px) * 4;
+    const drawProceduralFallback = () => {
+      const layout = getContinuousVillageLayout(village.id, 256, 256);
+      const region = getRegionById(village.regionId);
+      const bias = region.biomeBias;
+      const img = ctx.createImageData(size, size);
+      const data = img.data;
+      const scaleX = layout.totalW / size;
+      const scaleY = layout.totalH / size;
 
-        let r = 56;
-        let g = 86;
-        let b = 45;
+      for (let py = 0; py < size; py++) {
+        const vy = (py + 0.5) * scaleY;
+        for (let px = 0; px < size; px++) {
+          const vx = (px + 0.5) * scaleX;
+          const idx = (py * size + px) * 4;
 
-        const rHit = layout.hasRiver
-          ? sampleVillageRiverDistance(layout, vx, vy)
-          : null;
-        if (rHit && rHit.dist <= rHit.halfWidth) {
-          const depth = Math.max(0, 1 - rHit.dist / Math.max(0.5, rHit.halfWidth));
-          r = Math.round(62 - depth * 34);
-          g = Math.round(134 - depth * 42);
-          b = Math.round(176 - depth * 36);
-        } else if (rHit && rHit.dist <= rHit.halfWidth + 1.4) {
-          // Subtle moist riverbank edge
-          r = 76;
-          g = 94;
-          b = 62;
-        } else {
-          const macro = sampleContinuousBiomeTile(vx, vy, village.defaultSeed, {
-            forestBias: bias.forestBias,
-            hillBias: bias.hillBias,
-          });
-          const fine = (((px * 73856093) ^ (py * 19349663)) >>> 0) % 7 - 3;
-          if (macro === 'forest') {
-            r = 34 + fine;
-            g = 62 + fine;
-            b = 31 + fine;
-          } else if (macro === 'hill') {
-            r = 81 + fine;
-            g = 104 + fine;
-            b = 53 + fine;
-          } else if (macro === 'mountain') {
-            r = 109 + fine;
-            g = 100 + fine;
-            b = 88 + fine;
+          let r = 56;
+          let g = 86;
+          let b = 45;
+
+          const rHit = layout.hasRiver
+            ? sampleVillageRiverDistance(layout, vx, vy)
+            : null;
+          if (rHit && rHit.dist <= rHit.halfWidth) {
+            const depth = Math.max(0, 1 - rHit.dist / Math.max(0.5, rHit.halfWidth));
+            r = Math.round(62 - depth * 34);
+            g = Math.round(134 - depth * 42);
+            b = Math.round(176 - depth * 36);
+          } else if (rHit && rHit.dist <= rHit.halfWidth + 1.4) {
+            r = 76;
+            g = 94;
+            b = 62;
           } else {
-            r = 58 + fine;
-            g = 89 + fine;
-            b = 46 + fine;
+            const macro = sampleContinuousBiomeTile(vx, vy, village.defaultSeed, {
+              forestBias: bias.forestBias,
+              hillBias: bias.hillBias,
+            });
+            const fine = (((px * 73856093) ^ (py * 19349663)) >>> 0) % 7 - 3;
+            if (macro === 'forest') {
+              r = 34 + fine;
+              g = 62 + fine;
+              b = 31 + fine;
+            } else if (macro === 'hill') {
+              r = 81 + fine;
+              g = 104 + fine;
+              b = 53 + fine;
+            } else if (macro === 'mountain') {
+              r = 109 + fine;
+              g = 100 + fine;
+              b = 88 + fine;
+            } else {
+              r = 58 + fine;
+              g = 89 + fine;
+              b = 46 + fine;
+            }
           }
+
+          data[idx] = Math.max(0, Math.min(255, r));
+          data[idx + 1] = Math.max(0, Math.min(255, g));
+          data[idx + 2] = Math.max(0, Math.min(255, b));
+          data[idx + 3] = 255;
         }
-
-        data[idx] = Math.max(0, Math.min(255, r));
-        data[idx + 1] = Math.max(0, Math.min(255, g));
-        data[idx + 2] = Math.max(0, Math.min(255, b));
-        data[idx + 3] = 255;
       }
-    }
-    ctx.putImageData(img, 0, 0);
+      ctx.putImageData(img, 0, 0);
 
-    // 2. Hierarchical roads (central = 2 tiles wide, village = 1 tile wide) + wooden bridges over water
-    const toPxX = (vx: number) => (vx / layout.totalW) * size;
-    const toPxY = (vy: number) => (vy / layout.totalH) * size;
+      const toPxX = (vx: number) => (vx / layout.totalW) * size;
+      const toPxY = (vy: number) => (vy / layout.totalH) * size;
 
-    const sortedRoads = [...layout.roads].sort((a, b) => a.width - b.width);
-    for (const road of sortedRoads) {
-      if (road.points.length < 2) continue;
+      const sortedRoads = [...layout.roads].sort((a, b) => a.width - b.width);
+      for (const road of sortedRoads) {
+        if (road.points.length < 2) continue;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = road.kind === 'central' ? '#5A4D38' : '#57432E';
+        ctx.lineWidth = road.width === 2 ? 4.2 : 2.5;
+        ctx.beginPath();
+        ctx.moveTo(toPxX(road.points[0].vx), toPxY(road.points[0].vy));
+        for (let i = 1; i < road.points.length; i++) {
+          ctx.lineTo(toPxX(road.points[i].vx), toPxY(road.points[i].vy));
+        }
+        ctx.stroke();
 
-      // Dry road stroke
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = road.kind === 'central' ? '#5A4D38' : '#57432E';
-      ctx.lineWidth = road.width === 2 ? 4.2 : 2.5;
-      ctx.beginPath();
-      ctx.moveTo(toPxX(road.points[0].vx), toPxY(road.points[0].vy));
-      for (let i = 1; i < road.points.length; i++) {
-        ctx.lineTo(toPxX(road.points[i].vx), toPxY(road.points[i].vy));
-      }
-      ctx.stroke();
+        ctx.strokeStyle = road.kind === 'central' ? '#D6C49E' : '#AA8964';
+        ctx.lineWidth = road.width === 2 ? 2.4 : 1.3;
+        ctx.stroke();
+        ctx.restore();
 
-      ctx.strokeStyle = road.kind === 'central' ? '#D6C49E' : '#AA8964';
-      ctx.lineWidth = road.width === 2 ? 2.4 : 1.3;
-      ctx.stroke();
-      ctx.restore();
-
-      // Highlight wooden bridge spans wherever roads cross rivers
-      if (layout.hasRiver) {
-        for (let i = 0; i < road.points.length - 1; i++) {
-          const a = road.points[i];
-          const b = road.points[i + 1];
-          const dist = Math.hypot(b.vx - a.vx, b.vy - a.vy);
-          const steps = Math.max(1, Math.ceil(dist * 0.25));
-          let inWater = false;
-          let bx0 = 0;
-          let by0 = 0;
-          for (let k = 0; k <= steps; k++) {
-            const t = k / steps;
-            const vx = a.vx + (b.vx - a.vx) * t;
-            const vy = a.vy + (b.vy - a.vy) * t;
-            const hit = sampleVillageRiverDistance(layout, vx, vy);
-            const wet = Boolean(hit && hit.dist <= hit.halfWidth + 2.2);
-            if (wet && !inWater) {
-              inWater = true;
-              bx0 = vx;
-              by0 = vy;
-            } else if (!wet && inWater) {
-              inWater = false;
-              ctx.save();
-              ctx.lineCap = 'butt';
-              ctx.strokeStyle = '#3D240F';
-              ctx.lineWidth = road.width === 2 ? 5.2 : 3.4;
-              ctx.beginPath();
-              ctx.moveTo(toPxX(bx0), toPxY(by0));
-              ctx.lineTo(toPxX(vx), toPxY(vy));
-              ctx.stroke();
-              ctx.strokeStyle = '#9C6635';
-              ctx.lineWidth = road.width === 2 ? 3.2 : 1.9;
-              ctx.stroke();
-              ctx.restore();
+        if (layout.hasRiver) {
+          for (let i = 0; i < road.points.length - 1; i++) {
+            const a = road.points[i];
+            const b = road.points[i + 1];
+            const dist = Math.hypot(b.vx - a.vx, b.vy - a.vy);
+            const steps = Math.max(1, Math.ceil(dist * 0.25));
+            let inWater = false;
+            let bx0 = 0;
+            let by0 = 0;
+            for (let k = 0; k <= steps; k++) {
+              const t = k / steps;
+              const vx = a.vx + (b.vx - a.vx) * t;
+              const vy = a.vy + (b.vy - a.vy) * t;
+              const hit = sampleVillageRiverDistance(layout, vx, vy);
+              const wet = Boolean(hit && hit.dist <= hit.halfWidth + 2.2);
+              if (wet && !inWater) {
+                inWater = true;
+                bx0 = vx;
+                by0 = vy;
+              } else if (!wet && inWater) {
+                inWater = false;
+                ctx.save();
+                ctx.lineCap = 'butt';
+                ctx.strokeStyle = '#3D240F';
+                ctx.lineWidth = road.width === 2 ? 5.2 : 3.4;
+                ctx.beginPath();
+                ctx.moveTo(toPxX(bx0), toPxY(by0));
+                ctx.lineTo(toPxX(vx), toPxY(vy));
+                ctx.stroke();
+                ctx.strokeStyle = '#9C6635';
+                ctx.lineWidth = road.width === 2 ? 3.2 : 1.9;
+                ctx.stroke();
+                ctx.restore();
+              }
             }
           }
         }
       }
-    }
+    };
+
+    void loadVillageBlueprint(village.regionId, village.id).then((bp) => {
+      if (cancelled) return;
+      if (bp) {
+        drawMosaicFromBlueprint(ctx, size, bp);
+      } else {
+        drawProceduralFallback();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [village]);
 
   return (
     <canvas
       ref={canvasRef}
       className="w-full h-full block"
-      aria-label={`${village.name} — სოფლის 10x10 უწყვეტი რუკა`}
+      aria-label={`${village.name} — სოფლის 10x10 უწყვეტი რუკა (2560×2560)`}
     />
   );
 };
@@ -285,6 +396,10 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
     initialCtx.slotIndex,
   );
   const [searchTerm, setSearchTerm] = useState('');
+
+  useEffect(() => {
+    void loadGeorgiaCountryBlueprint();
+  }, []);
 
   const selectedRegion = REGION_MAP.get(selectedRegionId) ?? HIERARCHY_REGIONS[0];
   const selectedMunicipality =
@@ -1234,7 +1349,7 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                                 selectedSlotEntry?.kingdomName ||
                                 selectedSlotEntry?.ownerName ||
                                 selectedSectorRecord?.ownerName
-                              : 'თავისუფალი ნაკვეთი (128×128)'}
+                              : 'თავისუფალი ნაკვეთი (256×256)'}
                         </span>
                       </div>
                     </div>

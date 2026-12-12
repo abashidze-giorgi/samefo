@@ -431,6 +431,13 @@ export async function startFeodalebiServer(
         res,
       );
     });
+    app.get('/assets/maps/*', (req, res) => {
+      redirectToGitHubMedia(
+        req.path.slice('/assets/maps/'.length),
+        'public/assets/maps',
+        res,
+      );
+    });
     app.get('/src/assets/*', (req, res) => {
       redirectToGitHubMedia(
         req.path.slice('/src/assets/'.length),

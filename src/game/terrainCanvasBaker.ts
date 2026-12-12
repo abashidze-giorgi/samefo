@@ -23,7 +23,7 @@ const BAKE_HALF_H = BAKE_TILE_H / 2;
 const SCALE_TO_ISO = ISO_TILE_W / BAKE_TILE_W;
 const SKIRT_H_PX = 14;
 const CHUNK_PAD_PX = 4;
-const MAX_CACHED_CHUNKS = 96;
+const MAX_CACHED_CHUNKS = 192;
 const MAX_BAKES_PER_FRAME = 6;
 
 interface BakedChunk {
@@ -111,7 +111,7 @@ function computeGenSig(gen?: MapGenerationConfig): string {
   const g = gen ?? DEFAULT_MAP_GENERATION;
   const m = g.mountainClusters ?? DEFAULT_MAP_GENERATION.mountainClusters;
   return [
-    'v5',
+    'v6',
     g.seed,
     g.starterClearingRadius,
     g.forestClusters.minCount,

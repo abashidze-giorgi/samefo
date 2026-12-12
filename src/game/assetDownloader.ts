@@ -60,7 +60,7 @@ export function toGitHubRawAssetUrl(
 // Files larger than 25 MB (or any video) stream directly into OPFS without duplicating into Cache Storage.
 const LARGE_OPFS_ONLY_BYTES = 25 * 1024 * 1024;
 
-export type AssetCategory = 'image' | 'audio' | 'video' | 'config';
+export type AssetCategory = 'image' | 'audio' | 'video' | 'config' | 'map';
 export type SyncSource = 'cache' | 'server' | 'github' | 'hybrid';
 export type StorageEngineMode = 'desktop-disk' | 'opfs+cache' | 'cache';
 
@@ -150,6 +150,7 @@ function emptyCategoryBreakdown(): CategoryStorageBreakdown {
     image: { count: 0, bytes: 0 },
     audio: { count: 0, bytes: 0 },
     video: { count: 0, bytes: 0 },
+    map: { count: 0, bytes: 0 },
     config: { count: 0, bytes: 0 },
   };
 }
@@ -419,9 +420,10 @@ async function readResponseToBlobWithProgress(
 }
 
 function categoryLabelKa(category: AssetCategory): string {
-  if (category === 'image') return 'სპრაიტებისა და რუკების ჩაწერა დისკზე...';
+  if (category === 'image') return 'სპრაიტებისა და სურათების ჩაწერა დისკზე...';
   if (category === 'audio') return 'აუდიო და მუსიკის ჩაწერა დისკზე...';
   if (category === 'video') return 'ვიდეო რესურსების ნაკადური ჩაწერა OPFS-ში...';
+  if (category === 'map') return 'საქართველოს და 10×10 რუკის ბლუპრინტების ჩამოტვირთვა...';
   return 'თამაშის კონფიგურაციის სინქრონიზაცია...';
 }
 
@@ -493,17 +495,20 @@ export async function readLocalAssetBlob(
   url: string,
   category?: AssetCategory,
 ): Promise<Blob | null> {
-  const opfsActive = await isOpfsSupported();
-  if (opfsActive) {
-    const inferredCategory: AssetCategory =
-      category ??
-      (/\.(mp4|webm|mov)$/i.test(url)
+  const inferredCategory: AssetCategory =
+    category ??
+    (url.startsWith('/assets/maps/')
+      ? 'map'
+      : /\.(mp4|webm|mov)$/i.test(url)
         ? 'video'
         : /\.(mp3|ogg|wav|m4a)$/i.test(url)
           ? 'audio'
           : /\.json$/i.test(url)
             ? 'config'
             : 'image');
+
+  const opfsActive = await isOpfsSupported();
+  if (opfsActive) {
     const relPath = getOpfsRelativePath(inferredCategory, url);
     const opfsFile = await getOpfsFile(relPath);
     if (opfsFile) return opfsFile;
@@ -517,6 +522,36 @@ export async function readLocalAssetBlob(
         const blob = await matched.blob();
         if (blob.size > 0) return blob;
       }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Reads a cached text/JSON asset directly from Desktop hard disk, OPFS, or Cache Storage.
+ */
+export async function readLocalAssetText(
+  url: string,
+  category?: AssetCategory,
+): Promise<string | null> {
+  const inferredCategory: AssetCategory =
+    category ?? (url.startsWith('/assets/maps/') ? 'map' : 'config');
+  const relPath = getOpfsRelativePath(inferredCategory, url);
+
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    const text = await desktop.readAssetText(relPath).catch(() => null);
+    if (typeof text === 'string' && text.length > 0) return text;
+  }
+
+  const blob = await readLocalAssetBlob(url, inferredCategory);
+  if (blob) {
+    try {
+      const text = await blob.text();
+      if (text.length > 0) return text;
+    } catch {
+      // Ignore read failure
     }
   }
 
@@ -586,6 +621,7 @@ export async function getLocalCacheStats(): Promise<LocalCacheStats> {
     const cat: AssetCategory =
       meta.category === 'audio' ||
       meta.category === 'video' ||
+      meta.category === 'map' ||
       meta.category === 'config'
         ? meta.category
         : 'image';

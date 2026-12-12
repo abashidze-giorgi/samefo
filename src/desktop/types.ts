@@ -45,6 +45,7 @@ export interface DesktopCategoryBreakdown {
   image: { count: number; bytes: number };
   audio: { count: number; bytes: number };
   video: { count: number; bytes: number };
+  map: { count: number; bytes: number };
   config: { count: number; bytes: number };
 }
 

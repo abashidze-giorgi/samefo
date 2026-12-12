@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Compass,
   Cpu,
   Download,
   FileCode2,
@@ -16,9 +17,12 @@ import {
   RotateCcw,
   Save,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
+import { AudioSettingsContent } from './SoundMixerPanel.tsx';
 import {
   formatBytesHuman,
   type LocalCacheStats,
@@ -42,6 +46,7 @@ interface StorageManagerModalProps {
   open: boolean;
   stats: LocalCacheStats | null;
   syncingAssets: boolean;
+  initialTab?: ModalTab;
   onClose: () => void;
   onCheckUpdates: () => Promise<void>;
   onRequestPersistentStorage: () => Promise<boolean>;
@@ -49,7 +54,7 @@ interface StorageManagerModalProps {
   onRefreshStats?: () => Promise<void>;
 }
 
-type ModalTab = 'disk' | 'hardware';
+export type ModalTab = 'audio' | 'hardware' | 'disk';
 
 function formatSyncedTimeKa(timestamp: number | null): string {
   if (!timestamp) return 'ჯერ არ სინქრონიზებულა';
@@ -69,6 +74,7 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
   open,
   stats,
   syncingAssets,
+  initialTab = 'audio',
   onClose,
   onCheckUpdates,
   onRequestPersistentStorage,
@@ -78,7 +84,7 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
   const desktop = getDesktopBridge();
   const isDesktop = Boolean(desktop);
 
-  const [activeTab, setActiveTab] = useState<ModalTab>('disk');
+  const [activeTab, setActiveTab] = useState<ModalTab>(initialTab);
   const [confirmClear, setConfirmClear] = useState(false);
   const [busyAction, setBusyAction] = useState<
     'persist' | 'clear' | 'migrate' | 'hw' | null
@@ -100,6 +106,7 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
       setFeedback(null);
       return;
     }
+    setActiveTab(initialTab);
     void loadHardwareSettings().then(setHwSettings);
     if (desktop) {
       void desktop.getSystemInfo().then(setSystemInfo).catch(() => {});
@@ -107,7 +114,7 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
       return desktop.onAutoUpdateState(setDesktopUpdate);
     }
     return undefined;
-  }, [open, desktop]);
+  }, [open, desktop, initialTab]);
 
   if (!open) return null;
 
@@ -212,10 +219,17 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
   const categoryRows = [
     {
       key: 'image',
-      label: 'სპრაიტები და რუკები',
+      label: 'სპრაიტები და სურათები',
       icon: ImageIcon,
       count: categories?.image.count ?? 0,
       bytes: categories?.image.bytes ?? 0,
+    },
+    {
+      key: 'map',
+      label: 'საქართველოს და 10×10 რუკები',
+      icon: Compass,
+      count: categories?.map?.count ?? 0,
+      bytes: categories?.map?.bytes ?? 0,
     },
     {
       key: 'audio',
@@ -277,20 +291,16 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#DAC8A8]/15">
           <div className="flex items-center gap-2.5 min-w-0">
-            <HardDrive className="w-5 h-5 text-[#C89B3C] shrink-0" />
+            <SlidersHorizontal className="w-5 h-5 text-[#C89B3C] shrink-0" />
             <div className="min-w-0">
               <h2
                 id="storage-manager-title"
                 className="font-display text-base sm:text-lg font-bold text-[#F2E9D8] truncate"
               >
-                {isDesktop ? 'მყარი დისკი და აპარატურა' : 'ლოკალური დისკი და გრაფიკა'}
+                პარამეტრები
               </h2>
               <p className="text-[11px] text-[#B8AA92] truncate">
-                {isDesktop
-                  ? 'დესკტოპ რეჟიმი · პირდაპირი ჩაწერა მყარ დისკზე'
-                  : stats?.opfsActive
-                    ? 'OPFS ფაილური დისკი + Cache Storage'
-                    : 'Cache Storage + IndexedDB'}
+                ხმა · გრაფიკა და აპარატურა · მეხსიერება
               </p>
             </div>
           </div>
@@ -305,38 +315,52 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
           </button>
         </div>
 
-        {/* Segmented Tab Bar */}
+        {/* 3-Tab Unified Settings Switcher */}
         <div className="px-5 pt-4">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#1A1714] border border-[#DAC8A8]/15">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#1A1714] border border-[#DAC8A8]/15">
             <button
               type="button"
-              onClick={() => setActiveTab('disk')}
-              className={`min-h-[40px] px-3 py-2 rounded-md text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-                activeTab === 'disk'
+              onClick={() => setActiveTab('audio')}
+              className={`min-h-[40px] px-2.5 py-2 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'audio'
                   ? 'bg-[#2E2923] text-[#F2E9D8] border border-[#C89B3C]/40'
                   : 'text-[#B8AA92] hover:text-[#F2E9D8]'
               }`}
             >
-              <HardDrive className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
-              <span>{isDesktop ? 'მყარი დისკი' : 'ლოკალური საცავი'}</span>
+              <Volume2 className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
+              <span>ხმა</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('hardware')}
-              className={`min-h-[40px] px-3 py-2 rounded-md text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              className={`min-h-[40px] px-2.5 py-2 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
                 activeTab === 'hardware'
                   ? 'bg-[#2E2923] text-[#F2E9D8] border border-[#C89B3C]/40'
                   : 'text-[#B8AA92] hover:text-[#F2E9D8]'
               }`}
             >
               <Cpu className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
-              <span>გრაფიკა და აპარატურა</span>
+              <span>გრაფიკა</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('disk')}
+              className={`min-h-[40px] px-2.5 py-2 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'disk'
+                  ? 'bg-[#2E2923] text-[#F2E9D8] border border-[#C89B3C]/40'
+                  : 'text-[#B8AA92] hover:text-[#F2E9D8]'
+              }`}
+            >
+              <HardDrive className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
+              <span>მეხსიერება</span>
             </button>
           </div>
         </div>
 
         <div className="p-5 space-y-5">
-          {activeTab === 'disk' ? (
+          {activeTab === 'audio' ? (
+            <AudioSettingsContent />
+          ) : activeTab === 'disk' ? (
             <>
               {/* Desktop Hard-Disk Folder Selection */}
               {isDesktop && desktopDisk && (

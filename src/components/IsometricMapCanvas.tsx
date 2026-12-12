@@ -1,13 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  BoxSelect,
-  Crosshair,
-  Hand,
-  LocateFixed,
-  Minus,
-  Plus,
-} from 'lucide-react';
-import {
   BridgeGridPoint,
   BridgeMaterial,
   EntityInstance,
@@ -49,8 +41,6 @@ import {
   subscribeHardwareSettings,
 } from '../desktop/desktopBridge.ts';
 
-export type TouchInteractionMode = 'pan' | 'box' | 'order';
-
 interface IsometricMapCanvasProps {
   snapshot: WorldSnapshot;
   currentUid: string;
@@ -81,7 +71,6 @@ interface IsometricMapCanvasProps {
     gy: number,
     clickedEntity: EntityInstance | null,
   ) => void;
-  onRecenter?: () => void;
   focusTarget?: { x: number; y: number; zoom?: number; seq: number } | null;
   onCameraChange?: (cam: { gx: number; gy: number; zoom: number }) => void;
 }
@@ -102,7 +91,6 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   editorPlacementFootprint,
   onTileLeftClick,
   onTileRightClick,
-  onRecenter,
   focusTarget,
   onCameraChange,
 }) => {
@@ -141,7 +129,6 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     });
   };
   const [hoverTile, setHoverTile] = useState<{ x: number; y: number } | null>(null);
-  const [touchMode, setTouchMode] = useState<TouchInteractionMode>('pan');
 
   // Keep camera zoom clamped within admin-configured minZoom..maxZoom (and apply defaultZoom once)
   useEffect(() => {
@@ -168,7 +155,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     return ent && ent.ownerUid === currentUid && ent.entityType === 'unit';
   });
 
-  // Reset touch order mode if editor, building placement, road placement, bridge placement, rally placement, or patrol placement starts
+  // Clear active marquee box when entering placement/editor modes
   useEffect(() => {
     if (
       editorMode ||
@@ -178,10 +165,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       pendingRallyBuildingId ||
       pendingPatrolMode
     ) {
-      setTouchMode('pan');
       selectionBoxRef.current = null;
-    } else if (!hasSelectedOwnedUnits && touchMode === 'order') {
-      setTouchMode('pan');
     }
   }, [
     editorMode,
@@ -190,8 +174,6 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     bridgePlacement?.active,
     pendingRallyBuildingId,
     pendingPatrolMode,
-    hasSelectedOwnedUnits,
-    touchMode,
   ]);
 
   const mouseRef = useRef<{
@@ -827,10 +809,6 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     emitCameraChange();
   };
 
-  const adjustZoom = (factor: number) => {
-    zoomAtPoint(cameraRef.current.zoom * factor, size.width / 2, size.height / 2);
-  };
-
   const panCameraToGrid = (gx: number, gy: number) => {
     const cam = cameraRef.current;
     const clampedX = Math.max(0, Math.min(snapshot.mapWidth - 1, gx));
@@ -976,29 +954,10 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       }
       if (prevKind === 'box' && wasMoved && box) {
         selectEntitiesInBox(box, e.shiftKey);
-        if (touchMode === 'box') {
-          setTouchMode('pan');
-        }
         return;
       }
       if (!wasMoved) {
-        if (
-          touchMode === 'order' &&
-          hasSelectedOwnedUnits &&
-          !editorMode &&
-          !pendingBuildModuleId &&
-          !pendingRoadAction &&
-          !bridgePlacement?.active &&
-          !pendingRallyBuildingId &&
-          !pendingPatrolMode
-        ) {
-          resolveTileAction(e.clientX, e.clientY, 'right', false);
-        } else {
-          resolveTileAction(e.clientX, e.clientY, 'left', e.shiftKey);
-          if (touchMode === 'box') {
-            setTouchMode('pan');
-          }
-        }
+        resolveTileAction(e.clientX, e.clientY, 'left', e.shiftKey);
       }
     } else if (e.button === 2 && prevKind === 'pan_right') {
       if (wasMoved) {
@@ -1070,11 +1029,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         !bridgePlacement?.active &&
         !pendingRallyBuildingId &&
         !pendingPatrolMode;
-      const isBox = touchMode === 'box' && canBoxSelect;
-
       touchStateRef.current = {
         ...touchStateRef.current,
-        mode: isBox ? 'box' : 'pan',
+        mode: 'pan',
         moved: false,
         longPressFired: false,
         startX: t.clientX,
@@ -1085,11 +1042,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         origOffsetY: cameraRef.current.offsetY,
       };
 
-      if (isBox) {
-        selectionBoxRef.current = { x1: sx, y1: sy, x2: sx, y2: sy };
-      }
-
-      // Long-press on empty terrain activates Marquee Box ('ჩარჩო') mode starting from that exact point!
+      // Long-press on empty terrain activates marquee box selection starting from that exact point.
       // Long-press directly on an entity while units are selected fires contextual right-click action.
       if (canBoxSelect) {
         const cx = t.clientX;
@@ -1102,10 +1055,8 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             !touchStateRef.current.moved
           ) {
             if (!touchedEntity) {
-              // Empty terrain long-press -> activate marquee box mode from this point!
               touchStateRef.current.mode = 'box';
               touchStateRef.current.longPressFired = false;
-              setTouchMode('box');
               selectionBoxRef.current = {
                 x1: sx,
                 y1: sy,
@@ -1191,8 +1142,6 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         const t = e.changedTouches[0];
         resolveTileAction(t.clientX, t.clientY, 'left', false);
       }
-      // Automatically turn off box ('ჩარჩო') mode and return to map ('რუკა') after selection!
-      setTouchMode('pan');
     } else if (
       state.mode === 'pan' &&
       !state.moved &&
@@ -1200,20 +1149,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       e.changedTouches.length > 0
     ) {
       const t = e.changedTouches[0];
-      if (
-        touchMode === 'order' &&
-        hasSelectedOwnedUnits &&
-        !editorMode &&
-        !pendingBuildModuleId &&
-        !pendingRoadAction &&
-        !bridgePlacement?.active &&
-        !pendingRallyBuildingId &&
-        !pendingPatrolMode
-      ) {
-        resolveTileAction(t.clientX, t.clientY, 'right', false);
-      } else {
-        resolveTileAction(t.clientX, t.clientY, 'left', false);
-      }
+      resolveTileAction(t.clientX, t.clientY, 'left', false);
     }
 
     if (state.mode === 'pinch' || (state.mode === 'pan' && state.moved)) {
@@ -1237,9 +1173,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           bridgePlacement?.active ||
           pendingRallyBuildingId ||
           pendingPatrolMode ||
-          editorMode ||
-          touchMode === 'box' ||
-          touchMode === 'order'
+          editorMode
             ? 'cursor-crosshair'
             : 'cursor-default'
         }`}
@@ -1261,83 +1195,6 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           selectionBoxRef.current = null;
         }}
       />
-
-      {/* Camera Zoom & Recenter Controls (top-left) */}
-      <div className="absolute top-2.5 left-2.5 flex flex-col gap-0.5 bg-[#24201B]/92 border border-[#DAC8A8]/20 rounded p-1 z-10">
-        <button
-          type="button"
-          onClick={() => adjustZoom(1.16)}
-          title="მიახლოება"
-          className="p-1.5 sm:p-2 rounded text-[#F2E9D8] hover:bg-[#2E2923] active:bg-[#3A342C] transition-colors cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => adjustZoom(0.86)}
-          title="დაშორება"
-          className="p-1.5 sm:p-2 rounded text-[#F2E9D8] hover:bg-[#2E2923] active:bg-[#3A342C] transition-colors cursor-pointer"
-        >
-          <Minus className="w-4 h-4" />
-        </button>
-        {onRecenter && (
-          <button
-            type="button"
-            onClick={onRecenter}
-            title="ჩემს სამფლობელოზე დაბრუნება"
-            className="p-1.5 sm:p-2 rounded text-[#C89B3C] hover:bg-[#2E2923] active:bg-[#3A342C] transition-colors cursor-pointer border-t border-[#DAC8A8]/15"
-          >
-            <LocateFixed className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-
-      {/* Touch / Pointer Interaction Mode Switcher (top-right on play mode: Pan | Marquee Box | Order) */}
-      {!editorMode && !pendingBuildModuleId && !pendingRoadAction && (
-        <div className="absolute top-2.5 right-2.5 flex items-center bg-[#24201B]/92 border border-[#DAC8A8]/22 rounded p-0.5 gap-0.5 z-10">
-          <button
-            type="button"
-            onClick={() => setTouchMode('pan')}
-            title="რუკის გადაადგილება"
-            className={`px-2 py-1.5 rounded text-[11px] sm:text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-              touchMode === 'pan'
-                ? 'bg-[#2E2923] text-[#F2E9D8]'
-                : 'text-[#B8AA92] hover:text-[#F2E9D8]'
-            }`}
-          >
-            <Hand className="w-3.5 h-3.5 shrink-0" />
-            <span>რუკა</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTouchMode('box')}
-            title="არეალის ჩარჩოთი მონიშვნა"
-            className={`px-2 py-1.5 rounded text-[11px] sm:text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-              touchMode === 'box'
-                ? 'bg-[#C89B3C] text-[#1A1612]'
-                : 'text-[#B8AA92] hover:text-[#F2E9D8]'
-            }`}
-          >
-            <BoxSelect className="w-3.5 h-3.5 shrink-0" />
-            <span>ჩარჩო</span>
-          </button>
-          {hasSelectedOwnedUnits && (
-            <button
-              type="button"
-              onClick={() => setTouchMode('order')}
-              title="ერთი შეხებით მოქმედება (მოძრაობა, შეგროვება, შეტევა)"
-              className={`px-2 py-1.5 rounded text-[11px] sm:text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
-                touchMode === 'order'
-                  ? 'bg-[#9E2A2B] text-[#F2E9D8]'
-                  : 'text-[#B8AA92] hover:text-[#F2E9D8]'
-              }`}
-            >
-              <Crosshair className="w-3.5 h-3.5 shrink-0" />
-              <span>ბრძანება</span>
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Pending build / rally placement banner with live placement validation feedback */}
       {pendingBuildModuleId && !editorMode && (() => {
@@ -1374,7 +1231,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
               : 'შეეხე რუკას შენობის დასადგმელად';
         return (
           <div
-            className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border px-3.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap z-10 max-w-[92vw] truncate ${
+            className={`pointer-events-none absolute top-14 sm:top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border px-3.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap z-10 max-w-[92vw] truncate ${
               isInvalid
                 ? 'border-[#EF4444] text-[#FCA5A5]'
                 : 'border-[#C89B3C] text-[#C89B3C]'
@@ -1386,7 +1243,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       })()}
       {pendingRoadAction && !pendingBuildModuleId && !pendingRallyBuildingId && !editorMode && (
         <div
-          className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border px-3.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap z-10 max-w-[92vw] truncate ${
+          className={`pointer-events-none absolute top-14 sm:top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border px-3.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap z-10 max-w-[92vw] truncate ${
             pendingRoadAction === 'delete'
               ? 'border-[#EF4444] text-[#FCA5A5]'
               : 'border-[#C89B3C] text-[#F7DC8C]'
@@ -1398,7 +1255,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         </div>
       )}
       {bridgePlacement?.active && !pendingBuildModuleId && !pendingRoadAction && !editorMode && (
-        <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#4ADE80]/80 px-3.5 py-1.5 rounded text-xs font-semibold text-[#D9F99D] whitespace-nowrap z-10 max-w-[92vw] truncate">
+        <div className="pointer-events-none absolute top-14 sm:top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#4ADE80]/80 px-3.5 py-1.5 rounded text-xs font-semibold text-[#D9F99D] whitespace-nowrap z-10 max-w-[92vw] truncate">
           {!bridgePlacement.bankA
             ? 'ხიდის აშენება — დააჭირე მდინარის პირველ მშრალ ნაპირზე (მარჯვენა კლიკით გაუქმება)'
             : !bridgePlacement.bankB
@@ -1407,12 +1264,12 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         </div>
       )}
       {pendingRallyBuildingId && !pendingBuildModuleId && !editorMode && (
-        <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#F2C94C] px-3.5 py-1.5 rounded text-xs font-semibold text-[#F7DC8C] whitespace-nowrap z-10">
+        <div className="pointer-events-none absolute top-14 sm:top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#F2C94C] px-3.5 py-1.5 rounded text-xs font-semibold text-[#F7DC8C] whitespace-nowrap z-10">
           შეეხე რუკას „შეკრების ადგილის“ დროშის დასაყენებლად
         </div>
       )}
       {pendingPatrolMode && !pendingRallyBuildingId && !pendingBuildModuleId && !editorMode && (
-        <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#60A5FA] px-3.5 py-1.5 rounded text-xs font-semibold text-[#93C5FD] whitespace-nowrap z-10">
+        <div className="pointer-events-none absolute top-14 sm:top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#60A5FA] px-3.5 py-1.5 rounded text-xs font-semibold text-[#93C5FD] whitespace-nowrap z-10">
           შეეხე რუკას პატრულირების მეორე წერტილის დასანიშნად
         </div>
       )}
@@ -1508,7 +1365,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         );
       })()}
 
-      {/* Interactive Minimap for fast navigation across 128x128 estate */}
+      {/* Interactive Minimap for fast navigation across 256x256 estate */}
       <div className="absolute bottom-2 lg:bottom-9 right-2.5 z-10 bg-[#1B1713]/92 border border-[#DAC8A8]/25 rounded p-1 shadow-lg">
         <canvas
           ref={minimapCanvasRef}

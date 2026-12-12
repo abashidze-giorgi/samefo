@@ -7,7 +7,7 @@
 
 const OPFS_ROOT_DIR = 'feodalebi-assets';
 
-export type OpfsAssetCategory = 'image' | 'audio' | 'video' | 'config';
+export type OpfsAssetCategory = 'image' | 'audio' | 'video' | 'config' | 'map';
 
 export interface StorageQuotaInfo {
   usageBytes: number;
@@ -62,6 +62,19 @@ export function getOpfsRelativePath(
     }
   }
 
+  const mapsPrefix = '/assets/maps/';
+  if (cleanUrl.startsWith(mapsPrefix)) {
+    const subPath = cleanUrl
+      .slice(mapsPrefix.length)
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => seg.replace(/[^a-zA-Z0-9._-]/g, '_'))
+      .join('/');
+    if (subPath.length > 0) {
+      return `maps/${subPath}`;
+    }
+  }
+
   const folder =
     category === 'image'
       ? 'images'
@@ -69,7 +82,9 @@ export function getOpfsRelativePath(
         ? 'audio'
         : category === 'video'
           ? 'video'
-          : 'config';
+          : category === 'map'
+            ? 'maps'
+            : 'config';
 
   const rawName = cleanUrl.split('/').filter(Boolean).pop() || 'asset.bin';
   const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_');

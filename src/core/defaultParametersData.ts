@@ -1,12 +1,12 @@
 // Auto-synced from config/game-parameters.json for Node 22 native TS compatibility (no JSON import attributes needed)
 export const RAW_GAME_PARAMETERS = {
-  "version": 16,
+  "version": 17,
   "general": {
     "gameTitle": "სამეფო",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
     "defaultRegionalStyle": "adjara",
-    "mapWidth": 128,
-    "mapHeight": 128,
+    "mapWidth": 256,
+    "mapHeight": 256,
     "tickRateMs": 120,
     "speedMultipliers": [
       1,

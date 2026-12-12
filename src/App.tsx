@@ -109,7 +109,8 @@ import {
 import { tacticalAudio } from './audio/tacticalAudio.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { TitleScreen } from './components/TitleScreen.tsx';
-import { TopResourceBar } from './components/TopResourceBar.tsx';
+import { TopFloatingHud } from './components/TopFloatingHud.tsx';
+import { BottomResourceBar } from './components/BottomResourceBar.tsx';
 import { IsometricMapCanvas } from './components/IsometricMapCanvas.tsx';
 import { BottomRtsHud } from './components/BottomRtsHud.tsx';
 import {
@@ -122,7 +123,11 @@ import { InstallPromptGate } from './components/InstallPromptGate.tsx';
 import { AssetLoaderScreen } from './components/AssetLoaderScreen.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { AppUpdateBanner } from './components/AppUpdateBanner.tsx';
-import { StorageManagerModal } from './components/StorageManagerModal.tsx';
+import {
+  StorageManagerModal,
+  type ModalTab as SettingsModalTab,
+} from './components/StorageManagerModal.tsx';
+import { GameMenuModal } from './components/GameMenuModal.tsx';
 import { getDesktopBridge, loadHardwareSettings } from './desktop/desktopBridge.ts';
 import { checkServerBuildVersion } from './game/appUpdater.ts';
 import {
@@ -170,6 +175,8 @@ export default function App() {
   const [cacheStats, setCacheStats] = useState<LocalCacheStats | null>(null);
   const [syncingAssets, setSyncingAssets] = useState(false);
   const [storageModalOpen, setStorageModalOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsModalTab>('disk');
+  const [gameMenuOpen, setGameMenuOpen] = useState(false);
 
   const refreshCacheStats = useCallback(async () => {
     const stats = await getLocalCacheStats();
@@ -177,10 +184,14 @@ export default function App() {
     return stats;
   }, []);
 
-  const handleOpenStorageManager = useCallback(() => {
-    setStorageModalOpen(true);
-    void refreshCacheStats();
-  }, [refreshCacheStats]);
+  const handleOpenStorageManager = useCallback(
+    (tab: SettingsModalTab = 'disk') => {
+      setSettingsTab(tab);
+      setStorageModalOpen(true);
+      void refreshCacheStats();
+    },
+    [refreshCacheStats],
+  );
 
   const handleRequestPersistentStorage = useCallback(async () => {
     const granted = await requestPersistentStorage();
@@ -1782,6 +1793,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    setGameMenuOpen(false);
     await persistOwnEstate({ toCloud: true, notify: false });
     await signOut(auth);
     setSelectedIds(new Set());
@@ -1792,20 +1804,35 @@ export default function App() {
     setScreen('title');
   };
 
-  const handleRecenterCamera = useCallback(() => {
-    if (!user) return;
-    const myOwned = Object.values(snapshot.entities).filter(
-      (e) => e.ownerUid === user.uid,
-    );
-    if (myOwned.length > 0) {
-      setFocusTarget({ x: myOwned[0].x, y: myOwned[0].y, seq: Date.now() });
-      return;
+  const handleExitToTitle = useCallback(() => {
+    setGameMenuOpen(false);
+    setPendingBuildModuleId(null);
+    setPendingRoadAction(null);
+    setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
+    setPendingRallyBuildingId(null);
+    setPendingPatrolMode(false);
+    if (!isRaidingRef.current) {
+      void persistOwnEstate({ toCloud: true, notify: false });
     }
-    const me = snapshot.players[user.uid];
-    if (me) {
-      setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });
+    setScreen('title');
+    tacticalAudio.play('click');
+  }, [persistOwnEstate]);
+
+  const handleFocusSelection = useCallback(() => {
+    if (selectedEntities.length === 0) return;
+    let sumX = 0;
+    let sumY = 0;
+    for (const ent of selectedEntities) {
+      sumX += ent.x;
+      sumY += ent.y;
     }
-  }, [user, snapshot.entities, snapshot.players]);
+    setFocusTarget({
+      x: sumX / selectedEntities.length,
+      y: sumY / selectedEntities.length,
+      seq: Date.now(),
+    });
+    tacticalAudio.play('click');
+  }, [selectedEntities]);
 
   const handleSelectAllMyWorkers = () => {
     if (!user) return;
@@ -2570,6 +2597,119 @@ export default function App() {
     (p) => p.connected,
   ).length;
 
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (storageModalOpen) {
+          e.preventDefault();
+          setStorageModalOpen(false);
+          return;
+        }
+        if (identityModalOpen) {
+          e.preventDefault();
+          setIdentityModalOpen(false);
+          return;
+        }
+        if (screen === 'world' && user) {
+          e.preventDefault();
+          if (gameMenuOpen) {
+            setGameMenuOpen(false);
+            tacticalAudio.play('click');
+            return;
+          }
+          if (
+            pendingBuildModuleId ||
+            pendingRoadAction ||
+            bridgePlacement.active ||
+            pendingRallyBuildingId ||
+            pendingPatrolMode
+          ) {
+            setPendingBuildModuleId(null);
+            setPendingRoadAction(null);
+            setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
+            setPendingRallyBuildingId(null);
+            setPendingPatrolMode(false);
+            tacticalAudio.play('click');
+            return;
+          }
+          setGameMenuOpen(true);
+          tacticalAudio.play('click');
+        }
+        return;
+      }
+
+      if (screen !== 'world' || !user) return;
+      if (storageModalOpen || identityModalOpen || gameMenuOpen) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        targetEl instanceof HTMLInputElement ||
+        targetEl instanceof HTMLTextAreaElement ||
+        targetEl instanceof HTMLSelectElement ||
+        targetEl?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (
+        e.code === 'KeyF' ||
+        e.key === 'f' ||
+        e.key === 'F' ||
+        e.key === 'ფ'
+      ) {
+        if (selectedEntities.length > 0) {
+          e.preventDefault();
+          handleFocusSelection();
+        }
+        return;
+      }
+
+      if (
+        e.code === 'KeyP' ||
+        e.key === 'p' ||
+        e.key === 'P' ||
+        e.key === 'პ'
+      ) {
+        e.preventDefault();
+        if (!admin) {
+          showToast('სამყაროს პაუზას მართავს ადმინისტრატორი.', 'info');
+          return;
+        }
+        const nextPaused = !snapshotRef.current.paused;
+        if (mode === 'editor') {
+          wasPausedBeforeEditorRef.current = nextPaused;
+        }
+        sendCommand({
+          type: 'admin:set_time',
+          paused: nextPaused,
+          speed: snapshotRef.current.speed,
+        });
+        tacticalAudio.play('click');
+      }
+    };
+
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [
+    user,
+    screen,
+    admin,
+    mode,
+    storageModalOpen,
+    identityModalOpen,
+    gameMenuOpen,
+    pendingBuildModuleId,
+    pendingRoadAction,
+    bridgePlacement.active,
+    pendingRallyBuildingId,
+    pendingPatrolMode,
+    selectedEntities.length,
+    handleFocusSelection,
+    sendCommand,
+    showToast,
+  ]);
+
   return (
     <ErrorBoundary>
       <OfflineIndicator />
@@ -2596,7 +2736,7 @@ export default function App() {
           cacheStats={cacheStats}
           syncingAssets={syncingAssets}
           onCheckAssetUpdates={() => runAssetSync(true)}
-          onOpenStorageManager={handleOpenStorageManager}
+          onOpenStorageManager={() => handleOpenStorageManager('disk')}
           onGoogleSignIn={handleGoogleSignIn}
           desktopBrowserAuthPending={desktopBrowserAuthPending}
           onReopenBrowserAuth={handleReopenDesktopBrowserAuth}
@@ -2670,40 +2810,28 @@ export default function App() {
         />
       ) : (
         <div className="h-dvh w-screen flex flex-col bg-[#1B241E] text-[#F2E9D8] overflow-hidden">
-          <TopResourceBar
-            snapshot={snapshot}
-            currentPlayer={currentPlayer}
-            userProfile={userProfile}
-            isAdmin={admin}
-            mode={mode}
-            isRaiding={isRaiding}
-            savingEstate={savingEstate}
-            raidAlert={raidAlert}
-            onOpenGlobalMap={() => void handleOpenGlobalMap()}
-            onOpenIdentityModal={handleOpenIdentityModal}
-            onSaveEstateNow={() =>
-              void persistOwnEstate({ toCloud: true, notify: true })
-            }
-            onRetreatHome={() => void handleRetreatHome()}
-            onDefendHomeEstate={() => void handleDefendHomeEstate()}
-            onSetMode={(nextMode) => {
-              handleSwitchGameMode(nextMode);
-            }}
-            onSetTime={(paused, speed) => {
-              if (mode === 'editor') {
-                wasPausedBeforeEditorRef.current = paused;
-              }
-              sendCommand({ type: 'admin:set_time', paused, speed });
-            }}
-            onSignOut={() => void handleSignOut()}
-          />
-
           <div
             className={`flex-1 flex min-h-0 relative overflow-hidden ${
               mode === 'editor' && admin && mapEditorEnabled ? 'flex-row' : 'flex-col'
             }`}
           >
             <main className="flex-1 relative min-w-0 min-h-0">
+              <TopFloatingHud
+                snapshot={snapshot}
+                isRaiding={isRaiding}
+                gameMenuOpen={gameMenuOpen}
+                raidAlert={raidAlert}
+                onOpenGlobalMap={() => {
+                  setGameMenuOpen(false);
+                  void handleOpenGlobalMap();
+                }}
+                onOpenGameMenu={() => {
+                  setGameMenuOpen((prev) => !prev);
+                  tacticalAudio.play('click');
+                }}
+                onRetreatHome={() => void handleRetreatHome()}
+                onDefendHomeEstate={() => void handleDefendHomeEstate()}
+              />
               <IsometricMapCanvas
                 snapshot={snapshot}
                 currentUid={user.uid}
@@ -2757,7 +2885,6 @@ export default function App() {
                   void handleTileLeftClick(gx, gy, ent, shift)
                 }
                 onTileRightClick={handleTileRightClick}
-                onRecenter={handleRecenterCamera}
                 focusTarget={focusTarget}
                 onCameraChange={(cam) => {
                   const nextCam: SavedCameraState = {
@@ -3305,6 +3432,7 @@ export default function App() {
                     setFocusTarget({ x: ent.x, y: ent.y, seq: Date.now() });
                     tacticalAudio.play('click');
                   }}
+                  onFocusSelection={handleFocusSelection}
                   onTrainUnit={(
                     buildingEntityId,
                     unitModuleId,
@@ -3413,7 +3541,7 @@ export default function App() {
                     sendCommand({ type: 'admin:reset_player_session' })
                   }
                   onCheckAssetUpdates={() => runAssetSync(true)}
-                  onOpenStorageManager={handleOpenStorageManager}
+                  onOpenStorageManager={() => handleOpenStorageManager('disk')}
                   syncingAssets={syncingAssets}
                   onExitEditorMode={() => handleSwitchGameMode('play')}
                 />
@@ -3454,7 +3582,7 @@ export default function App() {
                       sendCommand({ type: 'admin:reset_player_session' })
                     }
                     onCheckAssetUpdates={() => runAssetSync(true)}
-                    onOpenStorageManager={handleOpenStorageManager}
+                    onOpenStorageManager={() => handleOpenStorageManager('disk')}
                     syncingAssets={syncingAssets}
                     onClose={() => setMobilePanelOpen(false)}
                     onExitEditorMode={() => handleSwitchGameMode('play')}
@@ -3463,12 +3591,51 @@ export default function App() {
               </>
             )}
           </div>
+          <BottomResourceBar snapshot={snapshot} currentPlayer={currentPlayer} />
         </div>
       )}
+      <GameMenuModal
+        open={gameMenuOpen && screen === 'world' && Boolean(user)}
+        isAdmin={admin}
+        mode={mode}
+        isRaiding={isRaiding}
+        savingEstate={savingEstate}
+        allianceLabel={
+          currentPlayer?.allianceKingdomName ||
+          userProfile?.allianceKingdomName ||
+          currentPlayer?.kingdomName ||
+          userProfile?.kingdomName ||
+          currentPlayer?.displayName ||
+          userProfile?.displayName ||
+          'ფეოდალი'
+        }
+        onClose={() => setGameMenuOpen(false)}
+        onOpenIdentityModal={() => {
+          setGameMenuOpen(false);
+          handleOpenIdentityModal();
+          tacticalAudio.play('click');
+        }}
+        onOpenSettings={() => {
+          setGameMenuOpen(false);
+          handleOpenStorageManager('audio');
+          tacticalAudio.play('click');
+        }}
+        onToggleEditor={() => {
+          setGameMenuOpen(false);
+          handleSwitchGameMode(mode === 'editor' ? 'play' : 'editor');
+          tacticalAudio.play('click');
+        }}
+        onSaveEstateNow={() => {
+          setGameMenuOpen(false);
+          void persistOwnEstate({ toCloud: true, notify: true });
+        }}
+        onExitToTitle={handleExitToTitle}
+      />
       <StorageManagerModal
         open={storageModalOpen}
         stats={cacheStats}
         syncingAssets={syncingAssets}
+        initialTab={settingsTab}
         onClose={() => setStorageModalOpen(false)}
         onCheckUpdates={() => runAssetSync(true)}
         onRequestPersistentStorage={handleRequestPersistentStorage}

@@ -241,7 +241,7 @@ function buildGenSignature(
   sectorId?: string,
 ): string {
   return [
-    'v5',
+    'v6',
     width,
     height,
     seed,
@@ -445,10 +445,10 @@ function buildOrGetCachedEntry(
     return true;
   };
 
-  const areaScale = Math.max(0.25, Math.min(2.5, (width * height) / (128 * 128)));
+  const areaScale = Math.max(0.25, Math.min(8.0, (width * height) / (128 * 128)));
   const scaledCount = (minC: number, maxC: number, biomeMult: number): number => {
     const raw = randInt(rng, minC, maxC);
-    return Math.max(1, Math.round(raw * biomeMult * Math.sqrt(areaScale)));
+    return Math.max(1, Math.round(raw * biomeMult * areaScale));
   };
 
   // 3.1 Hills
@@ -678,8 +678,8 @@ function buildOrGetCachedEntry(
   };
 
   let spawnCenter: { x: number; y: number } | null = null;
-  const marginX = Math.max(8, Math.min(18, Math.floor(width * 0.14)));
-  const marginY = Math.max(8, Math.min(18, Math.floor(height * 0.14)));
+  const marginX = Math.max(8, Math.min(36, Math.floor(width * 0.14)));
+  const marginY = Math.max(8, Math.min(36, Math.floor(height * 0.14)));
 
   // Randomized meadow search across the whole sector (not fixed corner!)
   for (let attempt = 0; attempt < 420; attempt++) {

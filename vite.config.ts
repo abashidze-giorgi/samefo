@@ -23,7 +23,7 @@ const BASE_SEMVER: string = (() => {
 
 interface GeneratedAssetEntry {
   id: string;
-  category: 'image' | 'audio' | 'video' | 'config';
+  category: 'image' | 'audio' | 'video' | 'config' | 'map';
   url: string;
   githubPath: string;
   size: number;
@@ -209,8 +209,37 @@ function buildVersionManifest(rootDir: string) {
 
   syncGeneratedSpriteIndexFile(rootDir, spriteIndexMap);
 
+  const collectMapBlueprintAssets = (): GeneratedAssetEntry[] => {
+    const mapsRoot = path.resolve(rootDir, 'public/assets/maps');
+    if (!fs.existsSync(mapsRoot)) return [];
+    const results: GeneratedAssetEntry[] = [];
+    const walkMaps = (currentDir: string, relParts: string[]) => {
+      const dirEntries = fs.readdirSync(currentDir, { withFileTypes: true });
+      for (const entry of dirEntries) {
+        if (entry.isDirectory()) {
+          walkMaps(path.join(currentDir, entry.name), [...relParts, entry.name]);
+        } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.json')) {
+          const absFile = path.join(currentDir, entry.name);
+          const buf = fs.readFileSync(absFile);
+          const relInsideMaps = [...relParts, entry.name].join('/');
+          results.push({
+            id: `map:${relInsideMaps}`,
+            category: 'map',
+            url: `/assets/maps/${relInsideMaps}`,
+            githubPath: `public/assets/maps/${relInsideMaps}`,
+            size: buf.byteLength,
+            hash: sha256Short(buf),
+          });
+        }
+      }
+    };
+    walkMaps(mapsRoot, []);
+    return results.sort((a, b) => a.url.localeCompare(b.url));
+  };
+
   const scannedMediaAssets: GeneratedAssetEntry[] = [
     ...hierarchicalSprites,
+    ...collectMapBlueprintAssets(),
     ...collectDirectoryAssets(
       rootDir,
       'src/assets/images',
@@ -353,10 +382,11 @@ function generateAssetManifestPlugin(rootDir: string): Plugin {
       const distDir = path.resolve(rootDir, 'dist');
       if (!fs.existsSync(distDir)) return;
 
-      // Strip media directories from dist/ because all sprites, images, audio, and video
-      // are served exclusively from GitHub Raw CDN (keeps dist/ ~1.5 MB instead of ~22 MB).
+      // Strip media and map blueprint directories from dist/ because all sprites, maps, audio, and video
+      // are served exclusively from GitHub Raw CDN (keeps dist/ ~1.5 MB).
       const excludedDistMediaDirs = [
         path.join(distDir, 'assets/sprites'),
+        path.join(distDir, 'assets/maps'),
         path.join(distDir, 'assets/aistudio'),
         path.join(distDir, 'audio'),
         path.join(distDir, 'video'),
@@ -445,7 +475,12 @@ export default defineConfig(() => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/assets/sprites/**', '**/assets/aistudio/**', '**/src/assets/**'],
+          globIgnores: [
+            '**/assets/sprites/**',
+            '**/assets/maps/**',
+            '**/assets/aistudio/**',
+            '**/src/assets/**',
+          ],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
             /^\/api\//,

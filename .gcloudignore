@@ -18,8 +18,9 @@ coverage/
 .env*
 !.env.example
 
-# Exclude media assets served exclusively from GitHub Raw CDN
+# Exclude media and map blueprint assets served exclusively from GitHub Raw CDN
 public/assets/sprites/
+public/assets/maps/
 public/assets/aistudio/
 public/audio/
 public/video/

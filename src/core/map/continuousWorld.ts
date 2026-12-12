@@ -174,14 +174,14 @@ function getMajorRiverWidthRange(riverId: string): { minW: number; maxW: number 
 }
 
 /**
- * Computes the continuous 10x10 village mosaic layout (1280x1280 for 128x128 sectors)
+ * Computes the continuous 10x10 village mosaic layout (2560x2560 for 256x256 sectors)
  * with Georgia's real rivers (2..10 tiles wide, smooth transitions) FIRST,
  * and hierarchical central (2-tile) + village (1-tile) road networks.
  */
 export function getContinuousVillageLayout(
   villageId: string,
-  slotW = 128,
-  slotH = 128,
+  slotW = 256,
+  slotH = 256,
 ): ContinuousVillageLayout {
   const key = `${villageId}|${slotW}x${slotH}`;
   const cached = layoutCache.get(key);
@@ -236,7 +236,7 @@ export function getContinuousVillageLayout(
     const riverId = riverMatch?.river.id ?? 'aragvi';
     const { minW, maxW } = getMajorRiverWidthRange(riverId);
     const segs = ctrlPts.length - 1;
-    const stepsPerSeg = 90;
+    const stepsPerSeg = 140;
     const totalSamples = segs * stepsPerSeg;
 
     for (let s = 0; s < segs; s++) {
@@ -750,8 +750,8 @@ function valueNoiseBiome(x: number, y: number, scale: number, seed: number): num
 }
 
 /**
- * Deterministic continuous 1280x1280 macro landscape biome field shared between
- * each playable sector and the 10x10 village terrain mosaic so forests, hills,
+ * Deterministic continuous 2560x2560 macro landscape biome field shared between
+ * each playable 256x256 sector and the 10x10 village terrain mosaic so forests, hills,
  * and mountain ridges continue cleanly across slot borders.
  */
 export function sampleContinuousBiomeTile(
@@ -762,11 +762,11 @@ export function sampleContinuousBiomeTile(
 ): 'plain' | 'hill' | 'forest' | 'mountain' {
   const s = (villageSeed >>> 0) || 1011;
   const elev =
-    valueNoiseBiome(vx, vy, 46, s ^ 0x9e3779b9) * 0.65 +
-    valueNoiseBiome(vx, vy, 19, s ^ 0x517cc1b7) * 0.35;
+    valueNoiseBiome(vx, vy, 62, s ^ 0x9e3779b9) * 0.65 +
+    valueNoiseBiome(vx, vy, 26, s ^ 0x517cc1b7) * 0.35;
   const forestField =
-    valueNoiseBiome(vx + 71, vy - 43, 32, s ^ 0x85ebca6b) * 0.68 +
-    valueNoiseBiome(vx, vy, 13, s ^ 0xc2b2ae35) * 0.32;
+    valueNoiseBiome(vx + 71, vy - 43, 44, s ^ 0x85ebca6b) * 0.68 +
+    valueNoiseBiome(vx, vy, 18, s ^ 0xc2b2ae35) * 0.32;
 
   const hillThreshold = Math.max(0.58, Math.min(0.76, 0.72 - (bias.hillBias - 1) * 0.08));
   const mtnThreshold = Math.max(0.76, Math.min(0.89, 0.85 - (bias.hillBias - 1) * 0.05));
