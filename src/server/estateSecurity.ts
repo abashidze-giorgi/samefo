@@ -21,8 +21,14 @@ const adminApp = getApps().length
 const adminAuth = getAuth(adminApp);
 
 const ENV_SIGNING_SECRET = process.env.ESTATE_SIGNING_SECRET?.trim() ?? '';
+const PROJECT_FALLBACK_SECRET = crypto
+  .createHmac('sha256', 'feodalebi_samefo_estate_hmac_v1')
+  .update(
+    `${firebaseConfig.projectId || 'samefo'}|${firebaseConfig.appId || 'app'}|${firebaseConfig.apiKey || 'key'}`,
+  )
+  .digest('hex');
 const RUNTIME_SIGNING_SECRET =
-  ENV_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
+  ENV_SIGNING_SECRET.length >= 16 ? ENV_SIGNING_SECRET : PROJECT_FALLBACK_SECRET;
 
 export function isPersistentSigningSecretConfigured(): boolean {
   return ENV_SIGNING_SECRET.length >= 16;

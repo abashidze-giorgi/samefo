@@ -111,7 +111,7 @@ function computeGenSig(gen?: MapGenerationConfig): string {
   const g = gen ?? DEFAULT_MAP_GENERATION;
   const m = g.mountainClusters ?? DEFAULT_MAP_GENERATION.mountainClusters;
   return [
-    'v4',
+    'v5',
     g.seed,
     g.starterClearingRadius,
     g.forestClusters.minCount,
@@ -172,6 +172,7 @@ function bakeTerrainChunk(
   mapSeed: number,
   genConfig: MapGenerationConfig | undefined,
   regionId: GlobalRegionId | undefined,
+  sectorId: string | undefined,
   chunkSig: string,
 ): BakedChunk {
   const cx1 = Math.min(mapW, cx0 + CHUNK_TILES);
@@ -211,7 +212,7 @@ function bakeTerrainChunk(
     const gy = Math.max(0, Math.min(mapH - 1, gridMinY + ly));
     for (let lx = 0; lx < gridW; lx++) {
       const gx = Math.max(0, Math.min(mapW - 1, gridMinX + lx));
-      const t = getEffectiveTerrainAt(gx, gy, mapW, mapH, overrides, mapSeed, genConfig, regionId);
+      const t = getEffectiveTerrainAt(gx, gy, mapW, mapH, overrides, mapSeed, genConfig, regionId, sectorId);
       localGrid[ly * gridW + lx] = CODE_MAP[t] ?? 0;
     }
   }
@@ -771,10 +772,11 @@ export function drawVisibleTerrainChunks(
   const mapH = snapshot.mapHeight;
   const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
   const regionId = snapshot.regionId;
+  const sectorId = snapshot.sectorId;
   const genConfig = snapshot.parameters.mapGeneration;
   const overrides = snapshot.terrainOverrides;
 
-  const worldSig = `${mapW}x${mapH}|${mapSeed}|${regionId ?? ''}|${computeGenSig(genConfig)}`;
+  const worldSig = `${mapW}x${mapH}|${mapSeed}|${regionId ?? ''}|${sectorId ?? ''}|${computeGenSig(genConfig)}`;
   if (worldSig !== cachedWorldSig) {
     chunkCache.clear();
     cachedWorldSig = worldSig;
@@ -862,6 +864,7 @@ export function drawVisibleTerrainChunks(
             mapSeed,
             genConfig,
             regionId,
+            sectorId,
             chunkSig,
           );
           bakesThisFrame++;

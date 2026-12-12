@@ -374,6 +374,16 @@ export const GEORGIA_RIVERS: GeorgiaRiverDef[] = [
     ],
     bridges: [],
   },
+  {
+    id: 'supsa',
+    name: 'სუფსა',
+    points: [
+      latLonToSvg(41.94, 42.34),
+      latLonToSvg(41.98, 42.06),
+      latLonToSvg(42.01, 41.76),
+    ],
+    bridges: [],
+  },
 ];
 
 export const MUNICIPALITY_RIVERS: Record<string, string[]> = {

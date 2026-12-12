@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "2.1.8",
+  "version": "2.1.11",
   "type": "module",
   "description": "Feodalebi — Georgian Real-Time Strategy and Multiplayer Estate Simulation",
   "author": "Giorgi Abashidze",

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Castle,
@@ -24,6 +24,12 @@ import type {
   UserProfileDoc,
   VillageRegistryDoc,
 } from '../core/types.ts';
+import { getRegionById } from '../core/map/georgiaGlobalMap.ts';
+import {
+  getContinuousVillageLayout,
+  sampleContinuousBiomeTile,
+  sampleVillageRiverDistance,
+} from '../core/map/continuousWorld.ts';
 import {
   ADMIN_UNIT_MAP,
   buildGlobalMunicipalityRoads,
@@ -84,6 +90,163 @@ function buildSectorDefFromSlot(
     defaultSeed: village.defaultSeed + slotIndex * 17,
   };
 }
+
+const VillageMosaicCanvas: React.FC<{ village: GeorgiaHierarchyVillage }> = ({
+  village,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const size = 500;
+    if (canvas.width !== size || canvas.height !== size) {
+      canvas.width = size;
+      canvas.height = size;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const layout = getContinuousVillageLayout(village.id, 128, 128);
+    const region = getRegionById(village.regionId);
+    const bias = region.biomeBias;
+    const img = ctx.createImageData(size, size);
+    const data = img.data;
+    const scaleX = layout.totalW / size;
+    const scaleY = layout.totalH / size;
+
+    // 1. Pre-generated continuous 10x10 landscape & river rasterization
+    for (let py = 0; py < size; py++) {
+      const vy = (py + 0.5) * scaleY;
+      for (let px = 0; px < size; px++) {
+        const vx = (px + 0.5) * scaleX;
+        const idx = (py * size + px) * 4;
+
+        let r = 56;
+        let g = 86;
+        let b = 45;
+
+        const rHit = layout.hasRiver
+          ? sampleVillageRiverDistance(layout, vx, vy)
+          : null;
+        if (rHit && rHit.dist <= rHit.halfWidth) {
+          const depth = Math.max(0, 1 - rHit.dist / Math.max(0.5, rHit.halfWidth));
+          r = Math.round(62 - depth * 34);
+          g = Math.round(134 - depth * 42);
+          b = Math.round(176 - depth * 36);
+        } else if (rHit && rHit.dist <= rHit.halfWidth + 1.4) {
+          // Subtle moist riverbank edge
+          r = 76;
+          g = 94;
+          b = 62;
+        } else {
+          const macro = sampleContinuousBiomeTile(vx, vy, village.defaultSeed, {
+            forestBias: bias.forestBias,
+            hillBias: bias.hillBias,
+          });
+          const fine = (((px * 73856093) ^ (py * 19349663)) >>> 0) % 7 - 3;
+          if (macro === 'forest') {
+            r = 34 + fine;
+            g = 62 + fine;
+            b = 31 + fine;
+          } else if (macro === 'hill') {
+            r = 81 + fine;
+            g = 104 + fine;
+            b = 53 + fine;
+          } else if (macro === 'mountain') {
+            r = 109 + fine;
+            g = 100 + fine;
+            b = 88 + fine;
+          } else {
+            r = 58 + fine;
+            g = 89 + fine;
+            b = 46 + fine;
+          }
+        }
+
+        data[idx] = Math.max(0, Math.min(255, r));
+        data[idx + 1] = Math.max(0, Math.min(255, g));
+        data[idx + 2] = Math.max(0, Math.min(255, b));
+        data[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // 2. Hierarchical roads (central = 2 tiles wide, village = 1 tile wide) + wooden bridges over water
+    const toPxX = (vx: number) => (vx / layout.totalW) * size;
+    const toPxY = (vy: number) => (vy / layout.totalH) * size;
+
+    const sortedRoads = [...layout.roads].sort((a, b) => a.width - b.width);
+    for (const road of sortedRoads) {
+      if (road.points.length < 2) continue;
+
+      // Dry road stroke
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = road.kind === 'central' ? '#5A4D38' : '#57432E';
+      ctx.lineWidth = road.width === 2 ? 4.2 : 2.5;
+      ctx.beginPath();
+      ctx.moveTo(toPxX(road.points[0].vx), toPxY(road.points[0].vy));
+      for (let i = 1; i < road.points.length; i++) {
+        ctx.lineTo(toPxX(road.points[i].vx), toPxY(road.points[i].vy));
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = road.kind === 'central' ? '#D6C49E' : '#AA8964';
+      ctx.lineWidth = road.width === 2 ? 2.4 : 1.3;
+      ctx.stroke();
+      ctx.restore();
+
+      // Highlight wooden bridge spans wherever roads cross rivers
+      if (layout.hasRiver) {
+        for (let i = 0; i < road.points.length - 1; i++) {
+          const a = road.points[i];
+          const b = road.points[i + 1];
+          const dist = Math.hypot(b.vx - a.vx, b.vy - a.vy);
+          const steps = Math.max(1, Math.ceil(dist * 0.25));
+          let inWater = false;
+          let bx0 = 0;
+          let by0 = 0;
+          for (let k = 0; k <= steps; k++) {
+            const t = k / steps;
+            const vx = a.vx + (b.vx - a.vx) * t;
+            const vy = a.vy + (b.vy - a.vy) * t;
+            const hit = sampleVillageRiverDistance(layout, vx, vy);
+            const wet = Boolean(hit && hit.dist <= hit.halfWidth + 2.2);
+            if (wet && !inWater) {
+              inWater = true;
+              bx0 = vx;
+              by0 = vy;
+            } else if (!wet && inWater) {
+              inWater = false;
+              ctx.save();
+              ctx.lineCap = 'butt';
+              ctx.strokeStyle = '#3D240F';
+              ctx.lineWidth = road.width === 2 ? 5.2 : 3.4;
+              ctx.beginPath();
+              ctx.moveTo(toPxX(bx0), toPxY(by0));
+              ctx.lineTo(toPxX(vx), toPxY(vy));
+              ctx.stroke();
+              ctx.strokeStyle = '#9C6635';
+              ctx.lineWidth = road.width === 2 ? 3.2 : 1.9;
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        }
+      }
+    }
+  }, [village]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="w-full h-full block"
+      aria-label={`${village.name} — სოფლის 10x10 უწყვეტი რუკა`}
+    />
+  );
+};
 
 export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
   currentUid,
@@ -544,52 +707,83 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                 </div>
               )}
 
-              {/* 10x10 Grid */}
-              <div className="mt-3 flex-1 grid grid-cols-10 gap-1 sm:gap-1.5 overflow-y-auto pr-1">
-                {Array.from({ length: VILLAGE_SLOT_CAPACITY }, (_, slotIdx) => {
-                  const slot = selectedVillageRegistry?.slots?.[String(slotIdx)];
-                  const plotSectorId = makeVillagePlotId(selectedVillage.id, slotIdx);
-                  const isMine =
-                    plotSectorId === mySectorId || slot?.ownerUid === currentUid;
-                  const isOccupied = Boolean(slot?.ownerUid);
-                  const isSel = selectedSlotIndex === slotIdx;
+              {/* Seamless 10x10 Pre-generated Village Terrain Mosaic + Interactive Slot Borders */}
+              <div className="mt-3 flex-1 min-h-0 flex flex-col items-center justify-center gap-2">
+                <div className="relative aspect-square w-full max-w-[min(60vh,560px)] rounded-lg overflow-hidden border border-[#C89B3C]/45 shadow-2xl bg-[#1A2419]">
+                  <VillageMosaicCanvas village={selectedVillage} />
 
-                  let bgClass = 'bg-[#212D1C] hover:bg-[#2A3B23] border-[#65A30D]/40 text-[#D9F99D]';
-                  if (isMine) {
-                    bgClass = 'bg-[#0C3547] hover:bg-[#10465E] border-[#38BDF8] text-[#E0F2FE]';
-                  } else if (isOccupied) {
-                    bgClass = 'bg-[#45270C] hover:bg-[#5B3411] border-[#F59E0B]/60 text-[#FDE68A]';
-                  }
+                  <div className="absolute inset-0 grid grid-cols-10 grid-rows-10">
+                    {Array.from({ length: VILLAGE_SLOT_CAPACITY }, (_, slotIdx) => {
+                      const slot = selectedVillageRegistry?.slots?.[String(slotIdx)];
+                      const plotSectorId = makeVillagePlotId(selectedVillage.id, slotIdx);
+                      const isMine =
+                        plotSectorId === mySectorId || slot?.ownerUid === currentUid;
+                      const isOccupied = Boolean(slot?.ownerUid);
+                      const isSel = selectedSlotIndex === slotIdx;
 
-                  return (
-                    <button
-                      key={slotIdx}
-                      type="button"
-                      onClick={() => setSelectedSlotIndex(slotIdx)}
-                      title={
-                        isMine
-                          ? `ნაკვეთი #${slotIdx + 1} · თქვენი სამფლობელო`
-                          : isOccupied
-                            ? `ნაკვეთი #${slotIdx + 1} · ${slot?.allianceKingdomName || slot?.kingdomName || slot?.ownerName}`
-                            : `ნაკვეთი #${slotIdx + 1} · თავისუფალი`
+                      let overlayClass =
+                        'bg-transparent hover:bg-[#F5D36C]/18 border-[#F5D36C]/20 text-[#F2E9D8]';
+                      if (isMine) {
+                        overlayClass =
+                          'bg-[#0C3547]/62 hover:bg-[#10465E]/72 border-[#38BDF8]/80 text-[#E0F2FE]';
+                      } else if (isOccupied) {
+                        overlayClass =
+                          'bg-[#45270C]/62 hover:bg-[#5B3411]/72 border-[#F59E0B]/75 text-[#FDE68A]';
                       }
-                      className={`min-h-[40px] rounded border flex flex-col items-center justify-center p-1 transition-all cursor-pointer ${bgClass} ${
-                        isSel ? 'ring-2 ring-[#F5D36C] scale-[1.03]' : ''
-                      }`}
-                    >
-                      <span className="font-numeric tabular-nums text-[11px] font-bold leading-none">
-                        #{slotIdx + 1}
-                      </span>
-                      <span className="text-[9px] truncate w-full text-center mt-0.5 opacity-90">
-                        {isMine
-                          ? 'თქვენ'
-                          : isOccupied
-                            ? slot?.ownerName?.slice(0, 6)
-                            : 'თავ.'}
-                      </span>
-                    </button>
-                  );
-                })}
+
+                      return (
+                        <button
+                          key={slotIdx}
+                          type="button"
+                          onClick={() => setSelectedSlotIndex(slotIdx)}
+                          title={
+                            isMine
+                              ? `ნაკვეთი #${slotIdx + 1} · თქვენი სამფლობელო`
+                              : isOccupied
+                                ? `ნაკვეთი #${slotIdx + 1} · ${slot?.allianceKingdomName || slot?.kingdomName || slot?.ownerName}`
+                                : `ნაკვეთი #${slotIdx + 1} · თავისუფალი`
+                          }
+                          className={`relative border-r border-b flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer select-none ${overlayClass} ${
+                            isSel
+                              ? 'ring-2 ring-inset ring-[#F5D36C] bg-[#F5D36C]/22 z-10'
+                              : ''
+                          }`}
+                        >
+                          <span
+                            className="font-numeric tabular-nums text-[9px] sm:text-[10px] font-bold leading-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
+                          >
+                            #{slotIdx + 1}
+                          </span>
+                          {(isMine || isOccupied) && (
+                            <span className="text-[8px] sm:text-[9px] font-semibold truncate max-w-full text-center mt-0.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+                              {isMine ? 'თქვენ' : slot?.ownerName?.slice(0, 5)}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Compact mosaic legend */}
+                <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-[#B8AA92]">
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-3.5 h-1.5 rounded-sm bg-[#2471A3] inline-block" />
+                    მდინარე
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-3.5 h-1.5 rounded-sm bg-[#D6C49E] inline-block" />
+                    ცენტრალური გზა (2x)
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-3.5 h-1 rounded-sm bg-[#AA8964] inline-block" />
+                    სოფლის გზა (1x)
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-3.5 h-1.5 rounded-sm bg-[#9C6635] inline-block" />
+                    ხის ხიდი
+                  </span>
+                </div>
               </div>
             </div>
           ) : (

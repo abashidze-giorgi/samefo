@@ -731,6 +731,13 @@ export interface EstateSaveProof {
   saveSeq: number;
 }
 
+export interface SavedCameraState {
+  gx: number;
+  gy: number;
+  zoom: number;
+  updatedAtMs?: number;
+}
+
 export interface SavedEstateSnapshot {
   sectorId: string;
   regionId: GlobalRegionId;
@@ -752,6 +759,7 @@ export interface SavedEstateSnapshot {
   researchedTechs: string[];
   spawnX: number;
   spawnY: number;
+  lastCamera?: SavedCameraState;
   entities: EntityInstance[];
   savedAtMs: number;
   proof?: EstateSaveProof;

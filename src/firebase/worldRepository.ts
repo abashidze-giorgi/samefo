@@ -29,6 +29,7 @@ import type {
   GlobalSectorRecord,
   PermanentMapElement,
   RoadTier,
+  SavedCameraState,
   SavedEstateSnapshot,
   TerrainType,
   UserProfileDoc,
@@ -57,6 +58,7 @@ const MAIN_MAP_ID = 'main';
 const LIVE_CONFIG_ID = 'live';
 const LOCAL_ESTATE_PREFIX = 'samefo_estate_v8_';
 const LOCAL_SECTOR_PREFIX = 'samefo_my_sector_v8_';
+const LOCAL_CAMERA_PREFIX = 'samefo_cam_v1_';
 const LOCAL_LIVE_CONFIG_KEY = 'samefo_live_config_v13';
 const LOCAL_PROFILE_PREFIX = 'samefo_profile_v1_';
 
@@ -1086,6 +1088,67 @@ export function loadMyClaimedSectorId(uid: string): string | null {
   }
 }
 
+export function sanitizeSavedCamera(raw: unknown): SavedCameraState | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const gx = Number(r.gx);
+  const gy = Number(r.gy);
+  const zoom = Number(r.zoom);
+  if (!Number.isFinite(gx) || !Number.isFinite(gy) || !Number.isFinite(zoom)) {
+    return undefined;
+  }
+  const updatedAtMs = Number(r.updatedAtMs);
+  return {
+    gx: Math.round(gx * 100) / 100,
+    gy: Math.round(gy * 100) / 100,
+    zoom: Math.max(0.15, Math.min(3.5, Math.round(zoom * 1000) / 1000)),
+    ...(Number.isFinite(updatedAtMs) && updatedAtMs > 0
+      ? { updatedAtMs: Math.round(updatedAtMs) }
+      : {}),
+  };
+}
+
+export function saveLocalCameraForSector(
+  sectorId: string,
+  cam: SavedCameraState,
+): void {
+  const clean = sanitizeSavedCamera(cam);
+  if (!clean || !sectorId) return;
+  const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  try {
+    window.localStorage.setItem(
+      `${LOCAL_CAMERA_PREFIX}${safeId}`,
+      JSON.stringify({ ...clean, updatedAtMs: clean.updatedAtMs ?? Date.now() }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadLocalCameraForSector(
+  sectorId: string,
+): SavedCameraState | null {
+  if (!sectorId) return null;
+  const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_CAMERA_PREFIX}${safeId}`);
+    if (!raw) return null;
+    return sanitizeSavedCamera(JSON.parse(raw)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function deleteLocalCameraForSector(sectorId: string): void {
+  if (!sectorId) return;
+  const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  try {
+    window.localStorage.removeItem(`${LOCAL_CAMERA_PREFIX}${safeId}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function saveEstateToBrowser(estate: SavedEstateSnapshot): void {
   const desktop = getDesktopBridge();
   if (desktop) {
@@ -1170,6 +1233,7 @@ export function deleteEstateFromBrowser(sectorId: string): void {
   lastSectorWriteSignature.delete(safeId);
   knownExistingEstates.delete(safeId);
   knownExistingGlobalSectors.delete(safeId);
+  deleteLocalCameraForSector(sectorId);
   const desktop = getDesktopBridge();
   if (desktop && safeId) {
     void desktop.deleteEstateSave(safeId).catch(() => {});
@@ -1665,8 +1729,19 @@ export async function saveEstateToFirestore(
   if (estate.researchedTechs && estate.researchedTechs.length > 0) {
     compactObj.researchedTechs = estate.researchedTechs;
   }
+  const cleanCam = sanitizeSavedCamera(estate.lastCamera);
+  if (cleanCam) {
+    compactObj.lastCamera = {
+      gx: Math.round(cleanCam.gx * 10) / 10,
+      gy: Math.round(cleanCam.gy * 10) / 10,
+      zoom: Math.round(cleanCam.zoom * 100) / 100,
+    };
+  }
 
   const contentSig = JSON.stringify(compactObj);
+  if (cleanCam) {
+    compactObj.lastCamera = cleanCam;
+  }
   if (estate.proof) {
     compactObj.proof = estate.proof;
   }
@@ -1753,7 +1828,7 @@ export async function loadEstateFromFirestore(
   const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const path = `estates/${safeId}`;
   try {
-    const snap = await withCloudTimeout(getDoc(doc(db, 'estates', safeId)), 2400);
+    const snap = await withCloudTimeout(getDoc(doc(db, 'estates', safeId)), 7000);
     if (!snap.exists()) return null;
     knownExistingEstates.add(safeId);
     const d = snap.data();
@@ -1856,6 +1931,9 @@ export async function loadEstateFromFirestore(
         : [],
       spawnX: Number(parsed.spawnX ?? Math.floor(mapW / 2)),
       spawnY: Number(parsed.spawnY ?? Math.floor(mapH / 2)),
+      ...(sanitizeSavedCamera(parsed.lastCamera)
+        ? { lastCamera: sanitizeSavedCamera(parsed.lastCamera) }
+        : {}),
       savedAtMs: Number(d.savedAtMs ?? 0),
       proof: validProof,
     };

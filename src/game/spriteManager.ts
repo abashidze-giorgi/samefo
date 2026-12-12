@@ -547,6 +547,62 @@ function keyWhiteBackgroundAndTrim(
         isBg[i] = 1;
       }
     }
+
+    // Dissolve opaque neutral-gray studio floor cast shadows connected to the white exterior (e.g. behind farm gable)
+    // into a subtle translucent drop-shadow so ground tiles & wheat show cleanly underneath.
+    const isShadow = new Uint8Array(total);
+    const sVisited = new Uint8Array(total);
+    const sQueue = new Int32Array(total);
+    let sHead = 0;
+    let sTail = 0;
+
+    const tryEnqueueShadow = (idx: number) => {
+      if (sVisited[idx] || isBg[idx]) return;
+      sVisited[idx] = 1;
+      const p = idx * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      const lum = (r + g + b) / 3;
+      if (lum >= 186 && lum < 226 && mx - mn <= 11) {
+        isShadow[idx] = 1;
+        sQueue[sTail++] = idx;
+      }
+    };
+
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = y * w + x;
+        if (isBg[idx]) continue;
+        if (isBg[idx - 1] || isBg[idx + 1] || isBg[idx - w] || isBg[idx + w]) {
+          tryEnqueueShadow(idx);
+        }
+      }
+    }
+
+    while (sHead < sTail) {
+      const cur = sQueue[sHead++];
+      const cx = cur % w;
+      const cy = (cur - cx) / w;
+      if (cx > 0) tryEnqueueShadow(cur - 1);
+      if (cx < w - 1) tryEnqueueShadow(cur + 1);
+      if (cy > 0) tryEnqueueShadow(cur - w);
+      if (cy < h - 1) tryEnqueueShadow(cur + w);
+    }
+
+    for (let i = 0; i < total; i++) {
+      if (isShadow[i]) {
+        const p = i * 4;
+        const lum = (data[p] + data[p + 1] + data[p + 2]) / 3;
+        const alpha = Math.max(8, Math.min(44, Math.round((224 - lum) * 1.05)));
+        data[p] = 22;
+        data[p + 1] = 24;
+        data[p + 2] = 14;
+        data[p + 3] = alpha;
+      }
+    }
   }
 
   // Apply transparency to background pixels

@@ -205,36 +205,31 @@ export const DEFAULT_MAP_GENERATION: MapGenerationConfig = {
   },
 };
 
+import {
+  rasterizeSlotContinuousBase,
+  sampleContinuousBiomeTile,
+} from './continuousWorld.ts';
+
 interface CachedTerrainGrid {
   sig: string;
   width: number;
   height: number;
   grid: Uint8Array;
   preBuiltRoadMask: Uint8Array;
+  spawnCenter: { x: number; y: number };
+  raidEntryPoint: { x: number; y: number };
 }
 
 const gridCache = new Map<string, CachedTerrainGrid>();
-const MAX_CACHED_GRIDS = 12;
+const MAX_CACHED_GRIDS = 24;
 
-function hasMajorRiverForLocation(
-  regionId?: GlobalRegionId,
-  sectorId?: string,
-): boolean {
-  if (sectorId) {
-    const ctx = resolveHierarchyContextForSector(sectorId);
-    if (ctx.village) return ctx.village.hasMajorRiver;
+function hashStringDeterministic(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  if (!regionId) return false;
-  return (
-    regionId === 'tbilisi' ||
-    regionId === 'shida_kartli' ||
-    regionId === 'kvemo_kartli' ||
-    regionId === 'samegrelo_zemo_svaneti' ||
-    regionId === 'samegrelo' ||
-    regionId === 'imereti' ||
-    regionId === 'kakheti' ||
-    regionId === 'mtskheta_mtianeti'
-  );
+  return h >>> 0;
 }
 
 function buildGenSignature(
@@ -245,14 +240,13 @@ function buildGenSignature(
   regionId?: GlobalRegionId,
   sectorId?: string,
 ): string {
-  const hasRiver = hasMajorRiverForLocation(regionId, sectorId) ? 'r1' : 'r0';
   return [
-    'v4',
+    'v5',
     width,
     height,
     seed,
     regionId ?? 'adjara',
-    hasRiver,
+    sectorId ?? '',
     gen.starterClearingRadius,
     gen.forestClusters.minCount,
     gen.forestClusters.maxCount,
@@ -279,14 +273,12 @@ function buildGenSignature(
   ].join('|');
 }
 
-export function getSpawnCenter(width: number, height: number): { x: number; y: number } {
-  const margin = Math.max(8, Math.min(20, Math.floor(Math.min(width, height) * 0.18)));
-  return { x: margin, y: margin };
-}
-
-export function getRaidEntryPoint(width: number, height: number): { x: number; y: number } {
-  const margin = Math.max(6, Math.min(14, Math.floor(Math.min(width, height) * 0.12)));
-  return { x: width - margin - 1, y: height - margin - 1 };
+function isOreCode(c: number): boolean {
+  return (
+    c === TERRAIN_TO_CODE.gold_deposit ||
+    c === TERRAIN_TO_CODE.coal_deposit ||
+    c === TERRAIN_TO_CODE.iron_deposit
+  );
 }
 
 function buildOrGetCachedEntry(
@@ -305,15 +297,13 @@ function buildOrGetCachedEntry(
     return existing;
   }
 
-  const grid = new Uint8Array(width * height); // 0 = plain
-  const preBuiltRoadMask = new Uint8Array(width * height); // 1 = initial pre-built dirt road
-  const riverTiles = new Uint8Array(width * height); // 1 = river channel (including beneath bridges)
-  const roadCorridorMask = new Uint8Array(width * height); // 1 = road/bridge + protective shoulder
-  const riverCorridorMask = new Uint8Array(width * height); // 1 = river/bridge + protective bank margin
-  const rng = createRng(effectiveSeed);
-  const region = getRegionById(regionId);
+  const grid = new Uint8Array(width * height); // Step 2 baseline: 0 = plain (grass)
+  const preBuiltRoadMask = new Uint8Array(width * height);
+  const hCtx = resolveHierarchyContextForSector(sectorId);
+  const sectorHash = hashStringDeterministic(sectorId ?? `${regionId ?? 'adjara'}_${effectiveSeed}`);
+  const rng = createRng((effectiveSeed ^ sectorHash) >>> 0);
+  const region = getRegionById(regionId ?? hCtx.region.id);
   const bias = region.biomeBias;
-  const hasRiver = hasMajorRiverForLocation(regionId, sectorId);
 
   const setTile = (x: number, y: number, code: number) => {
     if (x < 0 || y < 0 || x >= width || y >= height) return;
@@ -325,307 +315,77 @@ function buildOrGetCachedEntry(
     return grid[y * width + x];
   };
 
-  const clampX = (x: number) => Math.max(0, Math.min(width - 1, Math.round(x)));
-  const clampY = (y: number) => Math.max(0, Math.min(height - 1, Math.round(y)));
-
-  const spawn = getSpawnCenter(width, height);
-  const raidEntry = getRaidEntryPoint(width, height);
-  const sx = spawn.x;
-  const sy = spawn.y;
-  const clearingR = Math.max(5, Math.min(20, Math.round(cfg.starterClearingRadius || 10)));
-
-  const isInProtectedClearing = (x: number, y: number): boolean => {
-    if (Math.hypot(x - sx, y - sy) <= clearingR) return true;
-    if (Math.hypot(x - raidEntry.x, y - raidEntry.y) <= 7) return true;
-    return false;
-  };
+  // Continuous 10x10 Georgian river & hierarchical road geometry clipped cleanly to this slot
+  const continuous = rasterizeSlotContinuousBase({
+    villageId: hCtx.village.id,
+    slotIndex: hCtx.slotIndex,
+    slotW: width,
+    slotH: height,
+  });
 
   // ---------------------------------------------------------------------------
-  // 1. Major Georgian Mountain River (carved FIRST with smooth natural S-bend)
+  // STEP 1: Rivers FIRST (2 to 10 tiles wide, smooth curves along Georgia rivers)
+  // STEP 2: Everything else is covered with meadow grass (grid initializes to 0 = plain)
   // ---------------------------------------------------------------------------
-  const riverCenterXAtRow = new Int16Array(height).fill(-1);
-  const riverCenterYAtCol = new Int16Array(width).fill(-1);
+  const riverTiles = continuous.riverMask;
+  for (let i = 0; i < width * height; i++) {
+    if (riverTiles[i] === 1) {
+      grid[i] = TERRAIN_TO_CODE.river;
+    }
+  }
 
-  if (hasRiver && width >= 40 && height >= 40) {
-    const jitter = ((effectiveSeed % 13) - 6) * 0.0035;
-    // Control points create an upper N-S reach (clean NW-SE stone bridge)
-    // and a lower gentle E-W oxbow bend (clean NE-SW wooden village bridge).
-    const ctrl: Array<[number, number]> = [
-      [width * (0.74 + jitter), -2],
-      [width * (0.65 + jitter), height * 0.24],
-      [width * (0.62 + jitter), height * 0.44],
-      [width * (0.58 + jitter), height * 0.60],
-      [width * (0.37 - jitter), height * 0.67],
-      [width * (0.28 - jitter), height + 2],
-    ];
+  // ---------------------------------------------------------------------------
+  // STEP 3: Remaining Landscape Features (Hills, Mountains, Forests, Quarries, Ores)
+  //   - First apply seamless continuous 10x10 village macro-biome (hills, forests, peaks)
+  //     respecting rivers and river banks so adjacent slots continue naturally.
+  // ---------------------------------------------------------------------------
+  const slotCol = hCtx.slotIndex % 10;
+  const slotRow = Math.floor(hCtx.slotIndex / 10);
+  const macroSeed = hCtx.village.defaultSeed || effectiveSeed;
+  const macroOx = slotCol * width;
+  const macroOy = slotRow * height;
 
-    const evalCatmull = (p0: number, p1: number, p2: number, p3: number, t: number) => {
-      const t2 = t * t;
-      const t3 = t2 * t;
-      return (
-        0.5 *
-        (2 * p1 +
-          (-p0 + p2) * t +
-          (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
-          (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
-      );
-    };
-
-    const rowSumX = new Float64Array(height);
-    const rowCnt = new Uint16Array(height);
-    const colSumY = new Float64Array(width);
-    const colCnt = new Uint16Array(width);
-
-    const segs = ctrl.length - 1;
-    const samplesPerSeg = Math.max(48, Math.round((width + height) * 0.65));
-    for (let s = 0; s < segs; s++) {
-      const p0 = ctrl[Math.max(0, s - 1)];
-      const p1 = ctrl[s];
-      const p2 = ctrl[s + 1];
-      const p3 = ctrl[Math.min(segs, s + 2)];
-      for (let i = 0; i <= samplesPerSeg; i++) {
-        const t = i / samplesPerSeg;
-        const baseX = evalCatmull(p0[0], p1[0], p2[0], p3[0], t);
-        const baseY = evalCatmull(p0[1], p1[1], p2[1], p3[1], t);
-        // Gentle organic meander ripple
-        const meander = Math.sin((s + t) * 4.4 + (effectiveSeed % 7)) * 1.1;
-        const rx = baseX + meander;
-        const ry = baseY;
-
-        const ryi = Math.round(ry);
-        const rxi = Math.round(rx);
-        if (ryi >= 0 && ryi < height) {
-          rowSumX[ryi] += rx;
-          rowCnt[ryi]++;
-        }
-        if (rxi >= 0 && rxi < width) {
-          colSumY[rxi] += ry;
-          colCnt[rxi]++;
-        }
-
-        // Paint crisp ~3-tile wide continuous channel disk
-        const riverHalfWidth = 1.42;
-        const minX = Math.max(0, Math.floor(rx - 2));
-        const maxX = Math.min(width - 1, Math.ceil(rx + 2));
-        const minY = Math.max(0, Math.floor(ry - 2));
-        const maxY = Math.min(height - 1, Math.ceil(ry + 2));
-        for (let py = minY; py <= maxY; py++) {
-          for (let px = minX; px <= maxX; px++) {
-            if (Math.hypot(px - rx, py - ry) <= riverHalfWidth) {
-              if (
-                Math.hypot(px - sx, py - sy) > clearingR + 4 &&
-                Math.hypot(px - raidEntry.x, py - raidEntry.y) > 8
-              ) {
-                riverTiles[py * width + px] = 1;
-                setTile(px, py, TERRAIN_TO_CODE.river);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if (riverTiles[idx] === 1) continue;
+      const macro = sampleContinuousBiomeTile(macroOx + x, macroOy + y, macroSeed, {
+        forestBias: bias.forestBias,
+        hillBias: bias.hillBias,
+      });
+      if (macro === 'plain') continue;
+      if (macro === 'mountain') {
+        let nearRiver = false;
+        for (let wy = -1; wy <= 1 && !nearRiver; wy++) {
+          for (let wx = -1; wx <= 1; wx++) {
+            const nx = x + wx;
+            const ny = y + wy;
+            if (nx >= 0 && ny >= 0 && nx < width && ny < height) {
+              if (riverTiles[ny * width + nx] === 1) {
+                nearRiver = true;
+                break;
               }
             }
           }
         }
-      }
-    }
-
-    for (let y = 0; y < height; y++) {
-      if (rowCnt[y] > 0) riverCenterXAtRow[y] = Math.round(rowSumX[y] / rowCnt[y]);
-    }
-    for (let x = 0; x < width; x++) {
-      if (colCnt[x] > 0) riverCenterYAtCol[x] = Math.round(colSumY[x] / colCnt[x]);
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // 2. Organic Road Network & Single-Axis Bridges (carved BEFORE resources!)
-  //    Rule: NEVER create a crossroads or junction on or near a bridge.
-  // ---------------------------------------------------------------------------
-  const paintDryRoadSegment = (x0: number, y0: number, x1: number, y1: number) => {
-    const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1) * 2;
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const px = Math.round(x0 + (x1 - x0) * t);
-      const py = Math.round(y0 + (y1 - y0) * t);
-      for (let dy = 0; dy <= 1; dy++) {
-        for (let dx = 0; dx <= 1; dx++) {
-          const rx = px + dx;
-          const ry = py + dy;
-          if (rx < 0 || ry < 0 || rx >= width || ry >= height) continue;
-          if (Math.hypot(rx - sx, ry - sy) < Math.max(4, clearingR - 3)) continue;
-          if (riverTiles[ry * width + rx] === 1) continue;
-          if (getTile(rx, ry) === TERRAIN_TO_CODE.bridge) continue;
-          setTile(rx, ry, TERRAIN_TO_CODE.road_dirt);
-          preBuiltRoadMask[ry * width + rx] = 1;
-        }
-      }
-    }
-  };
-
-  // Straight single-axis river crossing: road runs cleanly straight across the water
-  // along either Grid-X (NW-SE) or Grid-Y (NE-SW) with zero turns or forks near water.
-  // Every initial bridge starts as a narrow 1-lane wooden bridge (`w === 0`), preserving
-  // the full natural river width and leaving clean adjacent lanes for future 2x/3x widening.
-  const paintStraightCrossing = (
-    axis: 'grid_x' | 'grid_y',
-    fixedCoord: number,
-    startCoord: number,
-    endCoord: number,
-  ) => {
-    const lo = Math.min(startCoord, endCoord);
-    const hi = Math.max(startCoord, endCoord);
-    for (let c = lo; c <= hi; c++) {
-      for (let w = 0; w <= 1; w++) {
-        const rx = axis === 'grid_x' ? c : fixedCoord + w;
-        const ry = axis === 'grid_x' ? fixedCoord + w : c;
-        if (rx < 0 || ry < 0 || rx >= width || ry >= height) continue;
-        if (riverTiles[ry * width + rx] === 1) {
-          if (w === 0) {
-            setTile(rx, ry, TERRAIN_TO_CODE.bridge);
-          }
-        } else if (w === 0) {
-          setTile(rx, ry, TERRAIN_TO_CODE.road_dirt);
-          preBuiltRoadMask[ry * width + rx] = 1;
+        if (nearRiver) {
+          grid[idx] = TERRAIN_TO_CODE.hill;
         } else {
-          // Taper 2-wide dry country road cleanly onto the narrow 1-lane bridge abutment
-          const adjRiver =
-            (axis === 'grid_x' &&
-              ((c - 1 >= 0 && riverTiles[ry * width + (c - 1)] === 1) ||
-                (c + 1 < width && riverTiles[ry * width + (c + 1)] === 1))) ||
-            (axis === 'grid_y' &&
-              ((c - 1 >= 0 && riverTiles[(c - 1) * width + rx] === 1) ||
-                (c + 1 < height && riverTiles[(c + 1) * width + rx] === 1)));
-          if (!adjRiver) {
-            setTile(rx, ry, TERRAIN_TO_CODE.road_dirt);
-            preBuiltRoadMask[ry * width + rx] = 1;
-          }
+          grid[idx] = TERRAIN_TO_CODE.mountain;
         }
-      }
-    }
-  };
-
-  const way1X = Math.min(width - 8, sx + clearingR - 1);
-  const way1Y = Math.min(height - 8, sy + clearingR - 1);
-  const endX = Math.max(8, raidEntry.x - 4);
-  const endY = Math.max(8, raidEntry.y - 4);
-
-  if (hasRiver && width >= 40 && height >= 40) {
-    // Upper Main Crossing (Grid-X -> screen NW-SE, Georgian Stone Arched Bridge)
-    const y1 = clampY(Math.max(way1Y + 4, Math.round(height * 0.34)));
-    const riverX1 =
-      riverCenterXAtRow[y1] >= 0 ? riverCenterXAtRow[y1] : Math.round(width * 0.63);
-    const westJuncX = Math.max(way1X + 4, Math.min(riverX1 - 11, Math.round(riverX1 - width * 0.11)));
-    const eastJuncX = Math.min(width - 9, Math.max(riverX1 + 11, Math.round(riverX1 + width * 0.11)));
-
-    // Lower Village Crossing across horizontal river S-bend (Grid-Y -> screen NE-SW, Rustic Wooden Bridge)
-    const x2 = clampX(Math.round(width * 0.47));
-    const riverY2 =
-      riverCenterYAtCol[x2] >= 0 ? riverCenterYAtCol[x2] : Math.round(height * 0.64);
-    const northApproachY = Math.max(way1Y + 12, Math.min(riverY2 - 10, Math.round(riverY2 - height * 0.09)));
-    const southJuncY = Math.min(height - 10, Math.max(riverY2 + 10, Math.round(riverY2 + height * 0.10)));
-
-    // 1) West edge -> Starter clearing -> West Bank Junction A (dry meadow)
-    paintDryRoadSegment(0, way1Y, way1X, way1Y);
-    paintDryRoadSegment(way1X, way1Y, westJuncX, y1);
-
-    // 2) North edge -> joins West Bank Junction A on dry meadow (separate fork well west of river)
-    const northEntryX = clampX(Math.min(westJuncX - 6, Math.round(width * 0.40)));
-    const northBendX = clampX(Math.min(westJuncX - 3, northEntryX + 4));
-    const northBendY = clampY(Math.max(8, y1 - 14));
-    paintDryRoadSegment(northEntryX, 0, northBendX, northBendY);
-    paintDryRoadSegment(northBendX, northBendY, westJuncX, y1);
-
-    // 3) Straight Crossing #1 (Upper Stone Arched Bridge along Grid-X / NW-SE)
-    paintStraightCrossing('grid_x', y1, westJuncX, eastJuncX);
-
-    // 4) East Bank Junction A -> East-North edge AND Raid Frontier (dry eastern meadow)
-    const neEdgeY = clampY(Math.max(10, Math.round(height * 0.22)));
-    paintDryRoadSegment(eastJuncX, y1, width - 1, neEdgeY);
-    const eastMidX = clampX(Math.max(eastJuncX + 4, Math.round(width * 0.80)));
-    const eastMidY = clampY(Math.round(height * 0.60));
-    const eastRaidJuncX = clampX(Math.max(x2 + 18, Math.round(width * 0.72)));
-    const eastRaidJuncY = clampY(Math.min(endY - 2, Math.max(southJuncY + 4, Math.round(height * 0.82))));
-    paintDryRoadSegment(eastJuncX, y1, eastMidX, eastMidY);
-    paintDryRoadSegment(eastMidX, eastMidY, eastRaidJuncX, eastRaidJuncY);
-    paintDryRoadSegment(eastRaidJuncX, eastRaidJuncY, endX, endY);
-    paintDryRoadSegment(endX, endY, width - 1, endY);
-
-    // 5) Lower Village Spur: Starter clearing -> dry meadow -> Straight Crossing #2 (Wooden Bridge along Grid-Y / NE-SW)
-    const westMidX = clampX(Math.round((way1X + x2) * 0.52));
-    const westMidY = clampY(Math.round((way1Y + northApproachY) * 0.54));
-    paintDryRoadSegment(way1X, way1Y, westMidX, westMidY);
-    paintDryRoadSegment(westMidX, westMidY, x2, northApproachY);
-    paintStraightCrossing('grid_y', x2, northApproachY, southJuncY);
-
-    // 6) South Bank Junction -> South edge AND joins East Raid Junction on dry meadow
-    const southEdgeX = clampX(Math.max(x2 - 4, Math.round(width * 0.44)));
-    paintDryRoadSegment(x2, southJuncY, southEdgeX, height - 1);
-    paintDryRoadSegment(x2, southJuncY, eastRaidJuncX, eastRaidJuncY);
-  } else {
-    // Non-river regions: organic staggered dry-land forks (never a rigid center X)
-    const fork1X = clampX(Math.round(width * 0.42));
-    const fork1Y = clampY(Math.round(height * 0.36));
-    const fork2X = clampX(Math.round(width * 0.62));
-    const fork2Y = clampY(Math.round(height * 0.64));
-
-    paintDryRoadSegment(0, way1Y, way1X, way1Y);
-    paintDryRoadSegment(way1X, way1Y, fork1X, fork1Y);
-    paintDryRoadSegment(fork1X, fork1Y, fork2X, fork2Y);
-    paintDryRoadSegment(fork2X, fork2Y, endX, endY);
-    paintDryRoadSegment(endX, endY, width - 1, endY);
-
-    // Separate North & South trade branches meeting at different forks
-    paintDryRoadSegment(clampX(width * 0.46), 0, fork1X, fork1Y);
-    paintDryRoadSegment(clampX(width * 0.24), height - 1, fork2X, fork2Y);
-  }
-
-  // Clear inner spawn & raid centers so buildings spawn on open meadow
-  for (let y = Math.max(0, sy - (clearingR - 3)); y <= Math.min(height - 1, sy + (clearingR - 3)); y++) {
-    for (let x = Math.max(0, sx - (clearingR - 3)); x <= Math.min(width - 1, sx + (clearingR - 3)); x++) {
-      if (Math.hypot(x - sx, y - sy) <= clearingR - 3.5) {
-        setTile(x, y, 0);
-        preBuiltRoadMask[y * width + x] = 0;
+      } else if (macro === 'forest') {
+        grid[idx] = TERRAIN_TO_CODE.forest;
+      } else if (macro === 'hill') {
+        grid[idx] = TERRAIN_TO_CODE.hill;
       }
     }
   }
-
-  // Build strict protective corridor masks so NO resource or mountain ever overlaps roads or rivers
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const code = getTile(x, y);
-      if (code === TERRAIN_TO_CODE.road_dirt || code === TERRAIN_TO_CODE.bridge) {
-        const pad = code === TERRAIN_TO_CODE.bridge ? 2 : 1;
-        for (let dy = -pad; dy <= pad; dy++) {
-          for (let dx = -pad; dx <= pad; dx++) {
-            const nx = x + dx;
-            const ny = y + dy;
-            if (nx >= 0 && ny >= 0 && nx < width && ny < height) {
-              roadCorridorMask[ny * width + nx] = 1;
-            }
-          }
-        }
-      }
-      if (riverTiles[y * width + x] === 1 || code === TERRAIN_TO_CODE.bridge) {
-        for (let dy = -2; dy <= 2; dy++) {
-          for (let dx = -2; dx <= 2; dx++) {
-            const nx = x + dx;
-            const ny = y + dy;
-            if (nx >= 0 && ny >= 0 && nx < width && ny < height) {
-              riverCorridorMask[ny * width + nx] = 1;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // 3. Natural Features & Resources (strictly respecting road & river corridors)
-  // ---------------------------------------------------------------------------
   const growCluster = (
     startX: number,
     startY: number,
     targetSize: number,
     code: number,
     avoidNonPlain: boolean,
-    avoidRoadCorridor: boolean,
-    avoidRiverCorridor: boolean,
   ) => {
     const frontier: Array<[number, number]> = [[startX, startY]];
     const visited = new Set<string>([`${startX},${startY}`]);
@@ -635,15 +395,10 @@ function buildOrGetCachedEntry(
       const idx = Math.floor(rng() * frontier.length);
       const [cx, cy] = frontier.splice(idx, 1)[0];
       if (cx < 2 || cy < 2 || cx >= width - 2 || cy >= height - 2) continue;
-      if (isInProtectedClearing(cx, cy)) continue;
       const cellIdx = cy * width + cx;
       if (riverTiles[cellIdx] === 1) continue;
-      if (avoidRoadCorridor && roadCorridorMask[cellIdx] === 1) continue;
-      if (avoidRiverCorridor && riverCorridorMask[cellIdx] === 1) continue;
       const cur = getTile(cx, cy);
-      if (cur === TERRAIN_TO_CODE.road_dirt || cur === TERRAIN_TO_CODE.bridge || cur === TERRAIN_TO_CODE.river) {
-        continue;
-      }
+      if (cur === TERRAIN_TO_CODE.river) continue;
       if (avoidNonPlain && cur !== 0) continue;
 
       setTile(cx, cy, code);
@@ -669,24 +424,18 @@ function buildOrGetCachedEntry(
 
   const place2x2Deposit = (px: number, py: number, code: number): boolean => {
     if (px < 3 || py < 3 || px >= width - 4 || py >= height - 4) return false;
-    for (let dy = -2; dy <= 3; dy++) {
-      for (let dx = -2; dx <= 3; dx++) {
+    for (let dy = -1; dy <= 2; dy++) {
+      for (let dx = -1; dx <= 2; dx++) {
         const cx = px + dx;
         const cy = py + dy;
-        if (isInProtectedClearing(cx, cy)) return false;
         const cIdx = cy * width + cx;
-        // Strict clearance: never place any ore on or touching roads, rivers, or bridges
-        if (
-          dx >= -1 &&
-          dx <= 2 &&
-          dy >= -1 &&
-          dy <= 2 &&
-          (roadCorridorMask[cIdx] === 1 || riverCorridorMask[cIdx] === 1)
-        ) {
+        if (riverTiles[cIdx] === 1) return false;
+        const existingCode = getTile(cx, cy);
+        if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) {
+          if (existingCode >= 3) return false;
+        } else if (isOreCode(existingCode)) {
           return false;
         }
-        const existingCode = getTile(cx, cy);
-        if (existingCode >= 3) return false;
       }
     }
     setTile(px, py, code);
@@ -702,7 +451,7 @@ function buildOrGetCachedEntry(
     return Math.max(1, Math.round(raw * biomeMult * Math.sqrt(areaScale)));
   };
 
-  // 3.1 Hills (walkable elevated terrain, never overwriting river/road/bridge)
+  // 3.1 Hills
   const hillCount = scaledCount(
     cfg.hillClusters.minCount,
     cfg.hillClusters.maxCount,
@@ -712,10 +461,10 @@ function buildOrGetCachedEntry(
     const cx = randInt(rng, 4, width - 5);
     const cy = randInt(rng, 4, height - 5);
     const sz = randInt(rng, cfg.hillClusters.minSize, cfg.hillClusters.maxSize);
-    growCluster(cx, cy, sz, TERRAIN_TO_CODE.hill, false, true, true);
+    growCluster(cx, cy, sz, TERRAIN_TO_CODE.hill, false);
   }
 
-  // 3.2 Rocky Limestone Mountain Ridges (impassable cliffs, strictly clear of rivers & roads)
+  // 3.2 Rocky Limestone Mountain Ridges (kept 1 tile clear of rivers so tall cliff sprites don't overlap water)
   const mtnCfg = cfg.mountainClusters ?? DEFAULT_MAP_GENERATION.mountainClusters;
   const growMountainRidge = (startX: number, startY: number, targetSize: number) => {
     const axis = rng() < 0.5 ? 0 : 1;
@@ -727,22 +476,18 @@ function buildOrGetCachedEntry(
       const idx = Math.floor(rng() * frontier.length);
       const [cx, cy] = frontier.splice(idx, 1)[0];
       if (cx < 3 || cy < 3 || cx >= width - 3 || cy >= height - 3) continue;
-      if (Math.hypot(cx - sx, cy - sy) <= clearingR + 4) continue;
-      if (Math.hypot(cx - raidEntry.x, cy - raidEntry.y) <= 9) continue;
-      const cIdx = cy * width + cx;
-      if (roadCorridorMask[cIdx] === 1 || riverCorridorMask[cIdx] === 1) continue;
-      // Extra 1-tile cliff setback from water so tall cliff sprites never overlap riverbanks
-      let nearWaterOrRoad = false;
-      for (let wy = -1; wy <= 1 && !nearWaterOrRoad; wy++) {
+      if (riverTiles[cy * width + cx] === 1) continue;
+
+      let nearRiver = false;
+      for (let wy = -1; wy <= 1 && !nearRiver; wy++) {
         for (let wx = -1; wx <= 1; wx++) {
-          const nIdx = (cy + wy) * width + (cx + wx);
-          if (riverCorridorMask[nIdx] === 1 || roadCorridorMask[nIdx] === 1) {
-            nearWaterOrRoad = true;
+          if (riverTiles[(cy + wy) * width + (cx + wx)] === 1) {
+            nearRiver = true;
             break;
           }
         }
       }
-      if (nearWaterOrRoad) continue;
+      if (nearRiver) continue;
 
       setTile(cx, cy, TERRAIN_TO_CODE.mountain);
       placed++;
@@ -785,17 +530,9 @@ function buildOrGetCachedEntry(
       const sz = randInt(rng, mtnCfg.minSize, mtnCfg.maxSize);
       growMountainRidge(cx, cy, sz);
     }
-    // Scenic limestone escarpment framing the starter valley (strictly outside roads/clearing)
-    const scenicMx = Math.min(width - 8, sx + clearingR + 6);
-    const scenicMy = Math.max(5, sy - Math.floor(clearingR * 0.6));
-    growMountainRidge(
-      scenicMx,
-      scenicMy,
-      Math.max(10, Math.min(18, Math.round((mtnCfg.minSize + mtnCfg.maxSize) * 0.5))),
-    );
   }
 
-  // 3.3 Forests (never growing on roads or riverbanks)
+  // 3.3 Forests
   const forestCount = scaledCount(
     cfg.forestClusters.minCount,
     cfg.forestClusters.maxCount,
@@ -805,10 +542,10 @@ function buildOrGetCachedEntry(
     const cx = randInt(rng, 3, width - 4);
     const cy = randInt(rng, 3, height - 4);
     const sz = randInt(rng, cfg.forestClusters.minSize, cfg.forestClusters.maxSize);
-    growCluster(cx, cy, sz, TERRAIN_TO_CODE.forest, true, true, true);
+    growCluster(cx, cy, sz, TERRAIN_TO_CODE.forest, true);
   }
 
-  // 3.4 Stone Quarries (never growing on roads or riverbanks)
+  // 3.4 Stone Quarries
   const quarryCount = scaledCount(
     cfg.quarryClusters.minCount,
     cfg.quarryClusters.maxCount,
@@ -818,14 +555,14 @@ function buildOrGetCachedEntry(
     const cx = randInt(rng, 4, width - 5);
     const cy = randInt(rng, 4, height - 5);
     const sz = randInt(rng, cfg.quarryClusters.minSize, cfg.quarryClusters.maxSize);
-    growCluster(cx, cy, sz, TERRAIN_TO_CODE.quarry, true, true, true);
+    growCluster(cx, cy, sz, TERRAIN_TO_CODE.quarry, true);
   }
 
-  // 3.5 Ore Deposits (strictly 2x2 = 4 tiles, never touching roads, rivers, bridges, or mountains)
+  // 3.5 Ore Deposits (strictly 2x2)
   const placeOreGroup = (minC: number, maxC: number, code: number) => {
-    const target = scaledCount(minC, maxC, bias.oreBias);
+    const target = Math.max(2, scaledCount(minC, maxC, bias.oreBias));
     let placed = 0;
-    for (let attempt = 0; attempt < target * 28 && placed < target; attempt++) {
+    for (let attempt = 0; attempt < target * 32 && placed < target; attempt++) {
       const px = randInt(rng, 5, width - 7);
       const py = randInt(rng, 5, height - 7);
       if (place2x2Deposit(px, py, code)) {
@@ -837,106 +574,214 @@ function buildOrGetCachedEntry(
   placeOreGroup(cfg.ironDeposits.minCount, cfg.ironDeposits.maxCount, TERRAIN_TO_CODE.iron_deposit);
   placeOreGroup(cfg.coalDeposits.minCount, cfg.coalDeposits.maxCount, TERRAIN_TO_CODE.coal_deposit);
 
-  // 3.6 Guaranteed balanced starter cluster right outside owner's spawn clearing (clear of roads!)
-  const ring = clearingR + 2;
+  // ---------------------------------------------------------------------------
+  // STEP 4: Roads & Initially Wooden Bridges LAST
+  //   - Wherever ANY road passes, erase any landscape feature underneath (stone, trees, mountains, ores).
+  //   - If a road meets a river, place a bridge (all initial bridges start wooden).
+  //   - Village roads = 1 tile wide (road_dirt), Bridges = 1 tile wide.
+  //   - Central roads (12 regions -> municipalities -> between villages) = 2 tiles wide (road_cobble), Bridges = 2 tiles wide.
+  // ---------------------------------------------------------------------------
+  const clearClippedOreCluster = (rx: number, ry: number, oreCode: number) => {
+    const stack: Array<[number, number]> = [[rx, ry]];
+    while (stack.length > 0) {
+      const [cx, cy] = stack.pop()!;
+      if (cx < 0 || cy < 0 || cx >= width || cy >= height) continue;
+      if (getTile(cx, cy) !== oreCode) continue;
+      setTile(cx, cy, TERRAIN_TO_CODE.plain);
+      stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
+    }
+  };
 
-  growCluster(
-    Math.min(width - 5, sx + ring),
-    Math.max(3, sy - Math.floor(clearingR * 0.45)),
-    Math.max(8, Math.min(18, cfg.forestClusters.minSize)),
-    TERRAIN_TO_CODE.forest,
-    true,
-    true,
-    true,
-  );
-  growCluster(
-    Math.max(3, sx - Math.floor(clearingR * 0.45)),
-    Math.min(height - 5, sy + ring + 3),
-    Math.max(4, Math.min(7, cfg.quarryClusters.minSize)),
-    TERRAIN_TO_CODE.quarry,
-    true,
-    true,
-    true,
-  );
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const isCentral = continuous.centralRoadMask[idx] === 1;
+      const isVillage = continuous.villageRoadMask[idx] === 1;
+      if (!isCentral && !isVillage) continue;
 
-  const isOreCode = (c: number) =>
-    c === TERRAIN_TO_CODE.gold_deposit ||
-    c === TERRAIN_TO_CODE.coal_deposit ||
-    c === TERRAIN_TO_CODE.iron_deposit;
+      if (riverTiles[idx] === 1) {
+        // Road meets river -> wooden bridge (extractInitialBridgesFromGrid reads contiguous bridge widths 1 or 2)
+        setTile(x, y, TERRAIN_TO_CODE.bridge);
+      } else {
+        // Clear any landscape feature underneath (if an ore deposit is intersected, clear all its 2x2 tiles cleanly)
+        const existing = getTile(x, y);
+        if (isOreCode(existing)) {
+          clearClippedOreCluster(x, y, existing);
+        }
+        setTile(
+          x,
+          y,
+          isCentral ? TERRAIN_TO_CODE.road_cobble : TERRAIN_TO_CODE.road_dirt,
+        );
+        preBuiltRoadMask[idx] = 1;
+      }
+    }
+  }
 
-  const canForce2x2At = (cx: number, cy: number): boolean => {
-    if (cx < 3 || cy < 3 || cx >= width - 4 || cy >= height - 4) return false;
-    for (let dy = -1; dy <= 2; dy++) {
-      for (let dx = -1; dx <= 2; dx++) {
+  // Guarantee at least 1 each of gold, iron, coal on untouched valid 2x2 land if roads clipped rare ores
+  const ensureOreType = (code: number) => {
+    let foundCount = 0;
+    for (let i = 0; i < grid.length; i++) {
+      if (grid[i] === code) foundCount++;
+    }
+    if (foundCount >= 4) return;
+    for (let attempt = 0; attempt < 180; attempt++) {
+      const px = randInt(rng, 5, width - 7);
+      const py = randInt(rng, 5, height - 7);
+      let ok = true;
+      for (let dy = -1; dy <= 2 && ok; dy++) {
+        for (let dx = -1; dx <= 2; dx++) {
+          const tx = px + dx;
+          const ty = py + dy;
+          const tIdx = ty * width + tx;
+          if (
+            riverTiles[tIdx] === 1 ||
+            continuous.centralRoadMask[tIdx] === 1 ||
+            continuous.villageRoadMask[tIdx] === 1
+          ) {
+            ok = false;
+            break;
+          }
+          const c = getTile(tx, ty);
+          if (c !== TERRAIN_TO_CODE.plain && c !== TERRAIN_TO_CODE.hill) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      if (ok) {
+        setTile(px, py, code);
+        setTile(px + 1, py, code);
+        setTile(px, py + 1, code);
+        setTile(px + 1, py + 1, code);
+        return;
+      }
+    }
+  };
+  ensureOreType(TERRAIN_TO_CODE.coal_deposit);
+  ensureOreType(TERRAIN_TO_CODE.iron_deposit);
+  ensureOreType(TERRAIN_TO_CODE.gold_deposit);
+
+  // ---------------------------------------------------------------------------
+  // STEP 5 & 6: Random Player Spawn & Raid Entry strictly on open Meadow ('plain')
+  // ---------------------------------------------------------------------------
+  const isPurePlainNeighborhood = (cx: number, cy: number, r: number): boolean => {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
         const tx = cx + dx;
         const ty = cy + dy;
-        const tIdx = ty * width + tx;
-        if (roadCorridorMask[tIdx] === 1 || riverCorridorMask[tIdx] === 1) {
-          return false;
-        }
-        const cur = getTile(tx, ty);
-        if (
-          cur === TERRAIN_TO_CODE.river ||
-          cur === TERRAIN_TO_CODE.bridge ||
-          cur === TERRAIN_TO_CODE.road_dirt ||
-          cur === TERRAIN_TO_CODE.mountain ||
-          isOreCode(cur)
-        ) {
-          return false;
-        }
+        if (tx < 2 || ty < 2 || tx >= width - 2 || ty >= height - 2) return false;
+        if (getTile(tx, ty) !== TERRAIN_TO_CODE.plain) return false;
       }
     }
     return true;
   };
 
-  const force2x2 = (px: number, py: number, code: number) => {
-    const baseX = Math.max(3, Math.min(width - 5, px));
-    const baseY = Math.max(3, Math.min(height - 5, py));
-    let chosenX = baseX;
-    let chosenY = baseY;
-    let found = canForce2x2At(baseX, baseY);
-    for (let r = 1; !found && r <= 18; r++) {
-      for (let dy = -r; !found && dy <= r; dy++) {
-        for (let dx = -r; !found && dx <= r; dx++) {
-          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-          const tx = baseX + dx;
-          const ty = baseY + dy;
-          if (canForce2x2At(tx, ty)) {
-            chosenX = tx;
-            chosenY = ty;
-            found = true;
-          }
-        }
+  let spawnCenter: { x: number; y: number } | null = null;
+  const marginX = Math.max(8, Math.min(18, Math.floor(width * 0.14)));
+  const marginY = Math.max(8, Math.min(18, Math.floor(height * 0.14)));
+
+  // Randomized meadow search across the whole sector (not fixed corner!)
+  for (let attempt = 0; attempt < 420; attempt++) {
+    const cx = randInt(rng, marginX, Math.max(marginX, width - marginX - 1));
+    const cy = randInt(rng, marginY, Math.max(marginY, height - marginY - 1));
+    if (isPurePlainNeighborhood(cx, cy, 3)) {
+      spawnCenter = { x: cx, y: cy };
+      break;
+    }
+  }
+  if (!spawnCenter) {
+    for (let attempt = 0; attempt < 420; attempt++) {
+      const cx = randInt(rng, 4, Math.max(4, width - 5));
+      const cy = randInt(rng, 4, Math.max(4, height - 5));
+      if (isPurePlainNeighborhood(cx, cy, 1)) {
+        spawnCenter = { x: cx, y: cy };
+        break;
       }
     }
-    if (!found) return;
-    setTile(chosenX, chosenY, code);
-    setTile(chosenX + 1, chosenY, code);
-    setTile(chosenX, chosenY + 1, code);
-    setTile(chosenX + 1, chosenY + 1, code);
-  };
-  force2x2(sx + ring + 2, sy - 2, TERRAIN_TO_CODE.coal_deposit);
-  force2x2(sx + 3, sy + ring + 4, TERRAIN_TO_CODE.iron_deposit);
-  force2x2(sx + ring + 4, sy + ring + 4, TERRAIN_TO_CODE.gold_deposit);
-
-  // Clean raid clearing without touching prebuilt roads/bridges
-  for (let y = Math.max(0, raidEntry.y - 4); y <= Math.min(height - 1, raidEntry.y + 4); y++) {
-    for (let x = Math.max(0, raidEntry.x - 4); x <= Math.min(width - 1, raidEntry.x + 4); x++) {
-      if (Math.hypot(x - raidEntry.x, y - raidEntry.y) <= 3.8) {
-        if (getTile(x, y) !== TERRAIN_TO_CODE.road_dirt && getTile(x, y) !== TERRAIN_TO_CODE.bridge) {
-          setTile(x, y, 0);
+  }
+  if (!spawnCenter) {
+    outer: for (let y = 3; y < height - 3; y++) {
+      for (let x = 3; x < width - 3; x++) {
+        if (getTile(x, y) === TERRAIN_TO_CODE.plain) {
+          spawnCenter = { x, y };
+          break outer;
         }
       }
     }
   }
+  if (!spawnCenter) {
+    spawnCenter = { x: Math.floor(width * 0.5), y: Math.floor(height * 0.5) };
+  }
 
-  const entry: CachedTerrainGrid = { sig, width, height, grid, preBuiltRoadMask };
+  let raidEntryPoint: { x: number; y: number } | null = null;
+  const minRaidDist = Math.max(12, Math.floor(Math.min(width, height) * 0.38));
+  for (let attempt = 0; attempt < 360; attempt++) {
+    const cx = randInt(rng, 5, Math.max(5, width - 6));
+    const cy = randInt(rng, 5, Math.max(5, height - 6));
+    if (Math.hypot(cx - spawnCenter.x, cy - spawnCenter.y) < minRaidDist) continue;
+    if (isPurePlainNeighborhood(cx, cy, 2)) {
+      raidEntryPoint = { x: cx, y: cy };
+      break;
+    }
+  }
+  if (!raidEntryPoint) {
+    let bestDist = -1;
+    for (let y = 4; y < height - 4; y += 2) {
+      for (let x = 4; x < width - 4; x += 2) {
+        if (getTile(x, y) !== TERRAIN_TO_CODE.plain) continue;
+        const d = Math.hypot(x - spawnCenter.x, y - spawnCenter.y);
+        if (d > bestDist) {
+          bestDist = d;
+          raidEntryPoint = { x, y };
+        }
+      }
+    }
+  }
+  if (!raidEntryPoint) {
+    raidEntryPoint = {
+      x: Math.max(4, width - spawnCenter.x - 1),
+      y: Math.max(4, height - spawnCenter.y - 1),
+    };
+  }
+
+  const entry: CachedTerrainGrid = {
+    sig,
+    width,
+    height,
+    grid,
+    preBuiltRoadMask,
+    spawnCenter,
+    raidEntryPoint,
+  };
   if (gridCache.size >= MAX_CACHED_GRIDS) {
     const oldestKey = gridCache.keys().next().value;
     if (oldestKey) gridCache.delete(oldestKey);
   }
   gridCache.set(sig, entry);
   return entry;
+}
+
+export function getSpawnCenter(
+  width: number,
+  height: number,
+  seed?: number,
+  genConfig?: MapGenerationConfig,
+  regionId?: GlobalRegionId,
+  sectorId?: string,
+): { x: number; y: number } {
+  return buildOrGetCachedEntry(width, height, seed, genConfig, regionId, sectorId).spawnCenter;
+}
+
+export function getRaidEntryPoint(
+  width: number,
+  height: number,
+  seed?: number,
+  genConfig?: MapGenerationConfig,
+  regionId?: GlobalRegionId,
+  sectorId?: string,
+): { x: number; y: number } {
+  return buildOrGetCachedEntry(width, height, seed, genConfig, regionId, sectorId).raidEntryPoint;
 }
 
 export function getBaseTerrainGrid(

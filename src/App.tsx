@@ -18,6 +18,7 @@ import {
   claimVillagePlotInFirestore,
   createAllianceInFirestore,
   deleteEstateFromBrowser,
+  deleteLocalCameraForSector,
   deletePermanentElementFromFirestore,
   ensureWorldMapExists,
   joinAllianceInFirestore,
@@ -28,6 +29,7 @@ import {
   loadEstateFromFirestore,
   loadEstateFromLocalDisk,
   loadLiveGameConfigFromFirestore,
+  loadLocalCameraForSector,
   loadLocalLiveGameConfig,
   loadLocalUserProfile,
   loadMyClaimedSectorId,
@@ -36,9 +38,11 @@ import {
   pickRandomAvailableVillageAndPlot,
   purgeLegacyEnemyElementsFromFirestore,
   releasePlayerOldLocationsInFirestore,
+  sanitizeSavedCamera,
   saveEstateToBrowser,
   saveEstateToFirestore,
   saveLiveGameConfigToFirestore,
+  saveLocalCameraForSector,
   saveMyClaimedSectorId,
   savePermanentElementToFirestore,
   setUserHomeSectorInFirestore,
@@ -59,6 +63,7 @@ import type {
   GlobalSectorRecord,
   PermanentMapElement,
   RoadTier,
+  SavedCameraState,
   SavedEstateSnapshot,
   ServerMessage,
   UserProfileDoc,
@@ -246,10 +251,14 @@ export default function App() {
 
   const [mySectorId, setMySectorId] = useState<string | null>(null);
   const [activeSectorId, setActiveSectorId] = useState<string>(DEFAULT_SECTOR_ID);
+  const activeSectorIdRef = useRef(activeSectorId);
+  activeSectorIdRef.current = activeSectorId;
   const [globalSectors, setGlobalSectors] = useState<
     Record<string, GlobalSectorRecord>
   >({});
   const [isRaiding, setIsRaiding] = useState(false);
+  const isRaidingRef = useRef(isRaiding);
+  isRaidingRef.current = isRaiding;
   const [raidAlert, setRaidAlert] = useState<{
     sectorId: string;
     attackerName: string;
@@ -284,6 +293,7 @@ export default function App() {
   const [focusTarget, setFocusTarget] = useState<{
     x: number;
     y: number;
+    zoom?: number;
     seq: number;
   } | null>(null);
 
@@ -312,6 +322,14 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const centeredOnceRef = useRef(false);
+  const restoredCameraSectorRef = useRef<string | null>(null);
+  const pendingRestoreCamBySectorRef = useRef<Map<string, SavedCameraState>>(
+    new Map(),
+  );
+  const liveCameraRef = useRef<SavedCameraState | null>(null);
+  const lastLocalCamSaveMsRef = useRef<number>(0);
+  const lastProgressedCloudSigRef = useRef<string>('');
+  const pendingFreshClaimCloudSyncRef = useRef<string | null>(null);
   const snapshotRef = useRef<WorldSnapshot>(snapshot);
   snapshotRef.current = snapshot;
   const lastCloudSaveMsRef = useRef<number>(0);
@@ -523,10 +541,47 @@ export default function App() {
   }, []);
 
   // Pick newest server-signed estate between Hard Disk / Browser localStorage & Firestore
+  // and remember newest camera coordinates across local & cloud devices.
   const loadBestSavedEstate = useCallback(
     async (sectorId: string): Promise<SavedEstateSnapshot | null> => {
-      const local = await loadEstateFromLocalDisk(sectorId);
-      const cloud = await loadEstateFromFirestore(sectorId);
+      const [local, cloud] = await Promise.all([
+        loadEstateFromLocalDisk(sectorId),
+        loadEstateFromFirestore(sectorId),
+      ]);
+      const localCam = loadLocalCameraForSector(sectorId);
+      const estateCamCandidates: Array<{ cam: SavedCameraState; ts: number }> = [];
+      if (localCam) {
+        estateCamCandidates.push({
+          cam: localCam,
+          ts: localCam.updatedAtMs ?? local?.savedAtMs ?? 0,
+        });
+      }
+      if (local?.lastCamera) {
+        const clean = sanitizeSavedCamera(local.lastCamera);
+        if (clean) {
+          estateCamCandidates.push({
+            cam: clean,
+            ts: clean.updatedAtMs ?? local.savedAtMs ?? 0,
+          });
+        }
+      }
+      if (cloud?.lastCamera) {
+        const clean = sanitizeSavedCamera(cloud.lastCamera);
+        if (clean) {
+          estateCamCandidates.push({
+            cam: clean,
+            ts: clean.updatedAtMs ?? cloud.savedAtMs ?? 0,
+          });
+        }
+      }
+      if (estateCamCandidates.length > 0) {
+        estateCamCandidates.sort((a, b) => b.ts - a.ts);
+        pendingRestoreCamBySectorRef.current.set(
+          sectorId,
+          estateCamCandidates[0].cam,
+        );
+      }
+
       if (local && cloud) {
         const localSigned = Boolean(local.proof?.sig);
         const cloudSigned = Boolean(cloud.proof?.sig);
@@ -609,11 +664,11 @@ export default function App() {
       if (mySectorId && snap.sectorId !== mySectorId) return;
       if (snap.estateOwnerUid && snap.estateOwnerUid !== user.uid) return;
 
-      const saved = opts?.synchronous
+      const rawSaved = opts?.synchronous
         ? getMatchingCachedSignedEstate(snap.sectorId, user.uid)
         : await requestSignedEstateFromServer();
 
-      if (!saved) {
+      if (!rawSaved) {
         if (opts?.notify) {
           showToast(
             'სერვერული ხელმოწერის მიღება ვერ მოხერხდა — სცადეთ თავიდან.',
@@ -622,6 +677,18 @@ export default function App() {
         }
         return;
       }
+
+      const activeCam =
+        liveCameraRef.current ?? loadLocalCameraForSector(rawSaved.sectorId);
+      const saved: SavedEstateSnapshot = activeCam
+        ? {
+            ...rawSaved,
+            lastCamera: {
+              ...activeCam,
+              updatedAtMs: activeCam.updatedAtMs ?? Date.now(),
+            },
+          }
+        : rawSaved;
 
       saveEstateToBrowser(saved);
 
@@ -715,29 +782,37 @@ export default function App() {
         setRaidAlert(null);
         latestSignedEstateRef.current = null;
         centeredOnceRef.current = false;
+        restoredCameraSectorRef.current = null;
+        pendingRestoreCamBySectorRef.current.clear();
+        liveCameraRef.current = null;
       }
     });
     return unsub;
   }, []);
 
-  // Periodic auto-save to Browser localStorage every 8s (cloud sync runs every 15 min, on explicit save,
-  // sector switch, or when hiding/leaving the app with a 60s cooldown to minimize Firestore write units)
+  // Periodic local save every 5s + reliable cloud sync every 45s (and immediately on structural changes / tab exit)
   useEffect(() => {
     if (!user || screen !== 'world' || isRaiding) return;
-    const CLOUD_AUTOSAVE_INTERVAL_MS = 900_000;
-    const EXIT_SAVE_COOLDOWN_MS = 60_000;
+    const CLOUD_AUTOSAVE_INTERVAL_MS = 45_000;
+    const EXIT_SAVE_COOLDOWN_MS = 4_000;
 
-    // Warm up an initial server-signed snapshot quickly so abrupt tab close also has a valid signed cache
+    // Warm up an initial server-signed snapshot (and sync fresh claims to Firestore right away)
     const warmupTimer = window.setTimeout(() => {
-      void persistOwnEstate({ toCloud: false, notify: false });
-    }, 2_000);
+      const shouldInitialCloudSync =
+        pendingFreshClaimCloudSyncRef.current === activeSectorId ||
+        lastCloudSaveMsRef.current === 0;
+      if (shouldInitialCloudSync) {
+        pendingFreshClaimCloudSyncRef.current = null;
+      }
+      void persistOwnEstate({ toCloud: shouldInitialCloudSync, notify: false });
+    }, 1_600);
 
     const localTimer = window.setInterval(() => {
       const now = Date.now();
       const shouldSyncCloud =
         now - lastCloudSaveMsRef.current >= CLOUD_AUTOSAVE_INTERVAL_MS;
       void persistOwnEstate({ toCloud: shouldSyncCloud, notify: false });
-    }, 8_000);
+    }, 5_000);
 
     const flushOnLeave = () => {
       const now = Date.now();
@@ -765,7 +840,51 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', flushOnLeave);
     };
-  }, [user, screen, isRaiding, persistOwnEstate]);
+  }, [user, screen, isRaiding, activeSectorId, persistOwnEstate]);
+
+  // Fast debounced cloud sync whenever structural progression changes (buildings, units, bridges, techs, roads)
+  const structuralProgressSig = useMemo(() => {
+    if (!user || isRaiding || !snapshot.sectorId) return '';
+    if (snapshot.estateOwnerUid && snapshot.estateOwnerUid !== user.uid) return '';
+    let buildings = 0;
+    let units = 0;
+    for (const ent of Object.values(snapshot.entities)) {
+      if (ent.ownerUid !== user.uid) continue;
+      if (ent.entityType === 'building') {
+        buildings += ent.completed ? 10 : 1;
+      } else {
+        units++;
+      }
+    }
+    const me = snapshot.players[user.uid];
+    const techLen = me?.researchedTechs?.length ?? 0;
+    const bridgeLen = snapshot.bridges?.length ?? 0;
+    const terrainLen = Object.keys(snapshot.terrainOverrides ?? {}).length;
+    return `${snapshot.sectorId}|${buildings}|${units}|${techLen}|${bridgeLen}|${terrainLen}`;
+  }, [
+    user,
+    isRaiding,
+    snapshot.sectorId,
+    snapshot.estateOwnerUid,
+    snapshot.entities,
+    snapshot.players,
+    snapshot.bridges,
+    snapshot.terrainOverrides,
+  ]);
+
+  useEffect(() => {
+    if (!user || screen !== 'world' || isRaiding || !structuralProgressSig) return;
+    if (!lastProgressedCloudSigRef.current) {
+      lastProgressedCloudSigRef.current = structuralProgressSig;
+      return;
+    }
+    if (structuralProgressSig === lastProgressedCloudSigRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastProgressedCloudSigRef.current = structuralProgressSig;
+      void persistOwnEstate({ toCloud: true, notify: false });
+    }, 6_000);
+    return () => window.clearTimeout(timer);
+  }, [user, screen, isRaiding, structuralProgressSig, persistOwnEstate]);
 
   // Real-time Multiplayer WebSocket + Dual Persistence Bootstrap on Auth
   useEffect(() => {
@@ -1011,18 +1130,33 @@ export default function App() {
               }
             }
             const me = incoming.players[user.uid];
-            if (msg.type === 'world:init' && me) {
+            const incomingSecId =
+              incoming.sectorId || activeSectorIdRef.current || DEFAULT_SECTOR_ID;
+            if (me && restoredCameraSectorRef.current !== incomingSecId) {
+              restoredCameraSectorRef.current = incomingSecId;
               centeredOnceRef.current = true;
-              setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });
+              const rememberedCam =
+                !isRaidingRef.current
+                  ? pendingRestoreCamBySectorRef.current.get(incomingSecId) ??
+                    loadLocalCameraForSector(incomingSecId)
+                  : null;
+              if (rememberedCam) {
+                liveCameraRef.current = rememberedCam;
+                setFocusTarget({
+                  x: rememberedCam.gx,
+                  y: rememberedCam.gy,
+                  zoom: rememberedCam.zoom,
+                  seq: Date.now(),
+                });
+              } else {
+                setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });
+              }
               void syncUserProfile(user, me.color)
                 .then((prof) => setUserProfile(prof))
                 .catch(() => {});
             } else if (me && !centeredOnceRef.current) {
               centeredOnceRef.current = true;
               setFocusTarget({ x: me.spawnX, y: me.spawnY, seq: Date.now() });
-              void syncUserProfile(user, me.color)
-                .then((prof) => setUserProfile(prof))
-                .catch(() => {});
             }
           } else if (msg.type === 'config:updated') {
             const safeParams = sanitizeParameters(msg.parameters);
@@ -1372,8 +1506,14 @@ export default function App() {
           villageRegistriesMap: villageRegistries,
         });
 
-      // Clear any leftover local estate cache on the newly claimed plot so relocation starts clean
+      // Clear any leftover local estate & camera cache on the newly claimed plot so relocation starts clean
       deleteEstateFromBrowser(sector.id);
+      deleteLocalCameraForSector(sector.id);
+      pendingRestoreCamBySectorRef.current.delete(sector.id);
+      restoredCameraSectorRef.current = null;
+      liveCameraRef.current = null;
+      pendingFreshClaimCloudSyncRef.current = sector.id;
+      lastCloudSaveMsRef.current = 0;
 
       if (Object.keys(updatedVillages).length > 0) {
         setVillageRegistries((prev) => ({
@@ -1484,6 +1624,7 @@ export default function App() {
     try {
       setIsRaiding(false);
       setActiveSectorId(sector.id);
+      restoredCameraSectorRef.current = null;
       if (raidAlert?.sectorId === sector.id) {
         setRaidAlert(null);
       }
@@ -1521,6 +1662,7 @@ export default function App() {
 
       setIsRaiding(true);
       setActiveSectorId(targetSector.id);
+      restoredCameraSectorRef.current = null;
       setMode('play');
       setSelectedIds(new Set());
       setPendingBuildModuleId(null);
@@ -1548,6 +1690,7 @@ export default function App() {
     const homeId = mySectorId || DEFAULT_SECTOR_ID;
     const homeDef = getSectorById(homeId);
     const ctx = resolveHierarchyContextForSector(homeId);
+    restoredCameraSectorRef.current = null;
     const homeEstate = await loadBestSavedEstate(homeId).catch(() =>
       loadEstateFromBrowser(homeId),
     );
@@ -2224,6 +2367,7 @@ export default function App() {
       snapshot.mapSeed,
       snapshot.parameters.mapGeneration,
       snapshot.regionId,
+      snapshot.sectorId,
     );
     if (myWorkerIds.length > 0 && (terrain === 'forest' || terrain === 'quarry')) {
       sendCommand({
@@ -2462,7 +2606,14 @@ export default function App() {
             handleSwitchGameMode('play');
             setScreen('world');
             setMobilePanelOpen(false);
-            if (currentPlayer) {
+            const activeId = snapshotRef.current.sectorId || activeSectorId;
+            const cam =
+              liveCameraRef.current ??
+              pendingRestoreCamBySectorRef.current.get(activeId) ??
+              loadLocalCameraForSector(activeId);
+            if (cam) {
+              setFocusTarget({ x: cam.gx, y: cam.gy, zoom: cam.zoom, seq: Date.now() });
+            } else if (currentPlayer) {
               setFocusTarget({
                 x: currentPlayer.spawnX,
                 y: currentPlayer.spawnY,
@@ -2476,7 +2627,14 @@ export default function App() {
             handleSwitchGameMode('editor');
             setScreen('world');
             setMobilePanelOpen(false);
-            if (currentPlayer) {
+            const activeId = snapshotRef.current.sectorId || activeSectorId;
+            const cam =
+              liveCameraRef.current ??
+              pendingRestoreCamBySectorRef.current.get(activeId) ??
+              loadLocalCameraForSector(activeId);
+            if (cam) {
+              setFocusTarget({ x: cam.gx, y: cam.gy, zoom: cam.zoom, seq: Date.now() });
+            } else if (currentPlayer) {
               setFocusTarget({
                 x: currentPlayer.spawnX,
                 y: currentPlayer.spawnY,
@@ -2601,6 +2759,23 @@ export default function App() {
                 onTileRightClick={handleTileRightClick}
                 onRecenter={handleRecenterCamera}
                 focusTarget={focusTarget}
+                onCameraChange={(cam) => {
+                  const nextCam: SavedCameraState = {
+                    gx: cam.gx,
+                    gy: cam.gy,
+                    zoom: cam.zoom,
+                    updatedAtMs: Date.now(),
+                  };
+                  liveCameraRef.current = nextCam;
+                  const targetSec = snapshotRef.current.sectorId || activeSectorId;
+                  if (targetSec && !isRaiding) {
+                    const now = Date.now();
+                    if (now - lastLocalCamSaveMsRef.current >= 500) {
+                      lastLocalCamSaveMsRef.current = now;
+                      saveLocalCameraForSector(targetSec, nextCam);
+                    }
+                  }
+                }}
               />
 
               {/* Active Raid Context Banner */}

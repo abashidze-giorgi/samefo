@@ -20,6 +20,7 @@ import {
   renderIsometricWorld,
   screenToGrid,
 } from '../game/isometricRenderer.ts';
+import { pickFarmAtWheatGrid } from '../game/farmWheatField.ts';
 import {
   getBuildingFootprint,
   UNIFIED_MINE_BUILD_ID,
@@ -81,7 +82,8 @@ interface IsometricMapCanvasProps {
     clickedEntity: EntityInstance | null,
   ) => void;
   onRecenter?: () => void;
-  focusTarget?: { x: number; y: number; seq: number } | null;
+  focusTarget?: { x: number; y: number; zoom?: number; seq: number } | null;
+  onCameraChange?: (cam: { gx: number; gy: number; zoom: number }) => void;
 }
 
 export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
@@ -102,6 +104,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   onTileRightClick,
   onRecenter,
   focusTarget,
+  onCameraChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -118,6 +121,25 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
   const cameraRef = useRef<CameraState>({ offsetX: 0, offsetY: -40, zoom: defaultZoom });
   const initialZoomAppliedRef = useRef(false);
+  const lastAppliedFocusSeqRef = useRef<number>(-1);
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+  const onCameraChangeRef = useRef(onCameraChange);
+  onCameraChangeRef.current = onCameraChange;
+  const lastCameraEmitMsRef = useRef(0);
+  const emitCameraChange = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastCameraEmitMsRef.current < 220) return;
+    lastCameraEmitMsRef.current = now;
+    const s = sizeRef.current;
+    const cam = cameraRef.current;
+    const center = screenToGrid(s.width / 2, s.height / 2, cam, s.width, s.height);
+    onCameraChangeRef.current?.({
+      gx: Math.round(center.gx * 100) / 100,
+      gy: Math.round(center.gy * 100) / 100,
+      zoom: Math.round(cam.zoom * 1000) / 1000,
+    });
+  };
   const [hoverTile, setHoverTile] = useState<{ x: number; y: number } | null>(null);
   const [touchMode, setTouchMode] = useState<TouchInteractionMode>('pan');
 
@@ -226,15 +248,37 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     longPressTimer: null,
   });
 
-  // Resize observer
+  // Resize observer — keeps the current viewport center pinned rather than jumping back to spawn
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        setSize({
-          width: Math.max(240, Math.floor(entry.contentRect.width)),
-          height: Math.max(180, Math.floor(entry.contentRect.height)),
+        const nextW = Math.max(240, Math.floor(entry.contentRect.width));
+        const nextH = Math.max(180, Math.floor(entry.contentRect.height));
+        setSize((prev) => {
+          if (nextW === prev.width && nextH === prev.height) return prev;
+          const cam = cameraRef.current;
+          const center = screenToGrid(
+            prev.width / 2,
+            prev.height / 2,
+            cam,
+            prev.width,
+            prev.height,
+          );
+          const { sx: sx0, sy: sy0 } = gridToScreen(
+            center.gx,
+            center.gy,
+            { offsetX: 0, offsetY: 0, zoom: cam.zoom },
+            nextW,
+            nextH,
+          );
+          cameraRef.current = {
+            ...cam,
+            offsetX: nextW / 2 - sx0,
+            offsetY: nextH / 2 - sy0,
+          };
+          return { width: nextW, height: nextH };
         });
       }
     });
@@ -242,24 +286,32 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     return () => observer.disconnect();
   }, []);
 
-  // Center camera when focusTarget changes
+  // Center camera ONLY when a new focusTarget sequence arrives (never on resize or re-render)
   useEffect(() => {
     if (!focusTarget) return;
+    if (focusTarget.seq === lastAppliedFocusSeqRef.current) return;
+    lastAppliedFocusSeqRef.current = focusTarget.seq;
+    const s = sizeRef.current;
     const cam = cameraRef.current;
-    const zeroCam: CameraState = { offsetX: 0, offsetY: 0, zoom: cam.zoom };
+    const nextZoom =
+      typeof focusTarget.zoom === 'number' && Number.isFinite(focusTarget.zoom)
+        ? Math.max(minZoom, Math.min(maxZoom, focusTarget.zoom))
+        : cam.zoom;
+    const zeroCam: CameraState = { offsetX: 0, offsetY: 0, zoom: nextZoom };
     const { sx, sy } = gridToScreen(
       focusTarget.x,
       focusTarget.y,
       zeroCam,
-      size.width,
-      size.height,
+      s.width,
+      s.height,
     );
     cameraRef.current = {
-      ...cam,
-      offsetX: size.width / 2 - sx,
-      offsetY: size.height / 2 - sy,
+      zoom: nextZoom,
+      offsetX: s.width / 2 - sx,
+      offsetY: s.height / 2 - sy,
     };
-  }, [focusTarget, size.width, size.height]);
+    emitCameraChange(true);
+  }, [focusTarget, minZoom, maxZoom]);
 
   // Keyboard panning (WASD / Arrow keys)
   useEffect(() => {
@@ -272,15 +324,21 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         return;
       }
       const step = 34;
+      let moved = false;
       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         cameraRef.current.offsetY += step;
+        moved = true;
       } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
         cameraRef.current.offsetY -= step;
+        moved = true;
       } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         cameraRef.current.offsetX += step;
+        moved = true;
       } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
         cameraRef.current.offsetX -= step;
+        moved = true;
       }
+      if (moved) emitCameraChange();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -642,8 +700,14 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         const bParams = snapshot.parameters.buildings[ent.moduleId];
         const fp = getBuildingFootprint(bParams);
         const visualH = HUMAN_REF_HEIGHT_PX * cam.zoom * (bParams?.visualScale ?? 4.0);
-        const rx = Math.max(30, fp.w * 20 + 8) * cam.zoom;
-        const ry = Math.max(26, visualH * 0.48);
+        const rx =
+          ent.moduleId === 'farm'
+            ? 52 * cam.zoom
+            : Math.max(30, fp.w * 20 + 8) * cam.zoom;
+        const ry =
+          ent.moduleId === 'farm'
+            ? Math.max(22, visualH * 0.42)
+            : Math.max(26, visualH * 0.48);
         const centerY = pos.sy - visualH * 0.34;
         const nx = (sx - pos.sx) / rx;
         const ny = (sy - centerY) / ry;
@@ -659,7 +723,15 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         }
       }
     }
-    return null;
+
+    // Fallback: clicking or right-clicking anywhere on a completed farm's plowed wheat field targets that farm
+    const gridPos = screenToGrid(sx, sy, cam, size.width, size.height);
+    const farmBySoil = pickFarmAtWheatGrid(gridPos.gx, gridPos.gy, snapshot);
+    if (farmBySoil) {
+      return farmBySoil;
+    }
+    const stalkBaseGrid = screenToGrid(sx, sy + 4.5 * cam.zoom, cam, size.width, size.height);
+    return pickFarmAtWheatGrid(stalkBaseGrid.gx, stalkBaseGrid.gy, snapshot);
   };
 
   const selectEntitiesInBox = (
@@ -752,6 +824,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       offsetX: pivotX - sx0,
       offsetY: pivotY - sy0,
     };
+    emitCameraChange();
   };
 
   const adjustZoom = (factor: number) => {
@@ -774,6 +847,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       offsetX: size.width / 2 - sx,
       offsetY: size.height / 2 - sy,
     };
+    emitCameraChange();
   };
 
   const handleMinimapPointer = (clientX: number, clientY: number) => {
@@ -897,6 +971,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     selectionBoxRef.current = null;
 
     if (e.button === 0) {
+      if (prevKind === 'pan_left' && wasMoved) {
+        emitCameraChange(true);
+      }
       if (prevKind === 'box' && wasMoved && box) {
         selectEntitiesInBox(box, e.shiftKey);
         if (touchMode === 'box') {
@@ -923,9 +1000,15 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           }
         }
       }
-    } else if (e.button === 2 && prevKind === 'pan_right' && !wasMoved) {
-      mouseRef.current.suppressNextContextMenu = true;
-      resolveTileAction(e.clientX, e.clientY, 'right', false);
+    } else if (e.button === 2 && prevKind === 'pan_right') {
+      if (wasMoved) {
+        emitCameraChange(true);
+      } else {
+        mouseRef.current.suppressNextContextMenu = true;
+        resolveTileAction(e.clientX, e.clientY, 'right', false);
+      }
+    } else if (e.button === 1 && prevKind === 'pan_mid' && wasMoved) {
+      emitCameraChange(true);
     }
   };
 
@@ -1133,6 +1216,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       }
     }
 
+    if (state.mode === 'pinch' || (state.mode === 'pan' && state.moved)) {
+      emitCameraChange(true);
+    }
     if (e.touches.length === 0) {
       touchStateRef.current.mode = 'none';
       touchStateRef.current.moved = false;

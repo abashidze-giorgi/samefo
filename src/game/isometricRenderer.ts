@@ -28,6 +28,21 @@ import {
   resolveUnitSpriteState,
   type SpriteDirection8,
 } from './spritePathResolver.ts';
+import {
+  type FarmFenceBounds,
+  type FarmWheatTileData,
+  buildBuildingOwnerByTile,
+  collectCompletedFarmWheatTiles,
+  getFarmFenceBounds,
+} from './farmWheatField.ts';
+import {
+  getBakedWheatStamp,
+  WHEAT_BAKER_SCALE,
+  WHEAT_STAMP_H,
+  WHEAT_STAMP_ORIGIN_X,
+  WHEAT_STAMP_ORIGIN_Y,
+  WHEAT_STAMP_W,
+} from './wheatTileBaker.ts';
 
 export const ISO_TILE_W = 64;
 export const ISO_TILE_H = 32;
@@ -102,19 +117,6 @@ export interface RenderOptions {
   currentUid: string;
   selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
   rallyPlacementBuildingId?: string | null;
-}
-
-type FarmWheatPhase = 'depleted' | 'sowing' | 'growing' | 'mature';
-
-interface FarmWheatTileData {
-  gx: number;
-  gy: number;
-  phase: FarmWheatPhase;
-  /** 0..1 progress for sowing/growing, or remaining foodRatio for mature */
-  ratio: number;
-  /** Farm center for subtle radial harvest ordering */
-  farmX: number;
-  farmY: number;
 }
 
 type RenderQueueItem =
@@ -212,37 +214,46 @@ export function renderIsometricWorld(
     const previewGx = placementPreview?.gx ?? hoverTile.x;
     const previewGy = placementPreview?.gy ?? hoverTile.y;
 
-    drawFootprintOutline(
-      ctx,
-      previewGx,
-      previewGy,
-      fw,
-      fh,
-      camera,
-      width,
-      height,
-      fillCol,
-      strokeCol,
-      2,
-    );
+    if (placementPreview?.moduleId === 'farm') {
+      const fenceBounds = getFarmFenceBounds(
+        previewGx,
+        previewGy,
+        params.buildings.farm?.visualScale ?? 3.8,
+      );
+      drawBoundsOutline(
+        ctx,
+        fenceBounds.minX,
+        fenceBounds.maxX,
+        fenceBounds.minY,
+        fenceBounds.maxY,
+        camera,
+        width,
+        height,
+        fillCol,
+        strokeCol,
+        2,
+      );
+    } else {
+      drawFootprintOutline(
+        ctx,
+        previewGx,
+        previewGy,
+        fw,
+        fh,
+        camera,
+        width,
+        height,
+        fillCol,
+        strokeCol,
+        2,
+      );
+    }
   }
 
   // Build occupied footprint lookup so trees/rocks don't poke through buildings
-  const buildingOccupiedTiles = new Set<string>();
   const allEntities = Object.values(snapshot.entities);
-  for (const ent of allEntities) {
-    if (ent.entityType !== 'building') continue;
-    const fp = getBuildingFootprint(params.buildings[ent.moduleId]);
-    const cx = Math.round(ent.x);
-    const cy = Math.round(ent.y);
-    const minX = cx - Math.floor((fp.w - 1) / 2);
-    const minY = cy - Math.floor((fp.h - 1) / 2);
-    for (let dx = 0; dx < fp.w; dx++) {
-      for (let dy = 0; dy < fp.h; dy++) {
-        buildingOccupiedTiles.add(`${minX + dx},${minY + dy}`);
-      }
-    }
-  }
+  const buildingOwnerByTile = buildBuildingOwnerByTile(allEntities, params);
+  const buildingOccupiedTiles = new Set<string>(buildingOwnerByTile.keys());
 
   // 4. Unified Y-sorted render queue with strict viewport frustum culling (critical for 128x128!)
   const queue: RenderQueueItem[] = [];
@@ -343,6 +354,7 @@ export function renderIsometricWorld(
             mapSeed,
             genConfig,
             regionId,
+            sectorId,
           ) === 'mountain';
         if (isMtn(x, y - 1)) neighborMask |= 1;
         if (isMtn(x + 1, y)) neighborMask |= 2;
@@ -397,97 +409,32 @@ export function renderIsometricWorld(
     }
   }
 
-  // 4.3 Collect valid 1-tile outer ring wheat field plots around every completed farm (strictly plain walkable tiles, never covering roads/water/bridges/resources/buildings)
-  const wheatRingTiles = new Map<string, FarmWheatTileData>();
-  const phasePriority: Record<FarmWheatPhase, number> = {
-    depleted: 0,
-    sowing: 1,
-    growing: 2,
-    mature: 3,
-  };
+  // 4.3 Collect valid continuous wheat field plots around every completed farm (right up to the fence, never covering roads/water/bridges/resources/other buildings)
+  const completedFarmFences: FarmFenceBounds[] = [];
   for (const ent of allEntities) {
     if (ent.entityType !== 'building' || ent.moduleId !== 'farm' || !ent.completed) {
       continue;
     }
     const bParams = params.buildings[ent.moduleId];
-    const { w: fw, h: fh } = getBuildingFootprint(bParams);
-    const fcx = Math.round(ent.x);
-    const fcy = Math.round(ent.y);
-    const left = fcx - Math.floor((fw - 1) / 2);
-    const top = fcy - Math.floor((fh - 1) / 2);
-    const right = left + fw - 1;
-    const bottom = top + fh - 1;
-
-    let phase: FarmWheatPhase = 'mature';
-    let ratio = 1;
-    if (ent.sowing) {
-      phase = 'sowing';
-      ratio = Math.max(
-        0,
-        Math.min(1, 1 - ent.sowing.remainingSec / Math.max(0.1, ent.sowing.totalSec)),
-      );
-    } else if (ent.reseeding) {
-      phase = 'growing';
-      ratio = Math.max(
-        0,
-        Math.min(1, 1 - ent.reseeding.remainingSec / Math.max(0.1, ent.reseeding.totalSec)),
-      );
-    } else if (ent.farmDepleted) {
-      phase = 'depleted';
-      ratio = 0;
-    } else {
-      const maxFood = Math.max(
-        1,
-        ent.farmFoodMax ?? params.mapGeneration?.farmEconomy?.initialFoodReserve ?? 600,
-      );
-      const remFood = Math.max(0, ent.farmFoodRemaining ?? maxFood);
-      phase = remFood <= 0 ? 'depleted' : 'mature';
-      ratio = Math.max(0, Math.min(1, remFood / maxFood));
-    }
-
-    for (let ty = top - 1; ty <= bottom + 1; ty++) {
-      for (let tx = left - 1; tx <= right + 1; tx++) {
-        // Only the 1-tile outer ring around the farm's footprint
-        if (tx >= left && tx <= right && ty >= top && ty <= bottom) continue;
-        if (tx < 0 || ty < 0 || tx >= mapW || ty >= mapH) continue;
-        if (tx < minVisX - 1 || tx > maxVisX + 1 || ty < minVisY - 1 || ty > maxVisY + 1) {
-          continue;
-        }
-        const key = `${tx},${ty}`;
-        if (buildingOccupiedTiles.has(key)) continue;
-        const tileTerrain = getEffectiveTerrainAt(
-          tx,
-          ty,
-          mapW,
-          mapH,
-          snapshot.terrainOverrides,
-          mapSeed,
-          genConfig,
-          regionId,
-          sectorId,
-        );
-        if (tileTerrain !== 'plain') continue;
-
-        const prev = wheatRingTiles.get(key);
-        if (
-          !prev ||
-          phasePriority[phase] > phasePriority[prev.phase] ||
-          (phase === prev.phase && ratio > prev.ratio)
-        ) {
-          wheatRingTiles.set(key, {
-            gx: tx,
-            gy: ty,
-            phase,
-            ratio,
-            farmX: fcx,
-            farmY: fcy,
-          });
-        }
-      }
-    }
+    completedFarmFences.push(
+      getFarmFenceBounds(
+        Math.round(ent.x),
+        Math.round(ent.y),
+        bParams?.visualScale ?? 3.8,
+      ),
+    );
   }
+  const wheatRingTiles = collectCompletedFarmWheatTiles({
+    snapshot,
+    allEntities,
+    buildingOwnerByTile,
+    minVisX,
+    maxVisX,
+    minVisY,
+    maxVisY,
+  });
 
-  // Draw plowed soil foundation for all visible farm wheat ring tiles BEFORE depth-sorted units & stalks
+  // Draw plowed soil foundation for all visible farm wheat tiles BEFORE depth-sorted units & stalks
   for (const wt of wheatRingTiles.values()) {
     const pos = gridToScreen(wt.gx, wt.gy, camera, width, height);
     if (
@@ -557,6 +504,7 @@ export function renderIsometricWorld(
       drawFarmWheatStalksTile(
         ctx,
         item.wheat,
+        completedFarmFences,
         z,
         camera,
         width,
@@ -688,12 +636,12 @@ export function renderIsometricWorld(
   }
 }
 
-function drawFootprintOutline(
+function drawBoundsOutline(
   ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  fw: number,
-  fh: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
   camera: CameraState,
   canvasWidth: number,
   canvasHeight: number,
@@ -701,11 +649,6 @@ function drawFootprintOutline(
   strokeStyle: string,
   lineWidth: number,
 ): void {
-  const minX = cx - Math.floor((fw - 1) / 2) - 0.5;
-  const maxX = minX + fw;
-  const minY = cy - Math.floor((fh - 1) / 2) - 0.5;
-  const maxY = minY + fh;
-
   const pTop = gridToScreen(minX, minY, camera, canvasWidth, canvasHeight);
   const pRight = gridToScreen(maxX, minY, camera, canvasWidth, canvasHeight);
   const pBottom = gridToScreen(maxX, maxY, camera, canvasWidth, canvasHeight);
@@ -726,6 +669,38 @@ function drawFootprintOutline(
   ctx.lineWidth = lineWidth;
   ctx.stroke();
   ctx.restore();
+}
+
+function drawFootprintOutline(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  fw: number,
+  fh: number,
+  camera: CameraState,
+  canvasWidth: number,
+  canvasHeight: number,
+  fillStyle: string,
+  strokeStyle: string,
+  lineWidth: number,
+): void {
+  const minX = cx - Math.floor((fw - 1) / 2) - 0.5;
+  const maxX = minX + fw;
+  const minY = cy - Math.floor((fh - 1) / 2) - 0.5;
+  const maxY = minY + fh;
+  drawBoundsOutline(
+    ctx,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    camera,
+    canvasWidth,
+    canvasHeight,
+    fillStyle,
+    strokeStyle,
+    lineWidth,
+  );
 }
 
 function tileSeed(gx: number, gy: number, salt: number): number {
@@ -1333,21 +1308,10 @@ function wheatTileHash(x: number, y: number, salt: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
 }
 
-function lerpRgb(
-  a: [number, number, number],
-  b: [number, number, number],
-  t: number,
-): string {
-  const k = Math.max(0, Math.min(1, t));
-  const r = Math.round(a[0] + (b[0] - a[0]) * k);
-  const g = Math.round(a[1] + (b[1] - a[1]) * k);
-  const bl = Math.round(a[2] + (b[2] - a[2]) * k);
-  return `rgb(${r},${g},${bl})`;
-}
-
 /**
- * Draws the tilled earthen soil bed and furrows for a 1x1 outer-ring wheat tile
- * beneath all depth-sorted stalks and walking units.
+ * Draws a rich dark plowed-soil bed with crisp isometric furrows across every wheat tile,
+ * clipped cleanly outside the farm's fenced courtyard so dark soil meets the wooden fence
+ * without bleeding into the grass yard.
  */
 function drawFarmWheatSoilBase(
   ctx: CanvasRenderingContext2D,
@@ -1357,11 +1321,16 @@ function drawFarmWheatSoilBase(
   canvasWidth: number,
   canvasHeight: number,
 ): void {
-  const pad = 0.49;
+  const pad = 0.506;
   const p0 = gridToScreen(wt.gx - pad, wt.gy - pad, camera, canvasWidth, canvasHeight);
   const p1 = gridToScreen(wt.gx + pad, wt.gy - pad, camera, canvasWidth, canvasHeight);
   const p2 = gridToScreen(wt.gx + pad, wt.gy + pad, camera, canvasWidth, canvasHeight);
   const p3 = gridToScreen(wt.gx - pad, wt.gy + pad, camera, canvasWidth, canvasHeight);
+
+  const f0 = gridToScreen(wt.fenceMinX, wt.fenceMinY, camera, canvasWidth, canvasHeight);
+  const f1 = gridToScreen(wt.fenceMaxX, wt.fenceMinY, camera, canvasWidth, canvasHeight);
+  const f2 = gridToScreen(wt.fenceMaxX, wt.fenceMaxY, camera, canvasWidth, canvasHeight);
+  const f3 = gridToScreen(wt.fenceMinX, wt.fenceMaxY, camera, canvasWidth, canvasHeight);
 
   ctx.save();
   ctx.beginPath();
@@ -1371,299 +1340,172 @@ function drawFarmWheatSoilBase(
   ctx.lineTo(p3.sx, p3.sy);
   ctx.closePath();
 
-  if (wt.phase === 'sowing') {
-    ctx.fillStyle = 'rgba(72, 48, 26, 0.78)';
-  } else if (wt.phase === 'depleted') {
-    ctx.fillStyle = 'rgba(86, 61, 36, 0.72)';
-  } else if (wt.phase === 'growing') {
-    ctx.fillStyle = 'rgba(78, 56, 30, 0.76)';
-  } else {
-    ctx.fillStyle = 'rgba(102, 74, 34, 0.72)';
-  }
+  // Subtract the farm courtyard interior using even-odd clipping
+  ctx.moveTo(f0.sx, f0.sy);
+  ctx.lineTo(f1.sx, f1.sy);
+  ctx.lineTo(f2.sx, f2.sy);
+  ctx.lineTo(f3.sx, f3.sy);
+  ctx.closePath();
+  ctx.clip('evenodd');
+
+  // Permanent dark tilled soil tone (slightly darker when freshly turned for sowing)
+  ctx.fillStyle =
+    wt.phase === 'sowing'
+      ? 'rgba(64, 41, 21, 0.96)'
+      : wt.phase === 'depleted'
+        ? 'rgba(72, 47, 25, 0.94)'
+        : 'rgba(78, 52, 27, 0.94)';
+  ctx.beginPath();
+  ctx.moveTo(p0.sx, p0.sy);
+  ctx.lineTo(p1.sx, p1.sy);
+  ctx.lineTo(p2.sx, p2.sy);
+  ctx.lineTo(p3.sx, p3.sy);
+  ctx.closePath();
   ctx.fill();
 
-  // Soft plowed soil furrows along the isometric tile axis
-  const furrows = 5;
-  ctx.lineWidth = Math.max(0.8, 1.35 * z);
-  for (let i = 1; i < furrows; i++) {
-    const t = i / furrows;
-    const lx = p0.sx + (p3.sx - p0.sx) * t;
-    const ly = p0.sy + (p3.sy - p0.sy) * t;
-    const rx = p1.sx + (p2.sx - p1.sx) * t;
-    const ry = p1.sy + (p2.sy - p1.sy) * t;
-    ctx.strokeStyle =
-      i % 2 === 0 ? 'rgba(54, 35, 18, 0.48)' : 'rgba(128, 96, 52, 0.28)';
+  // Crisp alternating plowed soil furrows and sunlit earth ridges
+  const furrows = 7;
+  for (let i = 0; i < furrows; i++) {
+    const t0 = i / furrows;
+    const t1 = (i + 0.55) / furrows;
+    const lx = p0.sx + (p3.sx - p0.sx) * t0;
+    const ly = p0.sy + (p3.sy - p0.sy) * t0;
+    const rx = p1.sx + (p2.sx - p1.sx) * t0;
+    const ry = p1.sy + (p2.sy - p1.sy) * t0;
+
+    // Deep furrow shadow groove
+    ctx.strokeStyle = 'rgba(38, 22, 10, 0.65)';
+    ctx.lineWidth = Math.max(1.0, 1.85 * z);
     ctx.beginPath();
     ctx.moveTo(lx, ly);
     ctx.lineTo(rx, ry);
     ctx.stroke();
+
+    // Sunlit turned soil ridge beside the furrow
+    const rlx = p0.sx + (p3.sx - p0.sx) * t1;
+    const rly = p0.sy + (p3.sy - p0.sy) * t1;
+    const rrx = p1.sx + (p2.sx - p1.sx) * t1;
+    const rry = p1.sy + (p2.sy - p1.sy) * t1;
+    ctx.strokeStyle = 'rgba(116, 82, 46, 0.42)';
+    ctx.lineWidth = Math.max(0.75, 1.15 * z);
+    ctx.beginPath();
+    ctx.moveTo(rlx, rly);
+    ctx.lineTo(rrx, rry);
+    ctx.stroke();
   }
 
-  // Soft warm ambient bed shadow under dense grown wheat
-  if (wt.phase === 'mature' && wt.ratio > 0.15) {
-    ctx.fillStyle = `rgba(92, 62, 16, ${(0.22 * wt.ratio).toFixed(2)})`;
+  // Subtle earthen clod speckles so tilled soil feels organic at zoom
+  for (let s = 0; s < 8; s++) {
+    const u = wheatTileHash(wt.gx, wt.gy, 200 + s * 3);
+    const v = wheatTileHash(wt.gx, wt.gy, 201 + s * 3);
+    const cx =
+      p0.sx * (1 - u) * (1 - v) +
+      p1.sx * u * (1 - v) +
+      p2.sx * u * v +
+      p3.sx * (1 - u) * v;
+    const cy =
+      p0.sy * (1 - u) * (1 - v) +
+      p1.sy * u * (1 - v) +
+      p2.sy * u * v +
+      p3.sy * (1 - u) * v;
+    ctx.fillStyle = s % 2 === 0 ? 'rgba(42, 24, 11, 0.48)' : 'rgba(130, 94, 54, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 1.5 * z, 0.85 * z, 0.25, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  // Soft warm ambient bed shadow under mature golden crops
+  if (wt.phase === 'mature' && wt.ratio > 0.15) {
+    ctx.fillStyle = `rgba(54, 34, 12, ${(0.18 * wt.ratio).toFixed(2)})`;
+    ctx.fillRect(
+      Math.min(p0.sx, p3.sx) - 2,
+      Math.min(p0.sy, p1.sy) - 2,
+      Math.abs(p1.sx - p3.sx) + 4,
+      Math.abs(p2.sy - p0.sy) + 4,
+    );
   }
   ctx.restore();
 }
 
 /**
- * Draws dense, lush 3D vertical wheat stalks matching the farm sprite's inner wheat corner:
- *  - depleted: cut golden-tan stubble on dark tilled soil
- *  - sowing:   fresh seed dots & emerging tiny green buds as the worker sows
- *  - growing:  young green shoots rising smoothly in height & ripening to sunlit gold
- *  - mature:   thick swaying golden wheat stalks with plump grain heads, thinning patch-by-patch as harvested
+ * Draws a cached 3x-supersampled painterly wheat carpet tile matching the dense golden wheat
+ * inside the Adjarian farm courtyard sprite:
+ *  - depleted: dark plowed furrows with crisp short cut golden-tan stubble
+ *  - sowing:   fresh golden seed flecks & tiny green buds revealed progressively as workers sow
+ *  - growing:  dense young green shoots rising smoothly & ripening into warm golden wheat
+ *  - mature:   dense velvety golden wheat carpet with feathery awns & subtle wind sway, thinning organically as harvested
  */
 function drawFarmWheatStalksTile(
   ctx: CanvasRenderingContext2D,
   wt: FarmWheatTileData,
+  farmFences: FarmFenceBounds[],
   z: number,
   camera: CameraState,
   canvasWidth: number,
   canvasHeight: number,
   nowSec: number,
 ): void {
-  const { gx, gy, phase, ratio } = wt;
-  const gridN = 6; // 36 staggered dense stalk clusters per tile (back-to-front)
-  const cellSpan = 0.88 / gridN;
-  const baseStart = -0.44 + cellSpan * 0.5;
+  const variant = ((wt.gx * 7 + wt.gy * 13) & 1);
+  const stamp = getBakedWheatStamp(wt.phase, wt.ratio, variant);
 
-  // Palette interpolation for growing phase (green sprouts -> ripening yellow-green -> sunlit gold)
-  const stemYoung: [number, number, number] = [66, 128, 42];
-  const stemMid: [number, number, number] = [148, 152, 44];
-  const stemRipe: [number, number, number] = [166, 114, 28];
+  const pt = gridToScreen(wt.gx, wt.gy, camera, canvasWidth, canvasHeight);
+  const drawW = (WHEAT_STAMP_W / WHEAT_BAKER_SCALE) * z;
+  const drawH = (WHEAT_STAMP_H / WHEAT_BAKER_SCALE) * z;
+  const originX = (WHEAT_STAMP_ORIGIN_X / WHEAT_BAKER_SCALE) * z;
+  const originY = (WHEAT_STAMP_ORIGIN_Y / WHEAT_BAKER_SCALE) * z;
 
-  const tipYoung: [number, number, number] = [132, 206, 72];
-  const tipMid: [number, number, number] = [212, 198, 66];
-  const tipRipe: [number, number, number] = [245, 206, 74];
-
-  const headRipe: [number, number, number] = [255, 232, 122];
-
-  let stemColor = '#A8741C';
-  let stalkMidColor = '#D9A42C';
-  let earColor = '#F4CA4C';
-  let earHighlight = '#FFE784';
-
-  if (phase === 'growing') {
-    if (ratio < 0.55) {
-      const k = ratio / 0.55;
-      stemColor = lerpRgb(stemYoung, stemMid, k);
-      stalkMidColor = lerpRgb([96, 168, 52], [180, 178, 54], k);
-      earColor = lerpRgb(tipYoung, tipMid, k);
-      earHighlight = lerpRgb([172, 232, 108], [232, 220, 96], k);
-    } else {
-      const k = (ratio - 0.55) / 0.45;
-      stemColor = lerpRgb(stemMid, stemRipe, k);
-      stalkMidColor = lerpRgb([180, 178, 54], [218, 164, 44], k);
-      earColor = lerpRgb(tipMid, tipRipe, k);
-      earHighlight = lerpRgb([232, 220, 96], headRipe, k);
+  const overlappingFences: FarmFenceBounds[] = [];
+  for (let i = 0; i < farmFences.length; i++) {
+    const f = farmFences[i];
+    if (
+      wt.gx + 0.62 >= f.minX &&
+      wt.gx - 0.62 <= f.maxX &&
+      wt.gy + 0.62 >= f.minY &&
+      wt.gy - 0.62 <= f.maxY
+    ) {
+      overlappingFences.push(f);
     }
   }
 
-  // Slight radial bias so outer patches thin organically as food is harvested
-  const distNorm = Math.min(
-    1,
-    Math.hypot(gx - wt.farmX, gy - wt.farmY) / 3.2,
-  );
-
   ctx.save();
-  ctx.lineCap = 'round';
 
-  // Iterate back-to-front in isometric order (r + c increasing)
-  for (let diag = 0; diag <= (gridN - 1) * 2; diag++) {
-    const rMin = Math.max(0, diag - (gridN - 1));
-    const rMax = Math.min(gridN - 1, diag);
-    for (let r = rMin; r <= rMax; r++) {
-      const c = diag - r;
-      const salt = r * 17 + c * 31;
-      const jx = (wheatTileHash(gx, gy, salt + 1) - 0.5) * cellSpan * 0.78;
-      const jy = (wheatTileHash(gx, gy, salt + 2) - 0.5) * cellSpan * 0.78;
-      const wx = gx + baseStart + c * cellSpan + jx;
-      const wy = gy + baseStart + r * cellSpan + jy;
-      const pt = gridToScreen(wx, wy, camera, canvasWidth, canvasHeight);
-      const hRand = wheatTileHash(gx, gy, salt + 3);
-      const leanRand = (wheatTileHash(gx, gy, salt + 4) - 0.5) * 2.2;
-
-      // Subtle patch-clustered harvest threshold (0..1)
-      const patchHash = wheatTileHash(
-        gx * 2 + Math.floor(c / 2),
-        gy * 2 + Math.floor(r / 2),
-        97,
-      );
-      const harvestThreshold =
-        patchHash * 0.55 + hRand * 0.3 + (1 - distNorm) * 0.15;
-
-      if (phase === 'depleted') {
-        // Sparse cut stubble blades on fallow soil
-        if (hRand < 0.42) continue;
-        const stubH = (2.2 + hRand * 2.4) * z;
-        ctx.strokeStyle = hRand > 0.7 ? 'rgba(178, 138, 66, 0.72)' : 'rgba(138, 102, 46, 0.65)';
-        ctx.lineWidth = Math.max(0.8, 1.15 * z);
-        ctx.beginPath();
-        ctx.moveTo(pt.sx, pt.sy);
-        ctx.lineTo(pt.sx + leanRand * 0.65 * z, pt.sy - stubH);
-        ctx.stroke();
-        continue;
-      }
-
-      if (phase === 'sowing') {
-        // Fresh seeds & emerging first buds revealed progressively with sowing progress
-        const appearAt = (r * gridN + c) / (gridN * gridN) * 0.75 + hRand * 0.25;
-        if (ratio < appearAt) {
-          if (hRand > 0.65) {
-            ctx.strokeStyle = 'rgba(148, 110, 52, 0.45)';
-            ctx.lineWidth = Math.max(0.7, 1.0 * z);
-            ctx.beginPath();
-            ctx.moveTo(pt.sx, pt.sy);
-            ctx.lineTo(pt.sx + leanRand * 0.4 * z, pt.sy - 2.2 * z);
-            ctx.stroke();
-          }
-          continue;
-        }
-        // Golden seed speckle + tiny sprouting shoot
-        ctx.fillStyle = '#EBD07A';
-        ctx.beginPath();
-        ctx.arc(pt.sx, pt.sy, Math.max(0.9, 1.2 * z), 0, Math.PI * 2);
-        ctx.fill();
-        if (ratio > appearAt + 0.18) {
-          const sproutH = (2.6 + (ratio - appearAt) * 4.2) * z;
-          ctx.strokeStyle = '#7EC850';
-          ctx.lineWidth = Math.max(0.9, 1.25 * z);
-          ctx.beginPath();
-          ctx.moveTo(pt.sx, pt.sy);
-          ctx.lineTo(pt.sx + leanRand * 0.55 * z, pt.sy - sproutH);
-          ctx.stroke();
-        }
-        continue;
-      }
-
-      // If mature and this patch has already been harvested -> cut golden stubble
-      if (phase === 'mature' && ratio < harvestThreshold) {
-        const stubH = (2.6 + hRand * 2.8) * z;
-        ctx.strokeStyle = hRand > 0.55 ? 'rgba(198, 152, 58, 0.78)' : 'rgba(154, 114, 42, 0.68)';
-        ctx.lineWidth = Math.max(0.85, 1.25 * z);
-        ctx.beginPath();
-        ctx.moveTo(pt.sx - 0.8 * z, pt.sy);
-        ctx.lineTo(pt.sx - 0.8 * z + leanRand * 0.5 * z, pt.sy - stubH);
-        ctx.moveTo(pt.sx + 0.9 * z, pt.sy + 0.3 * z);
-        ctx.lineTo(pt.sx + 0.9 * z + leanRand * 0.4 * z, pt.sy - stubH * 0.85);
-        ctx.stroke();
-        continue;
-      }
-
-      // Living growing or mature lush wheat tuft (2 intertwined stalks + plump ear head)
-      const growthScale = phase === 'growing' ? 0.24 + ratio * 0.76 : 1.0;
-      const windWave =
-        Math.sin(nowSec * 2.35 + wx * 0.95 + wy * 0.72) *
-        (1.65 * growthScale) *
-        z;
-      const stalkH = (12.5 + hRand * 5.2) * growthScale * z;
-      const tipX = pt.sx + leanRand * 0.95 * z + windWave;
-      const tipY = pt.sy - stalkH;
-      const ctrlX = pt.sx + (tipX - pt.sx) * 0.38;
-      const ctrlY = pt.sy - stalkH * 0.58;
-
-      // Secondary backing blade for lush volume (just like the dense inner farm corner)
-      const tip2X = pt.sx - 1.4 * z + (leanRand * 0.55 - 0.8) * z + windWave * 0.85;
-      const tip2Y = pt.sy - stalkH * 0.84;
-      ctx.strokeStyle = stemColor;
-      ctx.lineWidth = Math.max(1.0, 1.65 * z);
-      ctx.beginPath();
-      ctx.moveTo(pt.sx - 1.1 * z, pt.sy + 0.4 * z);
-      ctx.quadraticCurveTo(pt.sx - 1.3 * z, pt.sy - stalkH * 0.45, tip2X, tip2Y);
-      ctx.stroke();
-
-      // Primary sunlit stalk
-      ctx.strokeStyle = stalkMidColor;
-      ctx.lineWidth = Math.max(1.05, 1.75 * z);
-      ctx.beginPath();
-      ctx.moveTo(pt.sx + 0.4 * z, pt.sy + 0.2 * z);
-      ctx.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
-      ctx.stroke();
-
-      // Plump golden wheat ear/head (visible when mature or past 45% growth)
-      const earFactor =
-        phase === 'mature' ? 1.0 : Math.max(0, (ratio - 0.42) / 0.58);
-      if (earFactor > 0.08) {
-        const earLen = (4.2 + hRand * 1.8) * earFactor * z;
-        const earW = (1.65 + hRand * 0.45) * earFactor * z;
-        const earAngle = Math.atan2(tipY - ctrlY, tipX - ctrlX) + 0.14;
-        const earCx = tipX - Math.cos(earAngle) * (earLen * 0.35);
-        const earCy = tipY - Math.sin(earAngle) * (earLen * 0.35);
-
-        ctx.fillStyle = earColor;
-        ctx.beginPath();
-        ctx.ellipse(earCx, earCy, earLen * 0.55, earW * 0.55, earAngle, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Sunlit top grain glint on the wheat ear
-        if (hRand > 0.3) {
-          ctx.fillStyle = earHighlight;
-          ctx.beginPath();
-          ctx.ellipse(
-            earCx - 0.35 * z,
-            earCy - 0.55 * z,
-            earLen * 0.32,
-            earW * 0.3,
-            earAngle,
-            0,
-            Math.PI * 2,
-          );
-          ctx.fill();
-        }
-      }
+  // Clip wheat strictly outside adjacent farm courtyard fences so stalks sit flush against rails without poking inside
+  if (overlappingFences.length > 0) {
+    const pad = 10 * z;
+    ctx.beginPath();
+    ctx.rect(
+      pt.sx - originX - pad,
+      pt.sy - originY - pad,
+      drawW + pad * 2,
+      drawH + pad * 2,
+    );
+    for (let i = 0; i < overlappingFences.length; i++) {
+      const f = overlappingFences[i];
+      const f0 = gridToScreen(f.minX - 0.02, f.minY - 0.02, camera, canvasWidth, canvasHeight);
+      const f1 = gridToScreen(f.maxX + 0.02, f.minY - 0.02, camera, canvasWidth, canvasHeight);
+      const f2 = gridToScreen(f.maxX + 0.02, f.maxY + 0.02, camera, canvasWidth, canvasHeight);
+      const f3 = gridToScreen(f.minX - 0.02, f.maxY + 0.02, camera, canvasWidth, canvasHeight);
+      ctx.moveTo(f0.sx, f0.sy);
+      ctx.lineTo(f1.sx, f1.sy);
+      ctx.lineTo(f2.sx, f2.sy);
+      ctx.lineTo(f3.sx, f3.sy);
+      ctx.closePath();
     }
+    ctx.clip('evenodd');
   }
-  ctx.restore();
-}
 
-/**
- * Draws subtle earthen yard grounding under a completed Farm's 3x3 footprint,
- * letting the real 3D golden wheat stalks in the outer ring shine cleanly without flat yellow neon stripes.
- */
-function drawFarmWheatAura(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  z: number,
-  fw: number,
-  fh: number,
-  camera: CameraState,
-  canvasWidth: number,
-  canvasHeight: number,
-  depleted: boolean,
-  reseeding: boolean,
-  foodRatio: number,
-): void {
-  const minX = cx - Math.floor((fw - 1) / 2) - 0.46;
-  const maxX = minX + fw - 0.08;
-  const minY = cy - Math.floor((fh - 1) / 2) - 0.46;
-  const maxY = minY + fh - 0.08;
+  const swayShear =
+    z >= 0.45 && (wt.phase === 'growing' || wt.phase === 'mature')
+      ? Math.sin(nowSec * 2.1 + wt.gx * 0.8 + wt.gy * 0.6) *
+        (wt.phase === 'mature' ? 0.036 : 0.02 + wt.ratio * 0.016)
+      : 0;
 
-  const p0 = gridToScreen(minX, minY, camera, canvasWidth, canvasHeight);
-  const p1 = gridToScreen(maxX, minY, camera, canvasWidth, canvasHeight);
-  const p2 = gridToScreen(maxX, maxY, camera, canvasWidth, canvasHeight);
-  const p3 = gridToScreen(minX, maxY, camera, canvasWidth, canvasHeight);
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(p0.sx, p0.sy);
-  ctx.lineTo(p1.sx, p1.sy);
-  ctx.lineTo(p2.sx, p2.sy);
-  ctx.lineTo(p3.sx, p3.sy);
-  ctx.closePath();
-  if (reseeding) {
-    ctx.fillStyle = 'rgba(76, 110, 44, 0.24)';
-  } else if (depleted) {
-    ctx.fillStyle = 'rgba(78, 54, 34, 0.32)';
-  } else {
-    const alpha = 0.14 + 0.1 * Math.max(0.2, foodRatio);
-    ctx.fillStyle = `rgba(164, 126, 48, ${alpha.toFixed(2)})`;
+  ctx.translate(pt.sx, pt.sy);
+  if (swayShear !== 0) {
+    ctx.transform(1, 0, swayShear, 1, 0, 0);
   }
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(92, 68, 36, 0.28)';
-  ctx.lineWidth = Math.max(0.8, 1.2 * z);
-  ctx.stroke();
+  ctx.drawImage(stamp, -originX, -originY, drawW, drawH);
+
   ctx.restore();
 }
 
@@ -1769,44 +1611,42 @@ function drawAdjarianBuilding(
   const visualScale = bParams?.visualScale ?? 4.0;
   const targetH = HUMAN_REF_HEIGHT_PX * z * visualScale;
 
-  // 1. Wheat / Fallow field aura for completed farms
-  if (ent.moduleId === 'farm' && ent.completed) {
-    const maxFood = Math.max(
-      1,
-      ent.farmFoodMax ?? params.mapGeneration?.farmEconomy?.initialFoodReserve ?? 900,
-    );
-    const remFood = ent.farmFoodRemaining ?? maxFood;
-    drawFarmWheatAura(
-      ctx,
-      Math.round(ent.x),
-      Math.round(ent.y),
-      z,
-      fw,
-      fh,
-      camera,
-      canvasWidth,
-      canvasHeight,
-      Boolean(ent.farmDepleted),
-      Boolean(ent.reseeding),
-      remFood / maxFood,
-    );
-  }
-
-  // 2. Selection diamond around multi-tile footprint in diplomatic color
+  // 1. Selection diamond around footprint (tight fence bounds for Farm, footprint bounds for others)
   if (isSelected) {
-    drawFootprintOutline(
-      ctx,
-      Math.round(ent.x),
-      Math.round(ent.y),
-      fw,
-      fh,
-      camera,
-      canvasWidth,
-      canvasHeight,
-      'transparent',
-      dipColor,
-      2.6,
-    );
+    if (ent.moduleId === 'farm') {
+      const fenceBounds = getFarmFenceBounds(
+        Math.round(ent.x),
+        Math.round(ent.y),
+        visualScale,
+      );
+      drawBoundsOutline(
+        ctx,
+        fenceBounds.minX,
+        fenceBounds.maxX,
+        fenceBounds.minY,
+        fenceBounds.maxY,
+        camera,
+        canvasWidth,
+        canvasHeight,
+        'transparent',
+        dipColor,
+        2.6,
+      );
+    } else {
+      drawFootprintOutline(
+        ctx,
+        Math.round(ent.x),
+        Math.round(ent.y),
+        fw,
+        fh,
+        camera,
+        canvasWidth,
+        canvasHeight,
+        'transparent',
+        dipColor,
+        2.6,
+      );
+    }
   }
 
   // 3. Draw high-res principality & state-aware pre-rendered building sprite
@@ -2327,6 +2167,7 @@ function drawGeorgianUnit(
         snapshot.mapSeed ?? params.mapGeneration?.seed ?? 1011,
         params.mapGeneration,
         snapshot.regionId,
+        snapshot.sectorId,
       )
     : null;
   const targetFarmReseeding =

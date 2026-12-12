@@ -80,6 +80,7 @@ import {
 } from '../core/map/georgiaGlobalMap.ts';
 import { resolveHierarchyContextForSector } from '../core/map/georgiaHierarchy.ts';
 import { normalizePrincipalityId } from '../game/spritePathResolver.ts';
+import { getFarmFenceBounds } from '../game/farmWheatField.ts';
 import { ROAD_BUILD_COSTS } from '../core/parameters.ts';
 import { calculateCost } from '../core/actions/cost.action.ts';
 import { calculateBuildDuration } from '../core/actions/build.action.ts';
@@ -151,23 +152,48 @@ export class WorldSimulationEngine {
 
   private initBridgesFromTerrain(savedBridges?: BridgeStructure[]): void {
     this.bridges.clear();
+    const mapW = this.parameters.general.mapWidth;
+    const mapH = this.parameters.general.mapHeight;
+    const extracted = extractInitialBridgesFromGrid(
+      mapW,
+      mapH,
+      (gx, gy) => this.terrainAt(gx, gy),
+      this.estateOwnerUid ?? 'neutral',
+    );
+
     if (Array.isArray(savedBridges) && savedBridges.length > 0) {
+      const coveredDeckKeys = new Set<string>();
       for (const b of savedBridges) {
-        if (!b || !b.id || !Array.isArray(b.deckTiles)) continue;
-        this.bridges.set(b.id, {
+        if (!b || !b.id || !Array.isArray(b.deckTiles) || b.deckTiles.length === 0) continue;
+        // Prune stale unmodified prebuilt bridges that no longer sit on river/bridge terrain after map update
+        if (b.isPreBuilt && b.material === 'wood' && b.widthTier === 1) {
+          const touchesUpdatedCrossing = b.deckTiles.some((p) => {
+            const t = this.terrainAt(p.x, p.y);
+            return t === 'bridge' || t === 'river';
+          });
+          if (!touchesUpdatedCrossing) continue;
+        }
+        const clone: BridgeStructure = {
           ...b,
           deckTiles: b.deckTiles.map((p) => ({ x: p.x, y: p.y })),
           portalTilesA: (b.portalTilesA ?? []).map((p) => ({ x: p.x, y: p.y })),
           portalTilesB: (b.portalTilesB ?? []).map((p) => ({ x: p.x, y: p.y })),
-        });
+        };
+        this.bridges.set(clone.id, clone);
+        for (const p of clone.deckTiles) {
+          coveredDeckKeys.add(tileKey(p.x, p.y));
+        }
+      }
+      // Add any newly generated continuous river crossing wooden bridges not yet covered
+      for (const initBr of extracted) {
+        const overlapsExisting = initBr.deckTiles.some((p) =>
+          coveredDeckKeys.has(tileKey(p.x, p.y)),
+        );
+        if (!overlapsExisting) {
+          this.bridges.set(initBr.id, initBr);
+        }
       }
     } else {
-      const extracted = extractInitialBridgesFromGrid(
-        this.parameters.general.mapWidth,
-        this.parameters.general.mapHeight,
-        (gx, gy) => this.terrainAt(gx, gy),
-        this.estateOwnerUid ?? 'neutral',
-      );
       for (const b of extracted) {
         this.bridges.set(b.id, b);
       }
@@ -306,6 +332,10 @@ export class WorldSimulationEngine {
     const spawn = getSpawnCenter(
       this.parameters.general.mapWidth,
       this.parameters.general.mapHeight,
+      this.mapSeed,
+      this.parameters.mapGeneration,
+      this.regionId,
+      this.sectorId,
     );
     const hCtx = resolveHierarchyContextForSector(this.sectorId);
     const baseStart = createStartingResources(this.parameters);
@@ -485,8 +515,209 @@ export class WorldSimulationEngine {
       }
     }
 
+    this.migrateEntitiesOffChangedTerrain(saved.ownerUid);
     this.hydratedFromSave = true;
     return true;
+  }
+
+  /**
+   * Relocates any saved buildings or units that now overlap updated rivers, roads,
+   * bridges, mountains, or forests onto the nearest free meadow ('plain') tile.
+   */
+  private migrateEntitiesOffChangedTerrain(ownerUid: string): void {
+    const mapW = this.parameters.general.mapWidth;
+    const mapH = this.parameters.general.mapHeight;
+
+    const ownerPlayer = this.players[ownerUid];
+    if (ownerPlayer) {
+      const sx = Math.round(ownerPlayer.spawnX);
+      const sy = Math.round(ownerPlayer.spawnY);
+      if (this.terrainAt(sx, sy) !== 'plain') {
+        const safeSpawn = this.findNearestPlainTile(sx, sy, false);
+        ownerPlayer.spawnX = safeSpawn.x;
+        ownerPlayer.spawnY = safeSpawn.y;
+      }
+    }
+
+    const buildings = Object.values(this.entities).filter(
+      (e) => e.entityType === 'building' && e.hp > 0,
+    );
+
+    const isBuildingFootprintBlocked = (
+      cx: number,
+      cy: number,
+      moduleId: string,
+      ignoreEntityId: string,
+    ): boolean => {
+      const bParams = this.parameters.buildings[moduleId];
+      if (!bParams) return true;
+      const fp = getBuildingFootprint(bParams);
+      const cells = getFootprintCells(cx, cy, fp.w, fp.h);
+      let hasMatchingOre = false;
+      for (const cell of cells) {
+        if (cell.x < 1 || cell.y < 1 || cell.x >= mapW - 1 || cell.y >= mapH - 1) {
+          return true;
+        }
+        const t = this.terrainAt(cell.x, cell.y);
+        if (bParams.requiredTerrain) {
+          if (t === bParams.requiredTerrain) {
+            hasMatchingOre = true;
+          } else if (t !== 'plain' && t !== 'hill') {
+            return true;
+          }
+        } else if (t !== 'plain') {
+          return true;
+        }
+      }
+      if (bParams.requiredTerrain && !hasMatchingOre) {
+        return true;
+      }
+      for (const other of Object.values(this.entities)) {
+        if (other.entityType !== 'building' || other.hp <= 0 || other.id === ignoreEntityId) {
+          continue;
+        }
+        const otherFp = getBuildingFootprint(this.parameters.buildings[other.moduleId]);
+        const otherCells = getFootprintCells(other.x, other.y, otherFp.w, otherFp.h);
+        for (const c1 of cells) {
+          for (const c2 of otherCells) {
+            if (c1.x === c2.x && c1.y === c2.y) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+
+    const isPurePlainFootprintFree = (
+      cx: number,
+      cy: number,
+      w: number,
+      h: number,
+      ignoreEntityId: string,
+    ): boolean => {
+      const cells = getFootprintCells(cx, cy, w, h);
+      for (const cell of cells) {
+        if (cell.x < 1 || cell.y < 1 || cell.x >= mapW - 1 || cell.y >= mapH - 1) {
+          return false;
+        }
+        if (this.terrainAt(cell.x, cell.y) !== 'plain') {
+          return false;
+        }
+      }
+      for (const other of Object.values(this.entities)) {
+        if (other.entityType !== 'building' || other.hp <= 0 || other.id === ignoreEntityId) {
+          continue;
+        }
+        const otherFp = getBuildingFootprint(this.parameters.buildings[other.moduleId]);
+        const otherCells = getFootprintCells(other.x, other.y, otherFp.w, otherFp.h);
+        for (const c1 of cells) {
+          for (const c2 of otherCells) {
+            if (c1.x === c2.x && c1.y === c2.y) {
+              return false;
+            }
+          }
+        }
+      }
+      return true;
+    };
+
+    for (const b of buildings) {
+      if (!isBuildingFootprintBlocked(b.x, b.y, b.moduleId, b.id)) {
+        continue;
+      }
+      const bParams = this.parameters.buildings[b.moduleId];
+      const fp = getBuildingFootprint(bParams);
+      const originX = Math.round(b.x);
+      const originY = Math.round(b.y);
+      let relocated = false;
+
+      // For mines displaced by river/road, try nearby valid ore deposit first
+      if (bParams?.requiredTerrain) {
+        const searchR = 36;
+        let bestOre: { x: number; y: number; d: number } | null = null;
+        for (let dy = -searchR; dy <= searchR; dy++) {
+          for (let dx = -searchR; dx <= searchR; dx++) {
+            const nx = originX + dx;
+            const ny = originY + dy;
+            if (nx < 1 || ny < 1 || nx >= mapW - 1 || ny >= mapH - 1) continue;
+            if (this.terrainAt(nx, ny) !== bParams.requiredTerrain) continue;
+            if (!isBuildingFootprintBlocked(nx, ny, b.moduleId, b.id)) {
+              const d = Math.hypot(dx, dy);
+              if (!bestOre || d < bestOre.d) {
+                bestOre = { x: nx, y: ny, d };
+              }
+            }
+          }
+        }
+        if (bestOre) {
+          b.x = bestOre.x;
+          b.y = bestOre.y;
+          relocated = true;
+        }
+      }
+
+      if (!relocated) {
+        const maxR = Math.max(mapW, mapH);
+        outerB: for (let r = 1; r <= maxR; r++) {
+          for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+              if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+              const nx = originX + dx;
+              const ny = originY + dy;
+              if (isPurePlainFootprintFree(nx, ny, fp.w, fp.h, b.id)) {
+                b.x = nx;
+                b.y = ny;
+                relocated = true;
+                break outerB;
+              }
+            }
+          }
+        }
+      }
+
+      if (relocated && b.rallyPoint) {
+        const rx = Math.round(b.rallyPoint.x);
+        const ry = Math.round(b.rallyPoint.y);
+        if (this.isImpassableAt(rx, ry)) {
+          const safeRally = this.findNearestPlainTile(b.x, b.y, true);
+          b.rallyPoint = {
+            x: safeRally.x,
+            y: safeRally.y,
+            farmEntityId: b.rallyPoint.farmEntityId ?? null,
+          };
+        }
+      }
+    }
+
+    // Relocate any unit stranded on water, road-blocked/mountain/forest, or inside a moved building
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'unit' || ent.hp <= 0) continue;
+      if (ent.dropoffInsideBuildingId && this.entities[ent.dropoffInsideBuildingId]) {
+        continue;
+      }
+      const ux = Math.round(ent.x);
+      const uy = Math.round(ent.y);
+      const t = this.terrainAt(ux, uy);
+      const blocked =
+        t === 'river' ||
+        this.isImpassableAt(ux, uy) ||
+        Boolean(this.findBlockingBuilding(ent.x, ent.y));
+      if (blocked) {
+        const safe = this.findNearestPlainTile(ux, uy, true);
+        ent.x = safe.x;
+        ent.y = safe.y;
+        ent.stanceAnchor = { x: safe.x, y: safe.y };
+        if (ent.targetX != null && ent.targetY != null) {
+          const tx = Math.round(ent.targetX);
+          const ty = Math.round(ent.targetY);
+          if (this.isImpassableAt(tx, ty)) {
+            ent.targetX = null;
+            ent.targetY = null;
+          }
+        }
+      }
+    }
   }
 
   public handlePlayerJoin(
@@ -567,6 +798,10 @@ export class WorldSimulationEngine {
       const ownSpawn = getSpawnCenter(
         this.parameters.general.mapWidth,
         this.parameters.general.mapHeight,
+        this.mapSeed,
+        this.parameters.mapGeneration,
+        this.regionId,
+        this.sectorId,
       );
       return { entryX: ownSpawn.x, entryY: ownSpawn.y };
     }
@@ -574,6 +809,10 @@ export class WorldSimulationEngine {
     const entry = getRaidEntryPoint(
       this.parameters.general.mapWidth,
       this.parameters.general.mapHeight,
+      this.mapSeed,
+      this.parameters.mapGeneration,
+      this.regionId,
+      this.sectorId,
     );
     const hCtx = resolveHierarchyContextForSector(this.sectorId);
 
@@ -691,9 +930,23 @@ export class WorldSimulationEngine {
     const w = this.parameters.general.mapWidth;
     const h = this.parameters.general.mapHeight;
     if (index === 0) {
-      return getSpawnCenter(w, h);
+      return getSpawnCenter(
+        w,
+        h,
+        this.mapSeed,
+        this.parameters.mapGeneration,
+        this.regionId,
+        this.sectorId,
+      );
     }
-    return getRaidEntryPoint(w, h);
+    return getRaidEntryPoint(
+      w,
+      h,
+      this.mapSeed,
+      this.parameters.mapGeneration,
+      this.regionId,
+      this.sectorId,
+    );
   }
 
   private getEffectiveCarryCapacity(ownerUid: string, unitModuleId: string): number {
@@ -852,6 +1105,13 @@ export class WorldSimulationEngine {
     minY: number;
     maxY: number;
   } {
+    if (building.moduleId === 'farm') {
+      return getFarmFenceBounds(
+        building.x,
+        building.y,
+        this.parameters.buildings[building.moduleId]?.visualScale ?? 3.8,
+      );
+    }
     const { w, h } = getBuildingFootprint(this.parameters.buildings[building.moduleId]);
     const scale = clamp(this.parameters.general.buildingCollisionScale ?? 0.72, 0.4, 1.0);
     const halfW = w * 0.5 * scale;
@@ -960,6 +1220,104 @@ export class WorldSimulationEngine {
     };
   }
 
+  private isUnitInFarmWheat(unit: EntityInstance, farm: EntityInstance): boolean {
+    const fcx = Math.round(farm.x);
+    const fcy = Math.round(farm.y);
+    const utx = Math.round(unit.x);
+    const uty = Math.round(unit.y);
+    if (Math.abs(utx - fcx) > 2 || Math.abs(uty - fcy) > 2) {
+      return false;
+    }
+    if (this.terrainAt(utx, uty) !== 'plain') {
+      return false;
+    }
+    if (this.findBlockingBuilding(unit.x, unit.y)) {
+      return false;
+    }
+    return this.getPerimeterDistance(unit.x, unit.y, farm) <= 0.72;
+  }
+
+  private getFarmWheatWorkPoint(
+    unit: EntityInstance,
+    farm: EntityInstance,
+  ): { x: number; y: number; inWheat: boolean } {
+    const fcx = Math.round(farm.x);
+    const fcy = Math.round(farm.y);
+    const fence = getFarmFenceBounds(
+      farm.x,
+      farm.y,
+      this.parameters.buildings[farm.moduleId]?.visualScale ?? 3.8,
+    );
+    const maxW = this.parameters.general.mapWidth - 1;
+    const maxH = this.parameters.general.mapHeight - 1;
+
+    const rawCandidates: Array<{ x: number; y: number }> = [];
+    const xs = [fence.minX + 0.16, (fence.minX + fence.maxX) * 0.5, fence.maxX - 0.16];
+    const ys = [fence.minY + 0.16, (fence.minY + fence.maxY) * 0.5, fence.maxY - 0.16];
+
+    for (const d of [0.26, 0.52]) {
+      for (const x of xs) {
+        rawCandidates.push({ x, y: fence.minY - d });
+        rawCandidates.push({ x, y: fence.maxY + d });
+      }
+      for (const y of ys) {
+        rawCandidates.push({ x: fence.minX - d, y });
+        rawCandidates.push({ x: fence.maxX + d, y });
+      }
+    }
+    rawCandidates.push(
+      { x: fence.minX - 0.34, y: fence.minY - 0.34 },
+      { x: fence.maxX + 0.34, y: fence.minY - 0.34 },
+      { x: fence.minX - 0.34, y: fence.maxY + 0.34 },
+      { x: fence.maxX + 0.34, y: fence.maxY + 0.34 },
+    );
+
+    const valid: Array<{ x: number; y: number }> = [];
+    for (const c of rawCandidates) {
+      const px = clamp(c.x, 0.25, maxW - 0.25);
+      const py = clamp(c.y, 0.25, maxH - 0.25);
+      const tx = Math.round(px);
+      const ty = Math.round(py);
+      if (Math.abs(tx - fcx) > 2 || Math.abs(ty - fcy) > 2) continue;
+      if (this.terrainAt(tx, ty) !== 'plain') continue;
+      if (this.isImpassableAt(tx, ty)) continue;
+      if (this.findBlockingBuilding(px, py)) continue;
+      valid.push({ x: px, y: py });
+    }
+
+    if (valid.length > 0) {
+      let unitHash = 0;
+      for (let i = 0; i < unit.id.length; i++) {
+        unitHash = (unitHash * 31 + unit.id.charCodeAt(i)) | 0;
+      }
+      const workers = Object.values(this.entities).filter(
+        (other) =>
+          other.id !== unit.id &&
+          other.entityType === 'unit' &&
+          other.hp > 0 &&
+          !other.dropoffInsideBuildingId &&
+          Math.abs(other.x - fcx) <= 3.5 &&
+          Math.abs(other.y - fcy) <= 3.5,
+      );
+      let best = valid[0];
+      let bestScore = Infinity;
+      for (let idx = 0; idx < valid.length; idx++) {
+        const c = valid[idx];
+        const penalty = (Math.abs((unitHash + idx * 17) % 11) / 10) * 0.62;
+        const occupied = workers.some((w) => Math.hypot(w.x - c.x, w.y - c.y) < 0.36);
+        const score = Math.hypot(c.x - unit.x, c.y - unit.y) + penalty + (occupied ? 1.5 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          best = c;
+        }
+      }
+      return { x: best.x, y: best.y, inWheat: true };
+    }
+
+    const fallback = this.getExteriorStandPoint(unit.x, unit.y, farm, 0.22, unit.id);
+    return { x: fallback.x, y: fallback.y, inWheat: false };
+  }
+
   private pushUnitOutsideBuilding(
     unit: EntityInstance,
     building: EntityInstance,
@@ -1065,13 +1423,32 @@ export class WorldSimulationEngine {
       { dx: 1, dy: 1 },
       { dx: -1, dy: 0 },
       { dx: 0, dy: -1 },
+      { dx: -1, dy: -1 },
+      { dx: 1, dy: -1 },
+      { dx: -1, dy: 1 },
+      { dx: 2, dy: 0 },
+      { dx: 0, dy: 2 },
+      { dx: -2, dy: 0 },
     ];
 
+    const safeCenter = this.findNearestPlainTile(
+      Math.round(player.spawnX),
+      Math.round(player.spawnY),
+      true,
+    );
+    player.spawnX = safeCenter.x;
+    player.spawnY = safeCenter.y;
+
+    const usedTiles = new Set<string>();
     for (let i = 0; i < count; i++) {
       const off = offsets[i % offsets.length];
       const gender: WorkerGender = i % 2 === 0 ? 'male' : 'female';
-      const x = clamp(player.spawnX + off.dx, 0, this.parameters.general.mapWidth - 1);
-      const y = clamp(player.spawnY + off.dy, 0, this.parameters.general.mapHeight - 1);
+      const rawX = clamp(Math.round(player.spawnX) + off.dx, 0, this.parameters.general.mapWidth - 1);
+      const rawY = clamp(Math.round(player.spawnY) + off.dy, 0, this.parameters.general.mapHeight - 1);
+      const spot = this.findNearestPlainTile(rawX, rawY, true, usedTiles);
+      usedTiles.add(tileKey(spot.x, spot.y));
+      const x = spot.x;
+      const y = spot.y;
       const id = genId('wrk');
       this.entities[id] = {
         id,
@@ -3210,6 +3587,10 @@ export class WorldSimulationEngine {
         const spawn = getSpawnCenter(
           this.parameters.general.mapWidth,
           this.parameters.general.mapHeight,
+          this.mapSeed,
+          this.parameters.mapGeneration,
+          this.regionId,
+          this.sectorId,
         );
         player.spawnX = spawn.x;
         player.spawnY = spawn.y;
@@ -4065,11 +4446,14 @@ export class WorldSimulationEngine {
           continue;
         }
 
-        const sowRange = Math.max(0.55, this.parameters.general.gatherRange);
-        const distToFarm = this.getPerimeterDistance(unit.x, unit.y, farm);
-        if (distToFarm > sowRange) {
-          const stand = this.getExteriorStandPoint(unit.x, unit.y, farm, 0.22, unit.id);
-          this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+        const sowWorkPt = this.getFarmWheatWorkPoint(unit, farm);
+        const distToWorkPt = Math.hypot(sowWorkPt.x - unit.x, sowWorkPt.y - unit.y);
+        const distToFence = this.getPerimeterDistance(unit.x, unit.y, farm);
+        const arrivedAtSowSpot = sowWorkPt.inWheat
+          ? distToWorkPt <= 0.34 || (this.isUnitInFarmWheat(unit, farm) && distToWorkPt <= 0.65)
+          : distToFence <= 0.42;
+        if (!arrivedAtSowSpot) {
+          this.moveUnitToward(unit, sowWorkPt.x, sowWorkPt.y, unitTerrain, dt);
           continue;
         }
 
@@ -4291,13 +4675,19 @@ export class WorldSimulationEngine {
         const effectiveGatherRange = tileIsImpassable
           ? Math.max(1.38, this.parameters.general.gatherRange)
           : Math.max(0.35, this.parameters.general.gatherRange);
-        const dist = farmEntity
-          ? this.getPerimeterDistance(unit.x, unit.y, farmEntity)
-          : Math.hypot(targetX - unit.x, targetY - unit.y);
-        if (dist > effectiveGatherRange) {
-          if (farmEntity) {
-            const stand = this.getExteriorStandPoint(unit.x, unit.y, farmEntity, 0.22, unit.id);
-            this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
+        const farmWorkPt = farmEntity ? this.getFarmWheatWorkPoint(unit, farmEntity) : null;
+        const needMove = farmEntity && farmWorkPt
+          ? farmWorkPt.inWheat
+            ? Math.hypot(farmWorkPt.x - unit.x, farmWorkPt.y - unit.y) > 0.34 &&
+              !(
+                this.isUnitInFarmWheat(unit, farmEntity) &&
+                Math.hypot(farmWorkPt.x - unit.x, farmWorkPt.y - unit.y) <= 0.65
+              )
+            : this.getPerimeterDistance(unit.x, unit.y, farmEntity) > 0.42
+          : Math.hypot(targetX - unit.x, targetY - unit.y) > effectiveGatherRange;
+        if (needMove) {
+          if (farmEntity && farmWorkPt) {
+            this.moveUnitToward(unit, farmWorkPt.x, farmWorkPt.y, unitTerrain, dt);
           } else if (tileIsImpassable) {
             const stand = this.findBestAdjacentStandPoint(
               unit,
@@ -4836,6 +5226,38 @@ export class WorldSimulationEngine {
       }
     }
     return { x: cx, y: cy };
+  }
+
+  private findNearestPlainTile(
+    tx: number,
+    ty: number,
+    avoidBuildings = true,
+    avoidTileKeys?: Set<string>,
+  ): { x: number; y: number } {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    const cx = Math.max(0, Math.min(w - 1, tx));
+    const cy = Math.max(0, Math.min(h - 1, ty));
+    const isOk = (nx: number, ny: number): boolean => {
+      if (nx < 1 || ny < 1 || nx >= w - 1 || ny >= h - 1) return false;
+      if (this.terrainAt(nx, ny) !== 'plain') return false;
+      if (avoidTileKeys?.has(tileKey(nx, ny))) return false;
+      if (avoidBuildings && this.findBlockingBuilding(nx, ny)) return false;
+      return true;
+    };
+    if (isOk(cx, cy)) return { x: cx, y: cy };
+    const maxR = Math.max(24, Math.min(48, Math.max(w, h)));
+    for (let r = 1; r <= maxR; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (isOk(nx, ny)) return { x: nx, y: ny };
+        }
+      }
+    }
+    return this.findNearestPassableTile(cx, cy);
   }
 
   private segmentCrossesImpassable(x0: number, y0: number, x1: number, y1: number): boolean {
