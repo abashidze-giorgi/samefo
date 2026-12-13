@@ -3248,44 +3248,83 @@ function drawProceduralFortification(args: {
 
     if (isoSprite && horizSprite && vertSprite && postSprite) {
       const logH = (37 + (level - 1) * 2.5) * z;
-      const isoW = 36.8 * z;
-      const isoH = logH + 18.4 * z;
-      const isoLeft = cx - isoW / 2;
-      const isoTop = cy + 9.2 * z - isoH;
 
-      const horizW = 68 * z;
+      // In iso/sprite.jpg (cropped 788x993): logs span u=0..0.945 (excluding protruding right rail stub at 0.945..1.00).
+      // Each individual log is 0.6274 of sprite height -> isoH = logH / 0.6274 so log height matches horiz/gate wings.
+      // Centers of log 1..12 span 0.933 of cropped width across 33.2*z screen width (~0.6*z bark overlap per seam).
+      // Applying vertical shearY = -0.1636 keeps every log 100% upright while aligning bottom/top slopes to exact 2:1 (dy/dx = 0.5000).
+      const isoCropFrac = 0.945;
+      const isoW = 35.6 * z;
+      const isoH = logH / 0.6274;
+      const isoLeft = cx - isoW * 0.49;
+      const isoTop = cy + 4.0 * z - 0.812 * isoH;
+
+      // In horiz/sprite.jpg (1144x811): logs span u=0.025..0.975 (outermost rail tips occupy outer 2% each side).
+      // Cropping to 0.02..0.98 removes dangling outer rail tabs while spanning 65.2*z (exact 64*z tile + 0.6*z overlap per side).
+      const horizCropStart = 0.02;
+      const horizCropSpan = 0.96;
+      const horizW = 65.2 * z;
       const horizLeft = cx - horizW / 2;
-      const horizTop = cy + 2.5 * z - logH;
+      const horizTop = cy + 4.0 * z - logH;
 
-      const vertW = 11.4 * z;
-      const vertSegH = logH + 17.5 * z;
+      // In vert/sprite.jpg (68x1177): front-most log shaft+tip spans bottom 53% (0.47..1.00),
+      // while cascading stepped spear tips behind it span top 47% (32.8*z ≈ full 32*z vertical tile height).
+      const vertW = 12.2 * z;
+      const vertFullH = logH / 0.53;
+
+      // Check if wall terminates straight into a wood_gate / gatehouse flank (flush attachment, no extra tall end bastion)
+      const neighborIsGate = (nx: number, ny: number): boolean =>
+        allEntities.some((other) => {
+          if (other.id === ent.id || other.entityType !== 'building') return false;
+          const bp = params.buildings[other.moduleId];
+          if (!bp?.isGate) return false;
+          const fp = getBuildingFootprint(bp, other.orientation);
+          const ox = Math.round(other.x);
+          const oy = Math.round(other.y);
+          const minX = ox - Math.floor((fp.w - 1) / 2);
+          const minY = oy - Math.floor((fp.h - 1) / 2);
+          return nx >= minX && nx < minX + fp.w && ny >= minY && ny < minY + fp.h;
+        });
+
+      const touchesGateStraight =
+        activeCount === 1 &&
+        ((connN && neighborIsGate(ex, ey - 1)) ||
+          (connE && neighborIsGate(ex + 1, ey)) ||
+          (connS && neighborIsGate(ex, ey + 1)) ||
+          (connW && neighborIsGate(ex - 1, ey)) ||
+          (connNE && neighborIsGate(ex + 1, ey - 1)) ||
+          (connNW && neighborIsGate(ex - 1, ey - 1)) ||
+          (connSE && neighborIsGate(ex + 1, ey + 1)) ||
+          (connSW && neighborIsGate(ex - 1, ey + 1)));
+
+      const drawBastion = isCornerOrJunction && !touchesGateStraight;
 
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.globalAlpha = ent.completed ? 1 : 0.72 + ent.buildProgress * 0.25;
 
       // Continuous flat ground cast shadows (butt caps avoid dark polka-dot overlaps at tile joints)
-      ctx.strokeStyle = 'rgba(16, 22, 10, 0.21)';
-      ctx.lineWidth = Math.max(2, 5.8 * z);
+      ctx.strokeStyle = 'rgba(16, 22, 10, 0.20)';
+      ctx.lineWidth = Math.max(2, 5.6 * z);
       ctx.lineCap = 'butt';
       for (const d of activeDirs) {
         const edgePt = gridToScreen(ex + d.dx, ey + d.dy, camera, canvasWidth, canvasHeight);
         ctx.beginPath();
-        ctx.moveTo(cx + 2.5 * z, cy + 2.2 * z);
-        ctx.lineTo(edgePt.sx + 2.5 * z, edgePt.sy + 2.2 * z);
+        ctx.moveTo(cx + 2.5 * z, cy + 3.2 * z);
+        ctx.lineTo(edgePt.sx + 2.5 * z, edgePt.sy + 3.2 * z);
         ctx.stroke();
       }
-      if (isCornerOrJunction) {
-        ctx.fillStyle = 'rgba(16, 22, 10, 0.23)';
+      if (drawBastion) {
+        ctx.fillStyle = 'rgba(16, 22, 10, 0.22)';
         ctx.beginPath();
-        ctx.ellipse(cx + 2.5 * z, cy + 4.5 * z, 12.5 * z, 6.2 * z, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx + 2.5 * z, cy + 5.0 * z, 12.2 * z, 6.1 * z, 0, 0, Math.PI * 2);
         ctx.fill();
       }
 
       // Progressive bottom-up reveal while villagers are raising the palisade
       if (!ent.completed) {
-        const bottomY = cy + 22 * z;
-        const totalRevealH = logH + 46 * z;
+        const bottomY = cy + 24 * z;
+        const totalRevealH = logH + 50 * z;
         const shownH = totalRevealH * Math.max(0.22, ent.buildProgress);
         ctx.beginPath();
         ctx.rect(cx - 56 * z, bottomY - shownH, 112 * z, shownH + 8 * z);
@@ -3295,25 +3334,26 @@ function drawProceduralFortification(args: {
       const drawIsoSlice = (mirror: boolean, half: 'full' | 'left' | 'right') => {
         const sw = isoSprite.width;
         const sh = isoSprite.height;
-        const fracStart = half === 'right' ? 0.44 : 0;
-        const fracSpan = half === 'full' ? 1 : 0.56;
+        const usableSw = sw * isoCropFrac;
+        const uStart = half === 'right' ? 0.45 : 0;
+        const uSpan = half === 'full' ? 1 : half === 'left' ? 0.55 : 0.55;
         ctx.save();
-        ctx.translate(cx, cy);
+        ctx.translate(cx, cy + 4.0 * z);
         if (mirror) {
           ctx.scale(-1, 1);
         }
-        // Subtle vertical shear aligns the sprite's log baseline cleanly to the 2:1 isometric tile slope
-        ctx.transform(1, 0.085, 0, 1, 0, 0);
-        ctx.translate(-cx, -cy);
+        // Vertical shear tilts log baseline to exact 2:1 isometric tile slope (dy/dx = 0.5000) while keeping logs vertical
+        ctx.transform(1, -0.1636, 0, 1, 0, 0);
+        ctx.translate(-cx, -(cy + 4.0 * z));
         ctx.drawImage(
           isoSprite.canvas,
-          sw * fracStart,
+          usableSw * uStart,
           0,
-          sw * fracSpan,
+          usableSw * uSpan,
           sh,
-          isoLeft + isoW * fracStart,
+          isoLeft + isoW * uStart,
           isoTop,
-          isoW * fracSpan,
+          isoW * uSpan,
           isoH,
         );
         ctx.restore();
@@ -3322,51 +3362,73 @@ function drawProceduralFortification(args: {
       const drawHorizSlice = (half: 'full' | 'left' | 'right') => {
         const sw = horizSprite.width;
         const sh = horizSprite.height;
-        const fracStart = half === 'right' ? 0.46 : 0;
-        const fracSpan = half === 'full' ? 1 : 0.54;
+        const uStart = half === 'right' ? 0.47 : 0;
+        const uSpan = half === 'full' ? 1 : 0.53;
+        const sx = sw * (horizCropStart + horizCropSpan * uStart);
+        const sWidth = sw * (horizCropSpan * uSpan);
         ctx.drawImage(
           horizSprite.canvas,
-          sw * fracStart,
+          sx,
           0,
-          sw * fracSpan,
+          sWidth,
           sh,
-          horizLeft + horizW * fracStart,
+          horizLeft + horizW * uStart,
           horizTop,
-          horizW * fracSpan,
+          horizW * uSpan,
           logH,
         );
       };
 
-      const drawVertHalf = (which: 'nw' | 'se', fromBastion = false) => {
-        if (which === 'se' && fromBastion) {
-          // Anchor the emerging SE vertical wall cleanly at the bastion's front face
-          // so it never slices over the upper bastion's parapet crown.
-          const sw = vertSprite.width;
-          const sh = vertSprite.height;
-          const srcY = sh * 0.24;
-          const srcH = sh * 0.76;
-          const drawH = logH + 10.5 * z;
-          const baseY = cy + 17.5 * z;
+      const drawVertSegment = (mode: 'full' | 'nw' | 'se') => {
+        const sw = vertSprite.width;
+        const sh = vertSprite.height;
+        if (mode === 'full') {
+          // Single unified vertical cascade spanning the full 32*z N-S tile run at true logH height
+          const baseY = cy + 20.0 * z;
           ctx.drawImage(
             vertSprite.canvas,
             0,
-            srcY,
+            0,
             sw,
-            srcH,
+            sh,
             cx - vertW / 2,
-            baseY - drawH,
+            baseY - vertFullH,
             vertW,
-            drawH,
+            vertFullH,
           );
           return;
         }
-        const baseY = which === 'nw' ? cy + 1.5 * z : cy + 17.5 * z;
+        if (mode === 'nw') {
+          const baseY = cy + 5.5 * z;
+          const nwH = logH + 17.5 * z;
+          ctx.drawImage(
+            vertSprite.canvas,
+            0,
+            0,
+            sw,
+            sh,
+            cx - vertW / 2,
+            baseY - nwH,
+            vertW,
+            nwH,
+          );
+          return;
+        }
+        // mode === 'se' exiting a corner bastion: crop upper 26% so front cascade begins cleanly below the bastion's parapet
+        const srcY = sh * 0.26;
+        const srcH = sh * 0.74;
+        const drawH = logH + 14.5 * z;
+        const baseY = cy + 20.0 * z;
         ctx.drawImage(
           vertSprite.canvas,
+          0,
+          srcY,
+          sw,
+          srcH,
           cx - vertW / 2,
-          baseY - vertSegH,
+          baseY - drawH,
           vertW,
-          vertSegH,
+          drawH,
         );
       };
 
@@ -3377,34 +3439,33 @@ function drawProceduralFortification(args: {
       } else if (isStraightPair && connSW && connNE) {
         drawHorizSlice('full');
       } else if (isStraightPair && connNW && connSE) {
-        drawVertHalf('nw');
-        drawVertHalf('se');
+        drawVertSegment('full');
       } else {
         // Back half-segments (strict back-to-front isometric depth order)
-        if (connNW) drawVertHalf('nw');
-        if (connN) drawIsoSlice(true, 'left');
-        if (connW) drawIsoSlice(false, 'left');
-        if (connNE) drawHorizSlice('right');
-        if (connSW) drawHorizSlice('left');
+        if (connNW) drawVertSegment('nw');
+        if (connN) drawIsoSlice(true, drawBastion ? 'left' : 'full');
+        if (connW) drawIsoSlice(false, drawBastion ? 'left' : 'full');
+        if (connNE) drawHorizSlice(drawBastion ? 'right' : 'full');
+        if (connSW) drawHorizSlice(drawBastion ? 'left' : 'full');
 
         // Sturdy Adjarian corner/junction/endpoint log bastion post
-        if (isCornerOrJunction) {
+        if (drawBastion) {
           const postH = logH * 1.24;
           const postAspect = postSprite.width / Math.max(1, postSprite.height);
           const postW = postH * postAspect;
           ctx.drawImage(
             postSprite.canvas,
             cx - postW / 2,
-            cy + 8.0 * z - postH,
+            cy + 8.5 * z - postH,
             postW,
             postH,
           );
         }
 
         // Front half-segments (rendered in front of corner bastion)
-        if (connE) drawIsoSlice(false, 'right');
-        if (connS) drawIsoSlice(true, 'right');
-        if (connSE) drawVertHalf('se', isCornerOrJunction);
+        if (connE) drawIsoSlice(false, drawBastion ? 'right' : 'full');
+        if (connS) drawIsoSlice(true, drawBastion ? 'right' : 'full');
+        if (connSE) drawVertSegment(drawBastion ? 'se' : 'full');
       }
 
       ctx.restore();

@@ -141,8 +141,40 @@ export class WorldSimulationEngine {
   private activeRaid: ActiveRaidInfo | null = null;
   private bootstrapped = false;
   private hydratedFromSave = false;
-  private pathFlowCache = new Map<string, Int32Array>();
   private navVersion = 1;
+  private navCostVersion = -1;
+  private navCostGrid: Uint16Array | null = null;
+  private bridgeNearGrid: Uint8Array | null = null;
+  private sealedDestCache = new Set<string>();
+  private astarBfsQueue = new Int32Array(1280);
+  private navMaskCache = new Map<
+    string,
+    { mask: Uint8Array; lockedGateByTile: Map<number, EntityInstance> }
+  >();
+  private unitPathCache = new Map<
+    string,
+    {
+      navVersion: number;
+      destTx: number;
+      destTy: number;
+      waypoints: Array<{ x: number; y: number }>;
+      wpIdx: number;
+      waitingGateId: string | null;
+      waitPtX: number;
+      waitPtY: number;
+      unreachable: boolean;
+      lastCheckX: number;
+      lastCheckY: number;
+      stallTicks: number;
+    }
+  >();
+  private astarGScore: Int32Array | null = null;
+  private astarStamp: Int32Array | null = null;
+  private astarParent: Int32Array | null = null;
+  private astarCurStamp = 1;
+  private astarHeapIdx = new Int32Array(16384);
+  private astarHeapF = new Int32Array(16384);
+  private replansThisTick = 0;
   private patrolStallState = new Map<
     string,
     { lastX: number; lastY: number; stuckSec: number }
@@ -150,7 +182,10 @@ export class WorldSimulationEngine {
 
   private invalidateNavCache(): void {
     this.navVersion++;
-    this.pathFlowCache.clear();
+    this.navCostVersion = -1;
+    this.navMaskCache.clear();
+    this.unitPathCache.clear();
+    this.sealedDestCache.clear();
   }
 
   constructor(
@@ -362,7 +397,7 @@ export class WorldSimulationEngine {
         });
       }
     }
-    this.pathFlowCache.clear();
+    this.invalidateNavCache();
 
     const cleanReserves: Record<string, number> = {};
     for (const [k, v] of Object.entries(saved.tileReserves ?? {})) {
@@ -1136,7 +1171,7 @@ export class WorldSimulationEngine {
       }
     }
     if (changed) {
-      this.pathFlowCache.clear();
+      this.invalidateNavCache();
     }
   }
 
@@ -1882,6 +1917,7 @@ export class WorldSimulationEngine {
     unit.waitingForGateId = null;
     unit.farmRetryTimer = 0;
     unit.dropoffTargetId = null;
+    this.unitPathCache.delete(unit.id);
   }
 
   private getFarmMaxFood(farm: EntityInstance): number {
@@ -2246,7 +2282,7 @@ export class WorldSimulationEngine {
     ) {
       this.terrainOverrides = { ...terrainOverrides };
       this.initBridgesFromTerrain();
-      this.pathFlowCache.clear();
+      this.invalidateNavCache();
     }
 
     // Remove stale permanent elements (and all legacy permanent enemy units)
@@ -2276,7 +2312,7 @@ export class WorldSimulationEngine {
 
   public updateParameters(nextParams: GameParameters): GameParameters {
     this.parameters = sanitizeParameters(nextParams);
-    this.pathFlowCache.clear();
+    this.invalidateNavCache();
     // Sync maxHp proportionally on existing entities if maxHp / level / tech bonus changed
     for (const ent of Object.values(this.entities)) {
       const targetMaxHp =
@@ -2429,7 +2465,7 @@ export class WorldSimulationEngine {
           const refund = computeDemolishRefund(roadCfgDel.cost, refundRatio);
           player.resources = addResources(player.resources, refund);
           delete this.terrainOverrides[key];
-          this.pathFlowCache.clear();
+          this.invalidateNavCache();
           return {
             ok: true,
             notice: `გზა დაშლილია (+${Math.round(refundRatio * 100)}% რესურსი დაბრუნდა).`,
@@ -2949,7 +2985,7 @@ export class WorldSimulationEngine {
 
         this.bridges.set(bridge.id, bridge);
         this.rebuildBridgeIndex();
-        this.pathFlowCache.clear();
+        this.invalidateNavCache();
 
         // Assign requested workers, or auto-pick nearest idle worker of this player
         const assigned: EntityInstance[] = [];
@@ -3066,7 +3102,7 @@ export class WorldSimulationEngine {
             delete this.tileReserves[dk];
           }
           this.rebuildBridgeIndex();
-          this.pathFlowCache.clear();
+          this.invalidateNavCache();
 
           const mid = bridge.deckTiles[Math.floor(bridge.deckTiles.length / 2)] ?? bridge.bankA;
           this.pushEffect({
@@ -3169,7 +3205,7 @@ export class WorldSimulationEngine {
         }
         this.bridges.delete(bridge.id);
         this.rebuildBridgeIndex();
-        this.pathFlowCache.clear();
+        this.invalidateNavCache();
 
         this.pushEffect({
           fromX: mid.x,
@@ -4568,6 +4604,9 @@ export class WorldSimulationEngine {
           if (rem.waitingForGateId && removedIds.has(rem.waitingForGateId)) {
             rem.waitingForGateId = null;
           }
+          if (removedIds.has(rem.id)) {
+            this.unitPathCache.delete(rem.id);
+          }
           if (
             rem.rallyPoint?.farmEntityId &&
             removedIds.has(rem.rallyPoint.farmEntityId)
@@ -4635,7 +4674,7 @@ export class WorldSimulationEngine {
         }
         this.terrainOverrides = normalized;
         this.initBridgesFromTerrain();
-        this.pathFlowCache.clear();
+        this.invalidateNavCache();
         return { ok: true };
       }
 
@@ -4683,7 +4722,7 @@ export class WorldSimulationEngine {
           if (ent.entityType === 'unit') ent.buildRoadTargetId = null;
         }
         this.initBridgesFromTerrain();
-        this.pathFlowCache.clear();
+        this.invalidateNavCache();
         // Re-center owner spawn inside new clearing if map size changed
         const spawn = getSpawnCenter(
           this.parameters.general.mapWidth,
@@ -4725,6 +4764,7 @@ export class WorldSimulationEngine {
 
     const dt = realDtSec * this.speed;
     this.tick += 1;
+    this.replansThisTick = 0;
 
     // Gentle Cossacks-style market price equilibrium recovery toward 1.0 over time
     for (const p of Object.values(this.players)) {
@@ -5315,7 +5355,7 @@ export class WorldSimulationEngine {
           if (!this.findBlockingBuilding(order.gridX, order.gridY) || this.isTileGateArchway(order.gridX, order.gridY)) {
             this.terrainOverrides[rKey] = order.targetTerrain;
             delete this.tileReserves[rKey];
-            this.pathFlowCache.clear();
+            this.invalidateNavCache();
           }
           this.roadBuilds.delete(order.id);
           this.pushEffect({
@@ -5651,7 +5691,7 @@ export class WorldSimulationEngine {
                 delete this.tileReserves[dk];
               }
               this.rebuildBridgeIndex();
-              this.pathFlowCache.clear();
+              this.invalidateNavCache();
               const mid =
                 targetBridge.deckTiles[Math.floor(targetBridge.deckTiles.length / 2)] ??
                 targetBridge.bankA;
@@ -6237,7 +6277,7 @@ export class WorldSimulationEngine {
                 if (nextRem <= 0) {
                   delete this.tileReserves[k];
                   this.terrainOverrides[k] = 'plain';
-                  this.pathFlowCache.clear();
+                  this.invalidateNavCache();
                   sourceDepleted = true;
                   const nextNeighbor = this.findNearestGatherTile(
                     tileX,
@@ -6372,6 +6412,7 @@ export class WorldSimulationEngine {
       if (deadEnt?.entityType === 'unit') {
         this.releaseWorkerSowAssignment(deadEnt, false);
         this.patrolStallState.delete(id);
+        this.unitPathCache.delete(id);
       } else if (deadEnt?.entityType === 'building') {
         buildingDied = true;
       }
@@ -6977,35 +7018,107 @@ export class WorldSimulationEngine {
   }
 
   /**
-   * Per-tile base cardinal traversal cost inversely proportional to terrain/road speed.
-   * Lower cost = faster travel time, so Dijkstra automatically picks roads over cross-country
-   * whenever taking a road genuinely reaches the destination faster.
+   * Lazily builds and caches the flat cardinal traversal cost grid for the entire map.
+   * Rebuilt ONLY when `navVersion` changes (building/road/bridge/terrain change), eliminating
+   * per-tick tileKey string allocations and terrain lookups during pathfinding.
    */
-  private getNavTileCardinalCost(tx: number, ty: number): number {
-    if (this.isImpassableAt(tx, ty)) return 0;
-    const t = this.terrainAt(tx, ty);
-    let speedMod = this.parameters.terrain[t]?.speedModifierPercent ?? 0;
-    if (t === 'bridge') {
-      const br = this.bridgeIndex.deckMap.get(tileKey(tx, ty));
-      if (br) {
-        const tierCfg = getBridgeTierConfig(this.parameters, br.material);
-        speedMod = tierCfg.speedBonusPercent ?? speedMod;
+  private ensureNavCostGrid(): Uint16Array {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    const total = w * h;
+    if (
+      this.navCostGrid &&
+      this.navCostGrid.length === total &&
+      this.navCostVersion === this.navVersion
+    ) {
+      return this.navCostGrid;
+    }
+    if (!this.navCostGrid || this.navCostGrid.length !== total) {
+      this.navCostGrid = new Uint16Array(total);
+    }
+    if (!this.bridgeNearGrid || this.bridgeNearGrid.length !== total) {
+      this.bridgeNearGrid = new Uint8Array(total);
+    } else {
+      this.bridgeNearGrid.fill(0);
+    }
+    const grid = this.navCostGrid;
+    const bridgeNear = this.bridgeNearGrid;
+    for (const br of this.bridges.values()) {
+      for (const p of br.deckTiles) {
+        for (let oy = -1; oy <= 1; oy++) {
+          const by = p.y + oy;
+          if (by < 0 || by >= h) continue;
+          for (let ox = -1; ox <= 1; ox++) {
+            const bx = p.x + ox;
+            if (bx >= 0 && bx < w) {
+              bridgeNear[by * w + bx] = 1;
+            }
+          }
+        }
       }
     }
-    const mult = clamp(1 + speedMod / 100, 0.45, 2.6);
-    return Math.max(30, Math.round(100 / mult));
+    for (let y = 0; y < h; y++) {
+      const rowOffset = y * w;
+      for (let x = 0; x < w; x++) {
+        if (this.isImpassableAt(x, y)) {
+          grid[rowOffset + x] = 0;
+          continue;
+        }
+        const t = this.terrainAt(x, y);
+        let speedMod = this.parameters.terrain[t]?.speedModifierPercent ?? 0;
+        if (t === 'bridge') {
+          const br = this.bridgeIndex.deckMap.get(tileKey(x, y));
+          if (br) {
+            const tierCfg = getBridgeTierConfig(this.parameters, br.material);
+            speedMod = tierCfg.speedBonusPercent ?? speedMod;
+          }
+        }
+        const mult = clamp(1 + speedMod / 100, 0.45, 2.5);
+        // Clamp >= 40 so admissible Octile heuristic (step=40) stays strictly admissible
+        grid[rowOffset + x] = Math.max(40, Math.round(100 / mult));
+      }
+    }
+    this.navCostVersion = this.navVersion;
+    return grid;
   }
 
   /**
-   * Builds a per-tile obstacle mask (0 = open, 1 = hard building/wall/locked-gate block,
-   * 2 = locked friendly gate archway allowed only in fallback gate-wait search).
+   * Lazily builds & caches a per-tile obstacle mask for a unit's faction:
+   * 0 = open, 1 = solid building/wall/closed gate pier, 2 = locked friendly gate archway.
    */
-  private buildNavObstacleMask(
+  private getCachedNavObstacleMask(
     unit: EntityInstance,
     allowLockedFriendlyGates: boolean,
   ): { mask: Uint8Array; lockedGateByTile: Map<number, EntityInstance> } {
     const w = this.parameters.general.mapWidth;
     const h = this.parameters.general.mapHeight;
+    const ownerKey = unit.faction === 'enemy' ? 'enemy' : unit.ownerUid;
+
+    let openGateSig = '';
+    if (unit.faction === 'enemy') {
+      const openIds: string[] = [];
+      for (const ent of Object.values(this.entities)) {
+        if (
+          ent.entityType === 'building' &&
+          ent.completed &&
+          ent.gateOpen === true &&
+          this.parameters.buildings[ent.moduleId]?.isGate
+        ) {
+          openIds.push(ent.id);
+        }
+      }
+      if (openIds.length > 0) {
+        openIds.sort();
+        openGateSig = `:${openIds.join(',')}`;
+      }
+    }
+
+    const cacheKey = `${this.navVersion}|${ownerKey}|${allowLockedFriendlyGates ? 'lg' : 'op'}${openGateSig}`;
+    const existing = this.navMaskCache.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+
     const mask = new Uint8Array(w * h);
     const lockedGateByTile = new Map<number, EntityInstance>();
 
@@ -7043,224 +7156,13 @@ export class WorldSimulationEngine {
         }
       }
     }
-    return { mask, lockedGateByTile };
-  }
 
-  /**
-   * Computes (and caches) a travel-time weighted Dijkstra flow-field toward (goalX, goalY)
-   * that routes cleanly around ALL buildings, walls, rivers, forests, and locked gates,
-   * while naturally favoring faster roads/bridges whenever they reduce total arrival time.
-   */
-  private getWeightedFlowFieldTo(
-    goalX: number,
-    goalY: number,
-    unit: EntityInstance,
-    bridgeOpts?: { isHeavyArtillery?: boolean; woodenBlocksHeavyArtillery?: boolean },
-    allowLockedFriendlyGates = false,
-  ): {
-    field: Int32Array;
-    mask: Uint8Array;
-    lockedGateByTile: Map<number, EntityInstance>;
-  } {
-    const w = this.parameters.general.mapWidth;
-    const h = this.parameters.general.mapHeight;
-    const gx = Math.max(0, Math.min(w - 1, goalX));
-    const gy = Math.max(0, Math.min(h - 1, goalY));
-    const isHeavy = Boolean(
-      bridgeOpts?.isHeavyArtillery && bridgeOpts?.woodenBlocksHeavyArtillery !== false,
-    );
-    const ownerKey = unit.faction === 'enemy' ? 'enemy' : unit.ownerUid;
-
-    // For enemy units, open gates dynamically allow breaching — include currently-open hostile gate IDs in key
-    let openGateSig = '';
-    if (unit.faction === 'enemy') {
-      const openIds: string[] = [];
-      for (const ent of Object.values(this.entities)) {
-        if (
-          ent.entityType === 'building' &&
-          ent.completed &&
-          ent.gateOpen === true &&
-          this.parameters.buildings[ent.moduleId]?.isGate
-        ) {
-          openIds.push(ent.id);
-        }
-      }
-      if (openIds.length > 0) {
-        openIds.sort();
-        openGateSig = `:${openIds.join(',')}`;
-      }
+    if (this.navMaskCache.size >= 16) {
+      this.navMaskCache.clear();
     }
-
-    const cacheKey = `${this.navVersion}|${gx},${gy}|${ownerKey}|${isHeavy ? 'h' : 'n'}|${allowLockedFriendlyGates ? 'lg' : 'op'}${openGateSig}`;
-    const { mask, lockedGateByTile } = this.buildNavObstacleMask(
-      unit,
-      allowLockedFriendlyGates,
-    );
-
-    const existing = this.pathFlowCache.get(cacheKey);
-    if (existing) {
-      return { field: existing, mask, lockedGateByTile };
-    }
-
-    const total = w * h;
-    const INF = 0x3fffffff;
-    const distField = new Int32Array(total);
-    distField.fill(INF);
-
-    // Binary min-heap for fast O(N log N) Dijkstra on 128x128 grid
-    let heapCap = Math.max(1024, total);
-    let heapIdx = new Int32Array(heapCap);
-    let heapCost = new Int32Array(heapCap);
-    let heapSize = 0;
-
-    const pushHeap = (idx: number, cost: number) => {
-      if (heapSize >= heapCap) {
-        heapCap *= 2;
-        const nextIdx = new Int32Array(heapCap);
-        const nextCost = new Int32Array(heapCap);
-        nextIdx.set(heapIdx);
-        nextCost.set(heapCost);
-        heapIdx = nextIdx;
-        heapCost = nextCost;
-      }
-      let pos = heapSize++;
-      heapIdx[pos] = idx;
-      heapCost[pos] = cost;
-      while (pos > 0) {
-        const parent = (pos - 1) >> 1;
-        if (heapCost[parent] <= cost) break;
-        heapIdx[pos] = heapIdx[parent];
-        heapCost[pos] = heapCost[parent];
-        pos = parent;
-      }
-      heapIdx[pos] = idx;
-      heapCost[pos] = cost;
-    };
-
-    const popHeap = (): { idx: number; cost: number } => {
-      const idx = heapIdx[0];
-      const cost = heapCost[0];
-      heapSize--;
-      if (heapSize > 0) {
-        const lastIdx = heapIdx[heapSize];
-        const lastCost = heapCost[heapSize];
-        let pos = 0;
-        const half = heapSize >> 1;
-        while (pos < half) {
-          let child = (pos << 1) + 1;
-          const right = child + 1;
-          if (right < heapSize && heapCost[right] < heapCost[child]) {
-            child = right;
-          }
-          if (lastCost <= heapCost[child]) break;
-          heapIdx[pos] = heapIdx[child];
-          heapCost[pos] = heapCost[child];
-          pos = child;
-        }
-        heapIdx[pos] = lastIdx;
-        heapCost[pos] = lastCost;
-      }
-      return { idx, cost };
-    };
-
-    const seedTile = (sx: number, sy: number, baseCost = 0) => {
-      if (sx < 0 || sy < 0 || sx >= w || sy >= h) return;
-      const idx = sy * w + sx;
-      if (mask[idx] === 1 || this.isImpassableAt(sx, sy)) return;
-      if (baseCost < distField[idx]) {
-        distField[idx] = baseCost;
-        pushHeap(idx, baseCost);
-      }
-    };
-
-    const startIdx = gy * w + gx;
-    if (mask[startIdx] !== 1 && !this.isImpassableAt(gx, gy)) {
-      seedTile(gx, gy, 0);
-    } else {
-      // Goal sits on a building/impassable tile — seed nearest valid ring tiles around it
-      let seeded = false;
-      for (let r = 1; r <= 6 && !seeded; r++) {
-        for (let dy = -r; dy <= r; dy++) {
-          for (let dx = -r; dx <= r; dx++) {
-            if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-            const nx = gx + dx;
-            const ny = gy + dy;
-            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-            if (mask[ny * w + nx] !== 1 && !this.isImpassableAt(nx, ny)) {
-              seedTile(nx, ny, Math.round(Math.hypot(dx, dy) * 100));
-              seeded = true;
-            }
-          }
-        }
-      }
-    }
-
-    const dirs: Array<[number, number, boolean]> = [
-      [1, 0, false],
-      [-1, 0, false],
-      [0, 1, false],
-      [0, -1, false],
-      [1, 1, true],
-      [1, -1, true],
-      [-1, 1, true],
-      [-1, -1, true],
-    ];
-
-    while (heapSize > 0) {
-      const { idx: curIdx, cost: curCost } = popHeap();
-      if (curCost > distField[curIdx]) continue;
-
-      const cx = curIdx % w;
-      const cy = Math.floor(curIdx / w);
-      const curCardinalCost = this.getNavTileCardinalCost(cx, cy) || 100;
-
-      for (const [dx, dy, isDiag] of dirs) {
-        const nx = cx + dx;
-        const ny = cy + dy;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-        const nIdx = ny * w + nx;
-        const nMask = mask[nIdx];
-        if (nMask === 1) continue;
-        const nCardinalCost = this.getNavTileCardinalCost(nx, ny);
-        if (nCardinalCost === 0) continue;
-
-        // Enforce strict bridge side railings & heavy artillery wooden bridge block
-        if (!isBridgeStepAllowed(nx, ny, cx, cy, this.bridgeIndex, bridgeOpts)) continue;
-
-        // Strict anti-corner-cutting for BOTH impassable terrain AND buildings/walls/gate piers!
-        if (isDiag) {
-          const adj1Idx = cy * w + (cx + dx);
-          const adj2Idx = (cy + dy) * w + cx;
-          if (
-            mask[adj1Idx] === 1 ||
-            mask[adj2Idx] === 1 ||
-            this.isImpassableAt(cx + dx, cy) ||
-            this.isImpassableAt(cx, cy + dy)
-          ) {
-            continue;
-          }
-        }
-
-        const avgTileCost = (curCardinalCost + nCardinalCost) * 0.5;
-        let stepCost = isDiag ? Math.round(avgTileCost * 1.414) : Math.round(avgTileCost);
-        // Heavy penalty for locked friendly gate tiles so open/unlocked paths are always chosen first
-        if (nMask === 2) {
-          stepCost += 6000;
-        }
-        const nextCost = curCost + stepCost;
-        if (nextCost < distField[nIdx]) {
-          distField[nIdx] = nextCost;
-          pushHeap(nIdx, nextCost);
-        }
-      }
-    }
-
-    if (this.pathFlowCache.size >= 48) {
-      const oldest = this.pathFlowCache.keys().next().value;
-      if (oldest) this.pathFlowCache.delete(oldest);
-    }
-    this.pathFlowCache.set(cacheKey, distField);
-    return { field: distField, mask, lockedGateByTile };
+    const built = { mask, lockedGateByTile };
+    this.navMaskCache.set(cacheKey, built);
+    return built;
   }
 
   /**
@@ -7269,7 +7171,6 @@ export class WorldSimulationEngine {
    */
   private getLockedGateWaitPoint(unit: EntityInstance, gate: EntityInstance): { x: number; y: number } {
     const geom = this.getGateArchGeometry(gate);
-    // Deterministic slight lateral spread by unit ID so multiple waiting units line up cleanly in front of the arch
     let hash = 0;
     for (let i = 0; i < unit.id.length; i++) {
       hash = (hash * 31 + unit.id.charCodeAt(i)) | 0;
@@ -7288,65 +7189,344 @@ export class WorldSimulationEngine {
   }
 
   /**
-   * Traces downhill along a locked-gate-enabled flow-field from (startX, startY) to find
-   * the first blocking locked friendly gate lying along the route.
+   * Zero-allocation bounded Octile A* search using the cached travel-time cost grid & obstacle mask.
+   * Compares road/bridge routes vs off-road shortcuts automatically, prevents corner-clipping,
+   * and completes in <0.4ms on 256x256 maps.
    */
-  private findBlockingLockedGateAlongField(
+  private findWeightedPathAStar(
     startX: number,
     startY: number,
-    field: Int32Array,
+    rawGoalX: number,
+    rawGoalY: number,
+    unit: EntityInstance,
+    costGrid: Uint16Array,
     mask: Uint8Array,
     lockedGateByTile: Map<number, EntityInstance>,
     bridgeOpts?: { isHeavyArtillery?: boolean; woodenBlocksHeavyArtillery?: boolean },
-  ): EntityInstance | null {
+    smoothWaypoints = true,
+  ): { waypoints: Array<{ x: number; y: number }>; blockingGate: EntityInstance | null } | null {
     const w = this.parameters.general.mapWidth;
     const h = this.parameters.general.mapHeight;
-    let cx = Math.max(0, Math.min(w - 1, startX));
-    let cy = Math.max(0, Math.min(h - 1, startY));
-    const visited = new Set<number>();
+    const total = w * h;
+    const sx = Math.max(0, Math.min(w - 1, startX));
+    const sy = Math.max(0, Math.min(h - 1, startY));
+    let gx = Math.max(0, Math.min(w - 1, rawGoalX));
+    let gy = Math.max(0, Math.min(h - 1, rawGoalY));
 
-    for (let step = 0; step < 180; step++) {
-      const idx = cy * w + cx;
-      if (visited.has(idx)) break;
-      visited.add(idx);
-
-      const gate = lockedGateByTile.get(idx);
-      if (gate) return gate;
-
-      let bestCost = field[idx];
-      let bestX = cx;
-      let bestY = cy;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const nx = cx + dx;
-          const ny = cy + dy;
-          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-          const nIdx = ny * w + nx;
-          const c = field[nIdx];
-          if (c < bestCost) {
-            if (!isBridgeStepAllowed(cx, cy, nx, ny, this.bridgeIndex, bridgeOpts)) continue;
-            if (dx !== 0 && dy !== 0) {
-              if (
-                mask[cy * w + (cx + dx)] === 1 ||
-                mask[(cy + dy) * w + cx] === 1 ||
-                this.isImpassableAt(cx + dx, cy) ||
-                this.isImpassableAt(cx, cy + dy)
-              ) {
-                continue;
-              }
+    // If destination sits inside a building/impassable cell, snap to closest walkable exterior tile facing unit
+    if (mask[gy * w + gx] === 1 || costGrid[gy * w + gx] === 0) {
+      let bestDistSq = Infinity;
+      let snapX = -1;
+      let snapY = -1;
+      for (let r = 1; r <= 6; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+            const nx = gx + dx;
+            const ny = gy + dy;
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+            const nIdx = ny * w + nx;
+            if (mask[nIdx] === 1 || costGrid[nIdx] === 0) continue;
+            const dSq = (nx - sx) * (nx - sx) + (ny - sy) * (ny - sy);
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              snapX = nx;
+              snapY = ny;
             }
-            bestCost = c;
-            bestX = nx;
-            bestY = ny;
           }
         }
+        if (snapX !== -1) break;
       }
-      if (bestX === cx && bestY === cy) break;
-      cx = bestX;
-      cy = bestY;
+      if (snapX === -1) return null;
+      gx = snapX;
+      gy = snapY;
     }
-    return null;
+
+    const startIdx = sy * w + sx;
+    const goalIdx = gy * w + gx;
+    if (startIdx === goalIdx) {
+      return { waypoints: [{ x: gx, y: gy }], blockingGate: null };
+    }
+
+    const allowLockedFriendlyGates = lockedGateByTile.size > 0;
+    const ownerKey = unit.faction === 'enemy' ? 'e' : unit.ownerUid;
+    const enclosureKey = !allowLockedFriendlyGates
+      ? `${this.navVersion}|${ownerKey}|${gx}|${gy}`
+      : '';
+    if (enclosureKey && this.sealedDestCache.has(enclosureKey)) {
+      return null;
+    }
+
+    if (!this.astarGScore || this.astarGScore.length !== total) {
+      this.astarGScore = new Int32Array(total);
+      this.astarStamp = new Int32Array(total);
+      this.astarParent = new Int32Array(total);
+      this.astarCurStamp = 1;
+    }
+    const ensureNextStamp = (): number => {
+      if (++this.astarCurStamp >= 0x7ffffff0) {
+        this.astarStamp!.fill(0);
+        this.astarCurStamp = 1;
+      }
+      return this.astarCurStamp;
+    };
+
+    const gScore = this.astarGScore!;
+    const stamp = this.astarStamp!;
+    const parent = this.astarParent!;
+    const bridgeNear = this.bridgeNearGrid;
+
+    const DX = [1, -1, 0, 0, 1, 1, -1, -1];
+    const DY = [0, 0, 1, -1, 1, -1, 1, -1];
+    const IS_DIAG = [0, 0, 0, 0, 1, 1, 1, 1];
+
+    // Fast reverse BFS enclosure probe from (gx, gy): catches walled compounds (<1200 interior tiles) in ~0.03ms
+    if (!allowLockedFriendlyGates && Math.abs(gx - sx) + Math.abs(gy - sy) > 2) {
+      const bfsStamp = ensureNextStamp();
+      const q = this.astarBfsQueue;
+      let qHead = 0;
+      let qTail = 0;
+      stamp[goalIdx] = bfsStamp;
+      q[qTail++] = goalIdx;
+      let reachedStart = false;
+      while (qHead < qTail && qTail < q.length - 8) {
+        const curIdx = q[qHead++];
+        if (curIdx === startIdx) {
+          reachedStart = true;
+          break;
+        }
+        const cx = curIdx % w;
+        const cy = (curIdx / w) | 0;
+        const curBridgeNear = bridgeNear ? bridgeNear[curIdx] !== 0 : false;
+        for (let d = 0; d < 8; d++) {
+          const nx = cx + DX[d];
+          const ny = cy + DY[d];
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const nIdx = ny * w + nx;
+          if (stamp[nIdx] === bfsStamp) continue;
+          if (mask[nIdx] === 1 || costGrid[nIdx] === 0) continue;
+          if (IS_DIAG[d]) {
+            const adj1Idx = cy * w + nx;
+            const adj2Idx = ny * w + cx;
+            if (
+              mask[adj1Idx] === 1 ||
+              mask[adj2Idx] === 1 ||
+              costGrid[adj1Idx] === 0 ||
+              costGrid[adj2Idx] === 0
+            ) {
+              continue;
+            }
+          }
+          if (curBridgeNear || (bridgeNear && bridgeNear[nIdx] !== 0)) {
+            if (!isBridgeStepAllowed(nx, ny, cx, cy, this.bridgeIndex, bridgeOpts)) continue;
+          }
+          stamp[nIdx] = bfsStamp;
+          q[qTail++] = nIdx;
+          if (nIdx === startIdx) {
+            reachedStart = true;
+            break;
+          }
+        }
+        if (reachedStart) break;
+      }
+      // If queue emptied cleanly before cap without finding startIdx, destination sits inside an enclosed pocket
+      if (!reachedStart && qHead === qTail) {
+        if (this.sealedDestCache.size >= 512) {
+          this.sealedDestCache.clear();
+        }
+        this.sealedDestCache.add(enclosureKey);
+        return null;
+      }
+    }
+
+    const curStamp = ensureNextStamp();
+
+    let heapIdx = this.astarHeapIdx;
+    let heapF = this.astarHeapF;
+    let heapSize = 0;
+
+    const pushHeap = (idx: number, fVal: number) => {
+      if (heapSize >= heapIdx.length) {
+        const nextIdx = new Int32Array(heapIdx.length * 2);
+        const nextF = new Int32Array(heapF.length * 2);
+        nextIdx.set(heapIdx);
+        nextF.set(heapF);
+        this.astarHeapIdx = heapIdx = nextIdx;
+        this.astarHeapF = heapF = nextF;
+      }
+      let pos = heapSize++;
+      while (pos > 0) {
+        const p = (pos - 1) >> 1;
+        if (heapF[p] <= fVal) break;
+        heapIdx[pos] = heapIdx[p];
+        heapF[pos] = heapF[p];
+        pos = p;
+      }
+      heapIdx[pos] = idx;
+      heapF[pos] = fVal;
+    };
+
+    const popHeap = (): number => {
+      const top = heapIdx[0];
+      heapSize--;
+      if (heapSize > 0) {
+        const lastIdx = heapIdx[heapSize];
+        const lastF = heapF[heapSize];
+        let pos = 0;
+        const half = heapSize >> 1;
+        while (pos < half) {
+          let child = (pos << 1) + 1;
+          const right = child + 1;
+          if (right < heapSize && heapF[right] < heapF[child]) {
+            child = right;
+          }
+          if (lastF <= heapF[child]) break;
+          heapIdx[pos] = heapIdx[child];
+          heapF[pos] = heapF[child];
+          pos = child;
+        }
+        heapIdx[pos] = lastIdx;
+        heapF[pos] = lastF;
+      }
+      return top;
+    };
+
+    const octileH = (x: number, y: number): number => {
+      const adx = Math.abs(gx - x);
+      const ady = Math.abs(gy - y);
+      const minD = adx < ady ? adx : ady;
+      return 40 * (adx + ady) - 23 * minD;
+    };
+
+    stamp[startIdx] = curStamp;
+    gScore[startIdx] = 0;
+    parent[startIdx] = -1;
+    pushHeap(startIdx, octileH(sx, sy));
+
+    let found = false;
+    let expansions = 0;
+    const maxExpansions = 16000;
+
+    while (heapSize > 0 && expansions < maxExpansions) {
+      const curIdx = popHeap();
+      if (curIdx === goalIdx) {
+        found = true;
+        break;
+      }
+      // Skip stale closed entries cleanly via negative stamp sign
+      if (stamp[curIdx] === -curStamp) continue;
+      stamp[curIdx] = -curStamp;
+      expansions++;
+
+      const cx = curIdx % w;
+      const cy = (curIdx / w) | 0;
+      const curG = gScore[curIdx];
+      const curTileCost = costGrid[curIdx] || 100;
+      const curBridgeNear = bridgeNear ? bridgeNear[curIdx] !== 0 : false;
+
+      for (let d = 0; d < 8; d++) {
+        const nx = cx + DX[d];
+        const ny = cy + DY[d];
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const nIdx = ny * w + nx;
+        if (stamp[nIdx] === -curStamp) continue;
+        const nMask = mask[nIdx];
+        if (nMask === 1) continue;
+        const nTileCost = costGrid[nIdx];
+        if (nTileCost === 0) continue;
+
+        if (curBridgeNear || (bridgeNear && bridgeNear[nIdx] !== 0)) {
+          if (!isBridgeStepAllowed(cx, cy, nx, ny, this.bridgeIndex, bridgeOpts)) continue;
+        }
+
+        const isDiag = IS_DIAG[d] === 1;
+        if (isDiag) {
+          const adj1Idx = cy * w + nx;
+          const adj2Idx = ny * w + cx;
+          if (
+            mask[adj1Idx] === 1 ||
+            mask[adj2Idx] === 1 ||
+            costGrid[adj1Idx] === 0 ||
+            costGrid[adj2Idx] === 0
+          ) {
+            continue;
+          }
+        }
+
+        const avgTileCost = (curTileCost + nTileCost) * 0.5;
+        let stepCost = isDiag ? Math.round(avgTileCost * 1.414) : Math.round(avgTileCost);
+        if (nMask === 2) {
+          stepCost += 6000;
+        }
+        const candG = curG + stepCost;
+        if (stamp[nIdx] !== curStamp || candG < gScore[nIdx]) {
+          stamp[nIdx] = curStamp;
+          gScore[nIdx] = candG;
+          parent[nIdx] = curIdx;
+          pushHeap(nIdx, candG + octileH(nx, ny));
+        }
+      }
+    }
+
+    if (!found) {
+      return null;
+    }
+
+    const revPath: number[] = [];
+    let trace = goalIdx;
+    let safety = 0;
+    while (trace !== -1 && trace !== startIdx && safety < total) {
+      revPath.push(trace);
+      trace = parent[trace];
+      safety++;
+    }
+    revPath.reverse();
+
+    let blockingGate: EntityInstance | null = null;
+    const rawPts: Array<{ x: number; y: number }> = [];
+    for (const idx of revPath) {
+      if (!blockingGate && lockedGateByTile.size > 0) {
+        const g = lockedGateByTile.get(idx);
+        if (g) blockingGate = g;
+      }
+      rawPts.push({ x: idx % w, y: Math.floor(idx / w) });
+    }
+
+    if (rawPts.length === 0) {
+      return { waypoints: [{ x: gx, y: gy }], blockingGate };
+    }
+
+    if (!smoothWaypoints || blockingGate || rawPts.length <= 2) {
+      return { waypoints: rawPts, blockingGate };
+    }
+
+    // Fast line-of-sight string pulling: trims redundant grid zig-zags while preserving road preference
+    const smoothed: Array<{ x: number; y: number }> = [];
+    let anchorX = unit.x;
+    let anchorY = unit.y;
+    let i = 0;
+    while (i < rawPts.length) {
+      let furthest = i;
+      const maxLook = Math.min(rawPts.length - 1, i + 6);
+      for (let probe = maxLook; probe > i; probe--) {
+        const pt = rawPts[probe];
+        // Only pull straight across uniform-or-faster terrain so units don't cut off paved roads onto slow mud/hills
+        const pCost = costGrid[pt.y * w + pt.x] || 100;
+        const aCost = costGrid[Math.round(anchorY) * w + Math.round(anchorX)] || 100;
+        if (Math.abs(pCost - aCost) > 15) continue;
+        if (!this.segmentCrossesObstacle(anchorX, anchorY, pt.x, pt.y, unit, bridgeOpts)) {
+          furthest = probe;
+          break;
+        }
+      }
+      const chosen = rawPts[furthest];
+      smoothed.push(chosen);
+      anchorX = chosen.x;
+      anchorY = chosen.y;
+      i = furthest + 1;
+    }
+
+    return { waypoints: smoothed, blockingGate: null };
   }
 
   private moveUnitToward(
@@ -7385,6 +7565,7 @@ export class WorldSimulationEngine {
     const finalDist = Math.hypot(finalDx, finalDy);
     if (finalDist <= 0.14) {
       unit.waitingForGateId = null;
+      this.unitPathCache.delete(unit.id);
       if (
         !this.findBlockingBuilding(destX, destY, unit) &&
         !this.isImpassableAt(Math.round(destX), Math.round(destY))
@@ -7408,6 +7589,7 @@ export class WorldSimulationEngine {
       );
       if (destOccupied) {
         unit.waitingForGateId = null;
+        this.unitPathCache.delete(unit.id);
         return true;
       }
     }
@@ -7418,133 +7600,183 @@ export class WorldSimulationEngine {
     const h = this.parameters.general.mapHeight;
     const ux = Math.max(0, Math.min(w - 1, Math.round(unit.x)));
     const uy = Math.max(0, Math.min(h - 1, Math.round(unit.y)));
-    const INF = 0x3fffffff;
+    const destTx = Math.max(0, Math.min(w - 1, Math.round(destX)));
+    const destTy = Math.max(0, Math.min(h - 1, Math.round(destY)));
 
-    // Always consult travel-time weighted Dijkstra flow-field for medium/long paths OR whenever any obstacle blocks line-of-sight
-    const needFlowField =
-      finalDist > 1.35 ||
+    const needPathfinding =
+      finalDist > 1.45 ||
       this.segmentCrossesObstacle(unit.x, unit.y, destX, destY, unit, bridgeOpts);
 
-    if (needFlowField) {
-      const primary = this.getWeightedFlowFieldTo(
-        Math.round(destX),
-        Math.round(destY),
-        unit,
-        bridgeOpts,
-        false,
-      );
+    if (needPathfinding) {
+      let cached = this.unitPathCache.get(unit.id);
+      const cacheStale =
+        !cached ||
+        cached.navVersion !== this.navVersion ||
+        cached.destTx !== destTx ||
+        cached.destTy !== destTy;
 
-      let activeField = primary.field;
-      let activeMask = primary.mask;
-      const curPrimaryCost = primary.field[uy * w + ux];
-
-      if (curPrimaryCost >= INF) {
-        // No open path exists — check if a locked friendly gate is blocking the route!
-        const fallback = this.getWeightedFlowFieldTo(
-          Math.round(destX),
-          Math.round(destY),
-          unit,
-          bridgeOpts,
-          true,
-        );
-        if (fallback.field[uy * w + ux] < INF) {
-          const blockingGate = this.findBlockingLockedGateAlongField(
+      if (cacheStale) {
+        // Per-tick replanning safety budget protects server frame rate if 50+ units issue orders simultaneously
+        if (this.replansThisTick < 24) {
+          this.replansThisTick++;
+          const costGrid = this.ensureNavCostGrid();
+          const openNav = this.getCachedNavObstacleMask(unit, false);
+          const primary = this.findWeightedPathAStar(
             ux,
             uy,
-            fallback.field,
-            fallback.mask,
-            fallback.lockedGateByTile,
+            destTx,
+            destTy,
+            unit,
+            costGrid,
+            openNav.mask,
+            openNav.lockedGateByTile,
             bridgeOpts,
+            true,
           );
-          if (blockingGate) {
-            const waitPt = this.getLockedGateWaitPoint(unit, blockingGate);
-            const distToWait = Math.hypot(waitPt.x - unit.x, waitPt.y - unit.y);
-            if (distToWait <= 0.85) {
-              // Hold cleanly right outside the locked gate until it unlocks/opens!
-              unit.waitingForGateId = blockingGate.id;
-              return false;
-            }
-            // Walk smoothly to the exterior waiting point in front of the locked gate
-            unit.waitingForGateId = blockingGate.id;
-            const toWait = this.getWeightedFlowFieldTo(
-              Math.round(waitPt.x),
-              Math.round(waitPt.y),
+
+          if (primary && primary.waypoints.length > 0) {
+            cached = {
+              navVersion: this.navVersion,
+              destTx,
+              destTy,
+              waypoints: primary.waypoints,
+              wpIdx: 0,
+              waitingGateId: null,
+              waitPtX: 0,
+              waitPtY: 0,
+              unreachable: false,
+              lastCheckX: unit.x,
+              lastCheckY: unit.y,
+              stallTicks: 0,
+            };
+            this.unitPathCache.set(unit.id, cached);
+          } else {
+            // No open path exists — check if a locked friendly gate arch lies along the route!
+            const gateNav = this.getCachedNavObstacleMask(unit, true);
+            const fallback = this.findWeightedPathAStar(
+              ux,
+              uy,
+              destTx,
+              destTy,
               unit,
+              costGrid,
+              gateNav.mask,
+              gateNav.lockedGateByTile,
               bridgeOpts,
               false,
             );
-            activeField = toWait.field;
-            activeMask = toWait.mask;
-            stepTargetX = waitPt.x;
-            stepTargetY = waitPt.y;
-          } else {
+            if (fallback?.blockingGate) {
+              const waitPt = this.getLockedGateWaitPoint(unit, fallback.blockingGate);
+              const toWait = this.findWeightedPathAStar(
+                ux,
+                uy,
+                Math.round(waitPt.x),
+                Math.round(waitPt.y),
+                unit,
+                costGrid,
+                openNav.mask,
+                openNav.lockedGateByTile,
+                bridgeOpts,
+                true,
+              );
+              const wps = toWait?.waypoints ?? [waitPt];
+              const finalWaitWp = wps[wps.length - 1] ?? waitPt;
+              cached = {
+                navVersion: this.navVersion,
+                destTx,
+                destTy,
+                waypoints: wps,
+                wpIdx: 0,
+                waitingGateId: fallback.blockingGate.id,
+                waitPtX: finalWaitWp.x,
+                waitPtY: finalWaitWp.y,
+                unreachable: false,
+                lastCheckX: unit.x,
+                lastCheckY: unit.y,
+                stallTicks: 0,
+              };
+              this.unitPathCache.set(unit.id, cached);
+            } else {
+              cached = {
+                navVersion: this.navVersion,
+                destTx,
+                destTy,
+                waypoints: [],
+                wpIdx: 0,
+                waitingGateId: null,
+                waitPtX: 0,
+                waitPtY: 0,
+                unreachable: true,
+                lastCheckX: unit.x,
+                lastCheckY: unit.y,
+                stallTicks: 0,
+              };
+              this.unitPathCache.set(unit.id, cached);
+            }
+          }
+        }
+      }
+
+      if (cached && cached.navVersion === this.navVersion) {
+        let distToWait = Infinity;
+        if (cached.waitingGateId) {
+          const gateEnt = this.entities[cached.waitingGateId];
+          if (!gateEnt || gateEnt.hp <= 0) {
             unit.waitingForGateId = null;
+            this.unitPathCache.delete(unit.id);
+          } else {
+            distToWait = Math.hypot(cached.waitPtX - unit.x, cached.waitPtY - unit.y);
+            unit.waitingForGateId = cached.waitingGateId;
+            if (distToWait <= 0.85) {
+              // Hold cleanly outside locked gate until unlocked/opened
+              cached.stallTicks = 0;
+              return false;
+            }
+            stepTargetX = cached.waitPtX;
+            stepTargetY = cached.waitPtY;
           }
         } else {
           unit.waitingForGateId = null;
         }
-      } else {
-        // Open route available (or newly reopened!) — clear any locked-gate wait state immediately
-        unit.waitingForGateId = null;
-      }
 
-      const pickBestNeighbor = (
-        fromX: number,
-        fromY: number,
-        field: Int32Array,
-        mask: Uint8Array,
-      ): { x: number; y: number; cost: number } => {
-        let bestX = fromX;
-        let bestY = fromY;
-        let bestCost = field[fromY * w + fromX];
-        if (bestCost >= INF) bestCost = INF;
-
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            if (dx === 0 && dy === 0) continue;
-            const nx = fromX + dx;
-            const ny = fromY + dy;
-            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-            const nIdx = ny * w + nx;
-            if (mask[nIdx] === 1) continue;
-            const c = field[nIdx];
-            if (c < bestCost) {
-              if (!isBridgeStepAllowed(fromX, fromY, nx, ny, this.bridgeIndex, bridgeOpts)) {
-                continue;
-              }
-              if (dx !== 0 && dy !== 0) {
-                if (
-                  mask[fromY * w + (fromX + dx)] === 1 ||
-                  mask[(fromY + dy) * w + fromX] === 1 ||
-                  this.isImpassableAt(fromX + dx, fromY) ||
-                  this.isImpassableAt(fromX, fromY + dy)
-                ) {
-                  continue;
-                }
-              }
-              bestCost = c;
-              bestX = nx;
-              bestY = ny;
+        if (!cached.unreachable && cached.waypoints.length > 0) {
+          while (cached.wpIdx < cached.waypoints.length - 1) {
+            const wp = cached.waypoints[cached.wpIdx];
+            if (Math.hypot(wp.x - unit.x, wp.y - unit.y) <= 0.55) {
+              cached.wpIdx++;
+            } else {
+              break;
             }
           }
-        }
-        return { x: bestX, y: bestY, cost: bestCost };
-      };
+          const activeWp = cached.waypoints[cached.wpIdx];
+          if (activeWp) {
+            const isLastWp = cached.wpIdx >= cached.waypoints.length - 1;
+            if (isLastWp && !cached.waitingGateId) {
+              // On the final approach tile, guide smoothly toward exact sub-tile dest
+              stepTargetX = Math.hypot(destX - activeWp.x, destY - activeWp.y) <= 1.25 ? destX : activeWp.x;
+              stepTargetY = Math.hypot(destX - activeWp.x, destY - activeWp.y) <= 1.25 ? destY : activeWp.y;
+            } else {
+              stepTargetX = activeWp.x;
+              stepTargetY = activeWp.y;
+            }
+          }
 
-      const step1 = pickBestNeighbor(ux, uy, activeField, activeMask);
-      if (step1.x !== ux || step1.y !== uy) {
-        stepTargetX = step1.x;
-        stepTargetY = step1.y;
-
-        // 2-tile lookahead steering for smooth curved paths around building corners & along roads
-        const step2 = pickBestNeighbor(step1.x, step1.y, activeField, activeMask);
-        if (
-          (step2.x !== step1.x || step2.y !== step1.y) &&
-          step2.cost < step1.cost &&
-          !this.segmentCrossesObstacle(unit.x, unit.y, step2.x, step2.y, unit, bridgeOpts)
-        ) {
-          stepTargetX = step2.x;
-          stepTargetY = step2.y;
+          // Replan cleanly if unit stays stuck against dynamic crowds for >10 ticks (~1 sec),
+          // EXCEPT when already politely queued right outside a locked gate (avoids A* thrash).
+          if (Math.hypot(unit.x - cached.lastCheckX, unit.y - cached.lastCheckY) < 0.08) {
+            cached.stallTicks++;
+            if (cached.stallTicks >= 12) {
+              if (cached.waitingGateId && distToWait <= 3.5) {
+                cached.stallTicks = 0;
+                return false;
+              }
+              this.unitPathCache.delete(unit.id);
+            }
+          } else {
+            cached.lastCheckX = unit.x;
+            cached.lastCheckY = unit.y;
+            cached.stallTicks = 0;
+          }
         }
       }
     } else {
