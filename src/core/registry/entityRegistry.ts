@@ -19,6 +19,10 @@ export interface BuildingModuleDefinition {
     | 'cavalry_barracks'
     | 'academy'
     | 'artillery_foundry'
+    | 'palisade'
+    | 'stone_wall'
+    | 'gate'
+    | 'watchtower'
     | 'generic';
   getParams: (params: GameParameters) => BuildingParam;
 }
@@ -35,6 +39,7 @@ export interface UnitModuleDefinition {
     | 'crossbowman'
     | 'cavalry'
     | 'heavy_cavalry'
+    | 'cannon'
     | 'generic';
   getParams: (params: GameParameters) => UnitParam;
 }

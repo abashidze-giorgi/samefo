@@ -1056,6 +1056,8 @@ export function extractSavedEstateFromSnapshot(
     mapSeed: snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011,
     terrainOverrides: snapshot.terrainOverrides ?? {},
     tileReserves: snapshot.tileReserves ?? {},
+    ...(Array.isArray(snapshot.bridges) ? { bridges: snapshot.bridges } : {}),
+    ...(Array.isArray(snapshot.roadBuilds) ? { roadBuilds: snapshot.roadBuilds } : {}),
     resources: ownerPlayer?.resources ?? {
       food: 300,
       wood: 300,
@@ -1645,7 +1647,9 @@ export async function saveEstateToFirestore(
     if (ent.patrolRoute) compact.patrolRoute = ent.patrolRoute;
     if (ent.buildTargetId) compact.buildTargetId = ent.buildTargetId;
     if (ent.buildBridgeTargetId) compact.buildBridgeTargetId = ent.buildBridgeTargetId;
+    if (ent.buildRoadTargetId) compact.buildRoadTargetId = ent.buildRoadTargetId;
     if (ent.repairTargetId) compact.repairTargetId = ent.repairTargetId;
+    if (ent.gateOpen !== undefined) compact.gateOpen = Boolean(ent.gateOpen);
     if (ent.gatherTile) compact.gatherTile = ent.gatherTile;
     if (ent.gatherFarmId) compact.gatherFarmId = ent.gatherFarmId;
     if (ent.sowFarmTargetId) {
@@ -1725,6 +1729,9 @@ export async function saveEstateToFirestore(
   }
   if (Array.isArray(estate.bridges) && estate.bridges.length > 0) {
     compactObj.bridges = estate.bridges;
+  }
+  if (Array.isArray(estate.roadBuilds) && estate.roadBuilds.length > 0) {
+    compactObj.roadBuilds = estate.roadBuilds;
   }
   if (estate.researchedTechs && estate.researchedTechs.length > 0) {
     compactObj.researchedTechs = estate.researchedTechs;
@@ -1873,6 +1880,9 @@ export async function loadEstateFromFirestore(
           ...(raw.farmDepleted !== undefined
             ? { farmDepleted: Boolean(raw.farmDepleted) }
             : {}),
+          ...(raw.gateOpen !== undefined
+            ? { gateOpen: Boolean(raw.gateOpen) }
+            : {}),
           attackCooldown: 0,
           productionTimer: 0,
           gatherTimer: 0,
@@ -1917,6 +1927,7 @@ export async function loadEstateFromFirestore(
       terrainOverrides: parsed.terrainOverrides ?? {},
       tileReserves: parsed.tileReserves ?? {},
       ...(Array.isArray(parsed.bridges) ? { bridges: parsed.bridges } : {}),
+      ...(Array.isArray(parsed.roadBuilds) ? { roadBuilds: parsed.roadBuilds } : {}),
       entities: entitiesList,
       resources: parsed.resources ?? {
         food: 300,

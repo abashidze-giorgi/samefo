@@ -4,7 +4,7 @@ import type {
   ResourceId,
   TerrainType,
 } from '../types.ts';
-import { getTechBonusTotal } from '../parameters.ts';
+import { getBuildingLevelEffectTotal, getTechBonusTotal } from '../parameters.ts';
 import { ActionPipeline, type CalculatorModule } from './actionPipeline.ts';
 
 export interface GatherContext {
@@ -12,6 +12,7 @@ export interface GatherContext {
   terrain: TerrainType;
   hasSamamasakhliso: boolean;
   nearSamamasakhliso?: boolean;
+  farmLevel?: number;
   researchedTechs?: string[];
   cycleSec?: number;
   params: GameParameters;
@@ -108,6 +109,37 @@ export const farmAdjacentHallGatherBonusCalculator: CalculatorModule<
   },
 };
 
+export const farmLevelUpgradeGatherBonusCalculator: CalculatorModule<
+  GatherContext,
+  number
+> = {
+  id: 'gather_farm_level_bonus',
+  label: 'ფერმის დონის მოსავლიანობა',
+  order: 35,
+  compute: (ctx, current) => {
+    if (ctx.source !== 'farm' || current <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const lvl = Math.max(1, ctx.farmLevel ?? 1);
+    const pct = getBuildingLevelEffectTotal(
+      ctx.params.buildings.farm,
+      lvl,
+      'production_percent',
+      ctx.params.modifiers,
+    );
+    if (pct <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const extra = Number(((current * pct) / 100).toFixed(2));
+    return {
+      value: Number((current + extra).toFixed(2)),
+      delta: extra,
+      reason: `ფერმის დონე ${lvl} (+${pct}%)`,
+      skipIfZero: true,
+    };
+  },
+};
+
 export const researchedGatherTechCalculator: CalculatorModule<
   GatherContext,
   number
@@ -148,6 +180,7 @@ export function registerGatherCalculators(): void {
   gatherPipeline.register(baseSourceGatherCalculator);
   gatherPipeline.register(villageHallGatherBonusCalculator);
   gatherPipeline.register(farmAdjacentHallGatherBonusCalculator);
+  gatherPipeline.register(farmLevelUpgradeGatherBonusCalculator);
   gatherPipeline.register(researchedGatherTechCalculator);
 }
 

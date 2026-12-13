@@ -14,6 +14,8 @@ import {
   RESOURCE_IDS,
   type ResourceBundle,
   type ResourceId,
+  type RoadBuildTierConfig,
+  type RoadTerrainType,
   type TechnologyEffectKind,
   type TechnologyParam,
   type TerrainType,
@@ -68,11 +70,39 @@ export function createStartingResources(params: GameParameters): ResourceBundle 
   return bundle;
 }
 
-export const ROAD_BUILD_COSTS: Record<'road_dirt' | 'road_cobble' | 'road_royal', ResourceBundle> = {
+export const ROAD_BUILD_COSTS: Record<RoadTerrainType, ResourceBundle> = {
   road_dirt: { food: 0, wood: 5, stone: 10, iron: 0, gold: 0, coal: 0 },
   road_cobble: { food: 0, wood: 10, stone: 20, iron: 0, gold: 0, coal: 0 },
   road_royal: { food: 0, wood: 0, stone: 35, iron: 0, gold: 15, coal: 0 },
 };
+
+export const DEFAULT_ROAD_CONSTRUCTION: Record<RoadTerrainType, RoadBuildTierConfig> = {
+  road_dirt: { cost: { ...ROAD_BUILD_COSTS.road_dirt }, buildTimeSec: 4 },
+  road_cobble: { cost: { ...ROAD_BUILD_COSTS.road_cobble }, buildTimeSec: 7 },
+  road_royal: { cost: { ...ROAD_BUILD_COSTS.road_royal }, buildTimeSec: 10 },
+};
+
+export function getRoadBuildConfig(
+  params: Pick<GameParameters, 'roadConstruction'> | undefined,
+  roadType: RoadTerrainType,
+): RoadBuildTierConfig {
+  const fallback = DEFAULT_ROAD_CONSTRUCTION[roadType];
+  const cfg = params?.roadConstruction?.[roadType];
+  if (!cfg) {
+    return {
+      cost: { ...fallback.cost },
+      buildTimeSec: fallback.buildTimeSec,
+    };
+  }
+  const cost = createEmptyResources();
+  for (const rid of RESOURCE_IDS) {
+    cost[rid] = Math.max(0, Math.round(cfg.cost?.[rid] ?? fallback.cost[rid] ?? 0));
+  }
+  return {
+    cost,
+    buildTimeSec: Math.max(1, Number(cfg.buildTimeSec ?? fallback.buildTimeSec)),
+  };
+}
 
 export function canAfford(
   wallet: ResourceBundle,
@@ -843,7 +873,8 @@ export function validateBuildingPlacementShared(args: {
 
   for (const other of Object.values(entities)) {
     if (other.entityType !== 'building') continue;
-    const otherFp = getBuildingFootprint(params.buildings[other.moduleId]);
+    const otherParams = params.buildings[other.moduleId];
+    const otherFp = getBuildingFootprint(otherParams);
     const ox0 = Math.round(other.x) - Math.floor((otherFp.w - 1) / 2);
     const ox1 = ox0 + otherFp.w - 1;
     const oy0 = Math.round(other.y) - Math.floor((otherFp.h - 1) / 2);
@@ -858,16 +889,19 @@ export function validateBuildingPlacementShared(args: {
       };
     }
 
-    if (gap > 0) {
+    const effectiveGap =
+      bParams.allowAdjacentWall && otherParams?.allowAdjacentWall ? 0 : gap;
+
+    if (effectiveGap > 0) {
       const violatesGap =
-        minX <= ox1 + gap &&
-        maxX >= ox0 - gap &&
-        minY <= oy1 + gap &&
-        maxY >= oy0 - gap;
+        minX <= ox1 + effectiveGap &&
+        maxX >= ox0 - effectiveGap &&
+        minY <= oy1 + effectiveGap &&
+        maxY >= oy0 - effectiveGap;
       if (violatesGap) {
         return {
           ok: false,
-          error: `შენობები ერთმანეთთან მიდებით არ იდგმება (საჭიროა ${gap} უჯრა დაშორება).`,
+          error: `შენობები ერთმანეთთან მიდებით არ იდგმება (საჭიროა ${effectiveGap} უჯრა დაშორება).`,
         };
       }
     }
@@ -1004,6 +1038,7 @@ export function sanitizeParameters(
 
   const isLegacyPreV17 = incomingVersion < 17;
   const isLegacyPreV18 = incomingVersion < 18;
+  const isLegacyPreV19 = incomingVersion < 19;
   const legacyDim128 =
     isLegacyPreV17 &&
     candidate.general?.mapWidth === 128 &&
@@ -1217,6 +1252,20 @@ export function sanitizeParameters(
     },
     resources: { ...base.resources },
     terrain: { ...base.terrain },
+    roadConstruction: {
+      road_dirt: {
+        cost: { ...DEFAULT_ROAD_CONSTRUCTION.road_dirt.cost },
+        buildTimeSec: DEFAULT_ROAD_CONSTRUCTION.road_dirt.buildTimeSec,
+      },
+      road_cobble: {
+        cost: { ...DEFAULT_ROAD_CONSTRUCTION.road_cobble.cost },
+        buildTimeSec: DEFAULT_ROAD_CONSTRUCTION.road_cobble.buildTimeSec,
+      },
+      road_royal: {
+        cost: { ...DEFAULT_ROAD_CONSTRUCTION.road_royal.cost },
+        buildTimeSec: DEFAULT_ROAD_CONSTRUCTION.road_royal.buildTimeSec,
+      },
+    },
     buildings: { ...base.buildings },
     units: { ...base.units },
     technologies: { ...base.technologies },
@@ -1229,6 +1278,29 @@ export function sanitizeParameters(
       ...(candidate.factions ?? {}),
     },
   };
+
+  for (const rTier of ['road_dirt', 'road_cobble', 'road_royal'] as const) {
+    const incomingTier = candidate.roadConstruction?.[rTier];
+    const fbTier = base.roadConstruction?.[rTier] ?? DEFAULT_ROAD_CONSTRUCTION[rTier];
+    const sanitizedCost = createEmptyResources();
+    for (const rid of RESOURCE_IDS) {
+      sanitizedCost[rid] = clampInt(
+        incomingTier?.cost?.[rid],
+        0,
+        100000,
+        fbTier.cost[rid] ?? 0,
+      );
+    }
+    merged.roadConstruction![rTier] = {
+      cost: sanitizedCost,
+      buildTimeSec: clampNumber(
+        incomingTier?.buildTimeSec,
+        1,
+        120,
+        fbTier.buildTimeSec,
+      ),
+    };
+  }
 
   // In v4, buildings no longer grant passive combat buffs (only researched technologies do)
   if (isLegacyPreV4) {
@@ -1452,6 +1524,21 @@ export function sanitizeParameters(
           100,
           base.buildings[bKey].populationBonus,
         ),
+        isFortification: incomingB.isFortification ?? base.buildings[bKey].isFortification,
+        isGate: incomingB.isGate ?? base.buildings[bKey].isGate,
+        allowAdjacentWall: incomingB.allowAdjacentWall ?? base.buildings[bKey].allowAdjacentWall,
+        attackDamage:
+          incomingB.attackDamage !== undefined
+            ? clampNumber(incomingB.attackDamage, 0, 500, base.buildings[bKey].attackDamage ?? 0)
+            : base.buildings[bKey].attackDamage,
+        attackRange:
+          incomingB.attackRange !== undefined
+            ? clampNumber(incomingB.attackRange, 0, 24, base.buildings[bKey].attackRange ?? 0)
+            : base.buildings[bKey].attackRange,
+        attackCooldownSec:
+          incomingB.attackCooldownSec !== undefined
+            ? clampNumber(incomingB.attackCooldownSec, 0.2, 30, base.buildings[bKey].attackCooldownSec ?? 1.5)
+            : base.buildings[bKey].attackCooldownSec,
         requiredTerrain:
           isLegacyPreV7
             ? base.buildings[bKey].requiredTerrain ?? null
@@ -1489,6 +1576,9 @@ export function sanitizeParameters(
         merged.buildings[bKey].trainsUnits = [];
         merged.buildings[bKey].requiresBuildings = [...base.buildings[bKey].requiresBuildings];
         merged.buildings[bKey].description = base.buildings[bKey].description;
+      }
+      if (isLegacyPreV19 && bKey === 'artillery_foundry' && merged.buildings[bKey].trainsUnits.length === 0) {
+        merged.buildings[bKey].trainsUnits = [...base.buildings[bKey].trainsUnits];
       }
       if (isLegacyV1 && bKey === 'farm') {
         merged.buildings[bKey].productionPerCycle.food = 0;
@@ -1549,6 +1639,19 @@ export function sanitizeParameters(
           500,
           base.units[uKey].carryCapacity,
         ),
+        splashRadius:
+          incomingU.splashRadius !== undefined
+            ? clampNumber(incomingU.splashRadius, 0, 6, base.units[uKey].splashRadius ?? 0)
+            : base.units[uKey].splashRadius,
+        buildingDamageMultiplier:
+          incomingU.buildingDamageMultiplier !== undefined
+            ? clampNumber(
+                incomingU.buildingDamageMultiplier,
+                0.5,
+                10,
+                base.units[uKey].buildingDamageMultiplier ?? 1,
+              )
+            : base.units[uKey].buildingDamageMultiplier,
         cost: {
           ...base.units[uKey].cost,
           ...(incomingU.cost ?? {}),

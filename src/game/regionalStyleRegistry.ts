@@ -8,6 +8,7 @@ import {
   PRINCIPALITY_IDS,
   PRINCIPALITY_NAMES_KA,
   UNIT_SPRITE_STATES,
+  hasIndexedSpriteForElement,
   normalizePrincipalityId,
   resolveElementSpritePath,
   resolveUnitElementId,
@@ -286,6 +287,11 @@ const UNIT_DEFAULT_SPECS: Record<
     keyInteriorWhite: true,
     tier2Overlay: 'heavy_cavalry',
   },
+  cannon: {
+    heightMultiplier: 1.38,
+    groundAnchorY: 0.9,
+    keyInteriorWhite: false,
+  },
 };
 
 /**
@@ -372,6 +378,9 @@ export function getBuildingSpriteSpec(
   const style = RegionalStyleRegistry[p] ?? RegionalStyleRegistry.adjara;
   const baseDefaults = BUILDING_DEFAULT_SPECS[buildingModuleId];
   if (!baseDefaults) return null;
+  if (!hasIndexedSpriteForElement('buildings', buildingModuleId)) {
+    return null;
+  }
 
   if (subState || direction) {
     return {
@@ -409,6 +418,9 @@ export function getUnitSpriteSpec(
   const style = RegionalStyleRegistry[p] ?? RegionalStyleRegistry.adjara;
   const elId = resolveUnitElementId(unitModuleId, gender);
   const uDefaults = UNIT_DEFAULT_SPECS[elId];
+  if (elId === 'cannon' && !hasIndexedSpriteForElement('units', 'cannon')) {
+    return null;
+  }
 
   if (uDefaults && (subState || direction)) {
     const url = resolveElementSpritePath({

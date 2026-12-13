@@ -13,6 +13,10 @@ import { archerBarracksModule } from './buildings/archerBarracks.module.ts';
 import { cavalryBarracksModule } from './buildings/cavalryBarracks.module.ts';
 import { academyModule } from './buildings/academy.module.ts';
 import { artilleryFoundryModule } from './buildings/artilleryFoundry.module.ts';
+import { palisadeModule } from './buildings/palisade.module.ts';
+import { stoneWallModule } from './buildings/stoneWall.module.ts';
+import { gateModule } from './buildings/gate.module.ts';
+import { watchtowerModule } from './buildings/watchtower.module.ts';
 import { workerModule } from './units/worker.module.ts';
 import { swordsmanModule } from './units/swordsman.module.ts';
 import { spearmanModule } from './units/spearman.module.ts';
@@ -20,6 +24,7 @@ import { archerModule } from './units/archer.module.ts';
 import { crossbowmanModule } from './units/crossbowman.module.ts';
 import { cavalryModule } from './units/cavalry.module.ts';
 import { heavyCavalryModule } from './units/heavyCavalry.module.ts';
+import { cannonModule } from './units/cannon.module.ts';
 import { registerAttackCalculators } from '../actions/attack.action.ts';
 import { registerDefenseCalculators } from '../actions/defense.action.ts';
 import { registerSpeedCalculators } from '../actions/speed.action.ts';
@@ -49,8 +54,12 @@ export function registerAllModules(): void {
   EntityRegistry.registerBuilding(cavalryBarracksModule);
   EntityRegistry.registerBuilding(academyModule);
   EntityRegistry.registerBuilding(artilleryFoundryModule);
+  EntityRegistry.registerBuilding(palisadeModule);
+  EntityRegistry.registerBuilding(stoneWallModule);
+  EntityRegistry.registerBuilding(gateModule);
+  EntityRegistry.registerBuilding(watchtowerModule);
 
-  // 2. Register 7 Unit Modules (Worker + 3 Military Branches × 2 Tiers)
+  // 2. Register 8 Unit Modules (Worker + 4 Military Branches)
   EntityRegistry.registerUnit(workerModule);
   EntityRegistry.registerUnit(swordsmanModule);
   EntityRegistry.registerUnit(spearmanModule);
@@ -58,6 +67,7 @@ export function registerAllModules(): void {
   EntityRegistry.registerUnit(crossbowmanModule);
   EntityRegistry.registerUnit(cavalryModule);
   EntityRegistry.registerUnit(heavyCavalryModule);
+  EntityRegistry.registerUnit(cannonModule);
 
   // 3. Register Action Calculator Modules
   registerAttackCalculators();

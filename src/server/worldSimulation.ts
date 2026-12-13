@@ -9,6 +9,7 @@ import {
   type PermanentMapElement,
   type PlayerState,
   RESOURCE_IDS,
+  type RoadBuildOrder,
   type SavedEstateSnapshot,
   type TerrainType,
   type UnitCombatStance,
@@ -33,6 +34,7 @@ import {
   getDefaultUnitStance,
   getFarmMaxFoodReserve,
   getFootprintCells,
+  getRoadBuildConfig,
   getTechBonusTotal,
   hasNonZeroResources,
   MARKET_TRADE_QUANTITIES,
@@ -86,6 +88,7 @@ import { calculateCost } from '../core/actions/cost.action.ts';
 import { calculateBuildDuration } from '../core/actions/build.action.ts';
 import { calculateSpeed } from '../core/actions/speed.action.ts';
 import { calculateAttack } from '../core/actions/attack.action.ts';
+import { calculateDefense } from '../core/actions/defense.action.ts';
 import { calculateProduction } from '../core/actions/production.action.ts';
 import { calculateGather } from '../core/actions/gather.action.ts';
 import { checkLimitsAndUnlocks } from '../core/actions/limits.action.ts';
@@ -119,6 +122,7 @@ export class WorldSimulationEngine {
   private tileReserves: Record<string, number> = {};
   private bridges: Map<string, BridgeStructure> = new Map();
   private bridgeIndex: BridgeCollisionIndex = buildBridgeCollisionIndex([]);
+  private roadBuilds: Map<string, RoadBuildOrder> = new Map();
   private players: Record<string, PlayerState> = {};
   private entities: Record<string, EntityInstance> = {};
   private recentEffects: CombatEffect[] = [];
@@ -286,6 +290,7 @@ export class WorldSimulationEngine {
       terrainOverrides: { ...this.terrainOverrides },
       tileReserves: { ...this.tileReserves },
       bridges: Array.from(this.bridges.values()),
+      roadBuilds: Array.from(this.roadBuilds.values()),
       players: this.players,
       entities: this.entities,
       recentEffects: this.recentEffects,
@@ -319,6 +324,26 @@ export class WorldSimulationEngine {
     }
     this.terrainOverrides = cleanOverrides;
     this.initBridgesFromTerrain(saved.bridges);
+    this.roadBuilds.clear();
+    for (const rb of saved.roadBuilds ?? []) {
+      if (
+        rb &&
+        rb.id &&
+        rb.ownerUid &&
+        (rb.targetTerrain === 'road_dirt' ||
+          rb.targetTerrain === 'road_cobble' ||
+          rb.targetTerrain === 'road_royal')
+      ) {
+        this.roadBuilds.set(rb.id, {
+          id: rb.id,
+          ownerUid: rb.ownerUid,
+          gridX: Math.round(rb.gridX),
+          gridY: Math.round(rb.gridY),
+          targetTerrain: rb.targetTerrain,
+          progress: clamp(Number(rb.progress ?? 0), 0, 0.999),
+        });
+      }
+    }
     this.pathFlowCache.clear();
 
     const cleanReserves: Record<string, number> = {};
@@ -454,6 +479,12 @@ export class WorldSimulationEngine {
         const br = this.bridges.get(ent.buildBridgeTargetId);
         if (!br || br.completed) {
           ent.buildBridgeTargetId = null;
+        }
+      }
+      if (ent.buildRoadTargetId) {
+        const rb = this.roadBuilds.get(ent.buildRoadTargetId);
+        if (!rb || rb.progress >= 1) {
+          ent.buildRoadTargetId = null;
         }
       }
       if (ent.repairTargetId) {
@@ -1112,8 +1143,11 @@ export class WorldSimulationEngine {
         this.parameters.buildings[building.moduleId]?.visualScale ?? 3.8,
       );
     }
-    const { w, h } = getBuildingFootprint(this.parameters.buildings[building.moduleId]);
-    const scale = clamp(this.parameters.general.buildingCollisionScale ?? 0.72, 0.4, 1.0);
+    const bParams = this.parameters.buildings[building.moduleId];
+    const { w, h } = getBuildingFootprint(bParams);
+    const scale = bParams?.isFortification
+      ? 1.0
+      : clamp(this.parameters.general.buildingCollisionScale ?? 0.72, 0.4, 1.0);
     const halfW = w * 0.5 * scale;
     const halfH = h * 0.5 * scale;
     return {
@@ -1506,6 +1540,7 @@ export class WorldSimulationEngine {
     }
     unit.buildTargetId = null;
     unit.buildBridgeTargetId = null;
+    unit.buildRoadTargetId = null;
     unit.repairTargetId = null;
     unit.gatherTile = null;
     unit.gatherFarmId = null;
@@ -1919,7 +1954,29 @@ export class WorldSimulationEngine {
         const key = tileKey(gx, gy);
         const curTerrain = this.terrainAt(gx, gy);
 
+        const findRoadOrderAtTile = (): RoadBuildOrder | null => {
+          for (const rb of this.roadBuilds.values()) {
+            if (rb.gridX === gx && rb.gridY === gy) return rb;
+          }
+          return null;
+        };
+
         if (cmd.action === 'delete') {
+          const pendingOrder = findRoadOrderAtTile();
+          if (pendingOrder && (pendingOrder.ownerUid === senderUid || player.isAdmin)) {
+            this.roadBuilds.delete(pendingOrder.id);
+            for (const u of Object.values(this.entities)) {
+              if (u.entityType === 'unit' && u.buildRoadTargetId === pendingOrder.id) {
+                u.buildRoadTargetId = null;
+                u.targetX = null;
+                u.targetY = null;
+              }
+            }
+            return {
+              ok: true,
+              notice: 'გზის მშენებლობა გაუქმდა.',
+            };
+          }
           if (
             isPreBuiltRoadTile(
               gx,
@@ -1953,6 +2010,69 @@ export class WorldSimulationEngine {
           return { ok: false, error: 'შენობაზე გზის დაგება შეუძლებელია.' };
         }
 
+        const collectWorkers = (): EntityInstance[] => {
+          const assigned: EntityInstance[] = [];
+          for (const wid of cmd.workerIds ?? []) {
+            const unit = this.entities[wid];
+            if (
+              unit &&
+              unit.entityType === 'unit' &&
+              unit.ownerUid === senderUid &&
+              unit.hp > 0 &&
+              this.parameters.units[unit.moduleId]?.canBuild
+            ) {
+              assigned.push(unit);
+            }
+          }
+          if (assigned.length === 0) {
+            let bestWorker: EntityInstance | null = null;
+            let bestDist = Infinity;
+            for (const ent of Object.values(this.entities)) {
+              if (
+                ent.entityType !== 'unit' ||
+                ent.ownerUid !== senderUid ||
+                ent.hp <= 0 ||
+                !this.parameters.units[ent.moduleId]?.canBuild
+              ) {
+                continue;
+              }
+              const busyPenalty =
+                ent.buildTargetId ||
+                ent.buildBridgeTargetId ||
+                ent.buildRoadTargetId ||
+                ent.gatherTile
+                  ? 18
+                  : 0;
+              const d = Math.hypot(ent.x - gx, ent.y - gy) + busyPenalty;
+              if (d < bestDist) {
+                bestDist = d;
+                bestWorker = ent;
+              }
+            }
+            if (bestWorker) assigned.push(bestWorker);
+          }
+          return assigned;
+        };
+
+        const existingOrder = findRoadOrderAtTile();
+        if (existingOrder) {
+          if (existingOrder.ownerUid !== senderUid) {
+            return { ok: false, error: 'ამ უჯრაზე გზა უკვე შენდება.' };
+          }
+          const helpers = collectWorkers();
+          if (helpers.length === 0) {
+            return { ok: false, error: 'გზის დასაგებად საჭიროა მინიმუმ ერთი გლეხი.' };
+          }
+          for (const worker of helpers) {
+            this.clearUnitOrders(worker);
+            worker.buildRoadTargetId = existingOrder.id;
+          }
+          return {
+            ok: true,
+            notice: `${helpers.length} გლეხი გაიგზავნა გზის დასასრულებლად.`,
+          };
+        }
+
         let nextRoad: 'road_dirt' | 'road_cobble' | 'road_royal' | null = null;
         if (curTerrain === 'plain' || curTerrain === 'hill') {
           nextRoad = 'road_dirt';
@@ -1969,26 +2089,35 @@ export class WorldSimulationEngine {
           };
         }
 
-        const cost = ROAD_BUILD_COSTS[nextRoad];
-        if (!canAfford(player.resources, cost)) {
+        const assignedWorkers = collectWorkers();
+        if (assignedWorkers.length === 0) {
+          return { ok: false, error: 'გზის დასაგებად საჭიროა მინიმუმ ერთი გლეხი.' };
+        }
+
+        const roadCfg = getRoadBuildConfig(this.parameters, nextRoad);
+        if (!canAfford(player.resources, roadCfg.cost)) {
           return { ok: false, error: 'არასაკმარისი რესურსები გზისთვის.' };
         }
-        player.resources = subtractResources(player.resources, cost);
-        this.terrainOverrides[key] = nextRoad;
-        delete this.tileReserves[key];
-        this.pathFlowCache.clear();
-        this.pushEffect({
-          fromX: gx,
-          fromY: gy,
-          toX: gx,
-          toY: gy,
-          damage: 0,
-          kind: 'build',
-          label: this.parameters.terrain[nextRoad]?.name,
-        });
+        player.resources = subtractResources(player.resources, roadCfg.cost);
+
+        const order: RoadBuildOrder = {
+          id: genId('road'),
+          ownerUid: senderUid,
+          gridX: gx,
+          gridY: gy,
+          targetTerrain: nextRoad,
+          progress: 0,
+        };
+        this.roadBuilds.set(order.id, order);
+
+        for (const worker of assignedWorkers) {
+          this.clearUnitOrders(worker);
+          worker.buildRoadTargetId = order.id;
+        }
+
         return {
           ok: true,
-          notice: `${this.parameters.terrain[nextRoad]?.name ?? nextRoad} დაგებულია.`,
+          notice: `დაიწყო მშენებლობა: ${this.parameters.terrain[nextRoad]?.name ?? nextRoad} (${roadCfg.buildTimeSec} წმ)`,
         };
       }
 
@@ -2724,6 +2853,7 @@ export class WorldSimulationEngine {
           farmFoodMax: isFarm ? initialFarmFood : undefined,
           farmFoodRemaining: isFarm ? initialFarmFood : undefined,
           farmDepleted: isFarm ? false : undefined,
+          gateOpen: bParams.isGate ? false : undefined,
           reseeding: null,
           attackCooldown: 0,
           productionTimer: 0,
@@ -2748,6 +2878,36 @@ export class WorldSimulationEngine {
         return {
           ok: true,
           notice: `დაიწყო მშენებლობა: ${bParams.shortName}`,
+        };
+      }
+
+      case 'command:toggle_gate': {
+        const building = this.entities[cmd.buildingEntityId];
+        if (
+          !building ||
+          building.entityType !== 'building' ||
+          building.ownerUid !== senderUid
+        ) {
+          return { ok: false, error: 'საკუთარი კარიბჭე ვერ მოიძებნა.' };
+        }
+        const bParams = this.parameters.buildings[building.moduleId];
+        if (!bParams?.isGate) {
+          return { ok: false, error: 'ეს ნაგებობა კარიბჭე არ არის.' };
+        }
+        if (!building.completed) {
+          return { ok: false, error: 'ჯერ დაასრულეთ კარიბჭის მშენებლობა.' };
+        }
+        building.gateOpen = !Boolean(building.gateOpen);
+        if (!building.gateOpen) {
+          for (const u of Object.values(this.entities)) {
+            if (u.entityType === 'unit' && u.hp > 0) {
+              this.pushUnitOutsideBuilding(u, building, 0.22);
+            }
+          }
+        }
+        return {
+          ok: true,
+          notice: building.gateOpen ? 'კარიბჭე გაიღო.' : 'კარიბჭე დაიკეტა.',
         };
       }
 
@@ -3581,6 +3741,10 @@ export class WorldSimulationEngine {
         this.parameters.mapGeneration.seed = nextSeed;
         this.terrainOverrides = {};
         this.tileReserves = {};
+        this.roadBuilds.clear();
+        for (const ent of Object.values(this.entities)) {
+          if (ent.entityType === 'unit') ent.buildRoadTargetId = null;
+        }
         this.initBridgesFromTerrain();
         this.pathFlowCache.clear();
         // Re-center owner spawn inside new clearing if map size changed
@@ -3643,6 +3807,7 @@ export class WorldSimulationEngine {
     }
 
     const allEntities = Object.values(this.entities);
+    const deadIds: string[] = [];
 
     // Precompute completed hall list per owner
     const hallsByOwner = new Map<string, EntityInstance[]>();
@@ -3984,10 +4149,134 @@ export class WorldSimulationEngine {
           }
         }
       }
+
+      // 1e. Defensive Watchtower / Fortification auto-attack
+      if (
+        (bParams?.attackDamage ?? 0) > 0 &&
+        (bParams?.attackRange ?? 0) > 0 &&
+        ent.hp > 0
+      ) {
+        ent.attackCooldown = Math.max(0, (ent.attackCooldown ?? 0) - dt);
+        if (ent.attackCooldown <= 0) {
+          const towerRange = bParams.attackRange ?? 6.5;
+          const towerTarget = this.pickRandomHostileInRange(ent, allEntities, towerRange);
+          if (towerTarget) {
+            const targetTerrain = this.terrainAt(
+              Math.round(towerTarget.x),
+              Math.round(towerTarget.y),
+            );
+            const defRes = calculateDefense({
+              entity: towerTarget,
+              terrain: targetTerrain,
+              researchedTechs: this.players[towerTarget.ownerUid]?.researchedTechs ?? [],
+              params: this.parameters,
+            });
+            const rawPct =
+              defRes.value * this.parameters.modifiers.defenseMitigationPercentPerPoint;
+            const cappedPct = Math.min(
+              this.parameters.modifiers.maxDefenseMitigationPercent,
+              Math.max(0, rawPct),
+            );
+            const rawDamage = bParams.attackDamage ?? 18;
+            const damage = Math.round(
+              Math.max(
+                this.parameters.modifiers.minimumDamage,
+                rawDamage * (1 - cappedPct / 100),
+              ),
+            );
+            towerTarget.hp = Math.max(0, towerTarget.hp - damage);
+            towerTarget.lastAttackerId = ent.id;
+            towerTarget.lastAttackedAtTick = this.tick;
+            ent.attackCooldown = Math.max(0.3, bParams.attackCooldownSec ?? 1.5);
+            this.pushEffect({
+              fromX: ent.x,
+              fromY: ent.y,
+              toX: towerTarget.x,
+              toY: towerTarget.y,
+              damage,
+              kind: 'arrow',
+            });
+            if (towerTarget.hp <= 0 && !deadIds.includes(towerTarget.id)) {
+              deadIds.push(towerTarget.id);
+            }
+          }
+        }
+      }
+    }
+
+    // 1f. Timed Road Construction Orders (built progressively by dispatched workers)
+    if (this.roadBuilds.size > 0) {
+      const roadWorkDist = Math.max(0.75, this.parameters.general.buildRange + 0.15);
+      for (const order of Array.from(this.roadBuilds.values())) {
+        const activeWorkers = allEntities.filter(
+          (u) =>
+            u.entityType === 'unit' &&
+            u.hp > 0 &&
+            u.buildRoadTargetId === order.id &&
+            Math.hypot(order.gridX - u.x, order.gridY - u.y) <= roadWorkDist,
+        );
+        if (activeWorkers.length === 0) continue;
+
+        const roadCfg = getRoadBuildConfig(this.parameters, order.targetTerrain);
+        const ownerTechs = this.players[order.ownerUid]?.researchedTechs ?? [];
+        const extraPct = Math.max(
+          0,
+          this.parameters.modifiers.extraWorkerBuildSpeedPercent ?? 45,
+        );
+        const techPct = getTechBonusTotal(
+          ownerTechs,
+          'build_speed_percent',
+          this.parameters,
+        );
+        const speedMult =
+          (1 + Math.max(0, activeWorkers.length - 1) * (extraPct / 100)) *
+          (1 + techPct / 100);
+
+        order.progress = Math.min(
+          1,
+          order.progress + (dt / Math.max(0.5, roadCfg.buildTimeSec)) * speedMult,
+        );
+
+        if (this.tick % 8 === 0) {
+          this.pushEffect({
+            fromX: activeWorkers[0].x,
+            fromY: activeWorkers[0].y,
+            toX: order.gridX,
+            toY: order.gridY,
+            damage: 0,
+            kind: 'build',
+          });
+        }
+
+        if (order.progress >= 1) {
+          const rKey = tileKey(order.gridX, order.gridY);
+          if (!this.findBlockingBuilding(order.gridX, order.gridY)) {
+            this.terrainOverrides[rKey] = order.targetTerrain;
+            delete this.tileReserves[rKey];
+            this.pathFlowCache.clear();
+          }
+          this.roadBuilds.delete(order.id);
+          this.pushEffect({
+            fromX: order.gridX,
+            fromY: order.gridY,
+            toX: order.gridX,
+            toY: order.gridY,
+            damage: 0,
+            kind: 'upgrade',
+            label: this.parameters.terrain[order.targetTerrain]?.name ?? order.targetTerrain,
+          });
+          for (const u of allEntities) {
+            if (u.entityType === 'unit' && u.buildRoadTargetId === order.id) {
+              u.buildRoadTargetId = null;
+              u.targetX = null;
+              u.targetY = null;
+            }
+          }
+        }
+      }
     }
 
     // 2. Units: Movement, Gathering, Autonomous Combat AI, and 6 Tactical Stances
-    const deadIds: string[] = [];
 
     for (const unit of allEntities) {
       if (unit.entityType !== 'unit' || unit.hp <= 0) continue;
@@ -4025,6 +4314,7 @@ export class WorldSimulationEngine {
       const hasCivilianJob = Boolean(
         unit.buildTargetId ||
           unit.buildBridgeTargetId ||
+          unit.buildRoadTargetId ||
           unit.repairTargetId ||
           unit.dropoffInsideBuildingId ||
           unit.dropoffTargetId ||
@@ -4268,6 +4558,21 @@ export class WorldSimulationEngine {
               });
               unit.buildBridgeTargetId = null;
             }
+          }
+          continue;
+        }
+      }
+
+      // B1b. Road construction travel & positioning
+      if (unit.buildRoadTargetId) {
+        const roadOrder = this.roadBuilds.get(unit.buildRoadTargetId);
+        if (!roadOrder || roadOrder.progress >= 1) {
+          unit.buildRoadTargetId = null;
+        } else {
+          const dist = Math.hypot(roadOrder.gridX - unit.x, roadOrder.gridY - unit.y);
+          const workRange = Math.max(0.65, this.parameters.general.buildRange);
+          if (dist > workRange) {
+            this.moveUnitToward(unit, roadOrder.gridX, roadOrder.gridY, unitTerrain, dt);
           }
           continue;
         }
@@ -4728,6 +5033,7 @@ export class WorldSimulationEngine {
             terrain: gatherTerrain,
             hasSamamasakhliso: hasHall,
             nearSamamasakhliso: nearHall,
+            farmLevel: farmEntity?.level ?? 1,
             researchedTechs: this.players[unit.ownerUid]?.researchedTechs ?? [],
             cycleSec: Math.max(0.6, uParams.gatherCycleSec),
             params: this.parameters,
@@ -5066,12 +5372,13 @@ export class WorldSimulationEngine {
     const uParams = this.parameters.units[unit.moduleId];
     if (!uParams) return false;
     const targetTerrain = this.terrainAt(Math.round(target.x), Math.round(target.y));
+    const attackerTechs = this.players[unit.ownerUid]?.researchedTechs ?? [];
     const atkResult = calculateAttack({
       attacker: unit,
       defender: target,
       attackerTerrain: unitTerrain,
       defenderTerrain: targetTerrain,
-      attackerResearchedTechs: this.players[unit.ownerUid]?.researchedTechs ?? [],
+      attackerResearchedTechs: attackerTechs,
       defenderResearchedTechs: this.players[target.ownerUid]?.researchedTechs ?? [],
       params: this.parameters,
     });
@@ -5081,14 +5388,44 @@ export class WorldSimulationEngine {
     target.lastAttackedAtTick = this.tick;
     unit.attackCooldown = uParams.attackCooldownSec;
 
+    const isArtillery = uParams.branch === 'artillery';
     this.pushEffect({
       fromX: unit.x,
       fromY: unit.y,
       toX: target.x,
       toY: target.y,
       damage,
-      kind: uParams.attackRange > 2 ? 'arrow' : 'melee',
+      kind: isArtillery ? 'cannonball' : uParams.attackRange > 2 ? 'arrow' : 'melee',
     });
+
+    const splashRadius = uParams.splashRadius ?? 0;
+    if (splashRadius > 0) {
+      for (const other of Object.values(this.entities)) {
+        if (other.id === target.id || other.id === unit.id) continue;
+        if (!this.isHostileToUnit(unit, other)) continue;
+        const dSplash = this.getPerimeterDistance(target.x, target.y, other);
+        if (dSplash <= splashRadius) {
+          const otherTerrain = this.terrainAt(Math.round(other.x), Math.round(other.y));
+          const splashAtk = calculateAttack({
+            attacker: unit,
+            defender: other,
+            attackerTerrain: unitTerrain,
+            defenderTerrain: otherTerrain,
+            attackerResearchedTechs: attackerTechs,
+            defenderResearchedTechs: this.players[other.ownerUid]?.researchedTechs ?? [],
+            params: this.parameters,
+          });
+          const falloff = Math.max(0.35, 1 - (dSplash / Math.max(0.1, splashRadius)) * 0.55);
+          const splashDamage = Math.max(1, Math.round(splashAtk.value * 0.65 * falloff));
+          other.hp = Math.max(0, other.hp - splashDamage);
+          other.lastAttackerId = unit.id;
+          other.lastAttackedAtTick = this.tick;
+          if (other.hp <= 0 && !deadIds.includes(other.id)) {
+            deadIds.push(other.id);
+          }
+        }
+      }
+    }
 
     if (target.hp <= 0) {
       if (!deadIds.includes(target.id)) {
@@ -5154,7 +5491,7 @@ export class WorldSimulationEngine {
           const aNextX = Math.round(ax);
           const aNextY = Math.round(ay);
           if (
-            !this.findBlockingBuilding(ax, ay) &&
+            !this.findBlockingBuilding(ax, ay, a) &&
             !this.isImpassableAt(aNextX, aNextY) &&
             ((aPrevX === aNextX && aPrevY === aNextY) ||
               isBridgeStepAllowed(aPrevX, aPrevY, aNextX, aNextY, this.bridgeIndex))
@@ -5174,7 +5511,7 @@ export class WorldSimulationEngine {
           const bNextX = Math.round(bx);
           const bNextY = Math.round(by);
           if (
-            !this.findBlockingBuilding(bx, by) &&
+            !this.findBlockingBuilding(bx, by, b) &&
             !this.isImpassableAt(bNextX, bNextY) &&
             ((bPrevX === bNextX && bPrevY === bNextY) ||
               isBridgeStepAllowed(bPrevX, bPrevY, bNextX, bNextY, this.bridgeIndex))
@@ -5194,12 +5531,27 @@ export class WorldSimulationEngine {
     }
   }
 
-  private findBlockingBuilding(px: number, py: number): EntityInstance | null {
+  private findBlockingBuilding(
+    px: number,
+    py: number,
+    mover?: EntityInstance,
+  ): EntityInstance | null {
     for (const ent of Object.values(this.entities)) {
       if (ent.entityType !== 'building') continue;
-      if (this.isInsideBuilding(px, py, ent, 0.02)) {
-        return ent;
+      if (!this.isInsideBuilding(px, py, ent, 0.02)) continue;
+      if (mover && mover.entityType === 'unit') {
+        const bParams = this.parameters.buildings[ent.moduleId];
+        if (bParams?.isGate && ent.completed && ent.gateOpen === true) {
+          const sameOrAlly =
+            mover.ownerUid === ent.ownerUid ||
+            (mover.faction === 'enemy' && ent.faction === 'enemy') ||
+            (mover.faction !== 'enemy' &&
+              ent.faction !== 'enemy' &&
+              resolveDiplomaticRelation(ent, mover.ownerUid, this.players) === 'ally');
+          if (sameOrAlly) continue;
+        }
       }
+      return ent;
     }
     return null;
   }
@@ -5359,7 +5711,7 @@ export class WorldSimulationEngine {
     terrain: TerrainType,
     dt: number,
   ): boolean {
-    const destBlocker = this.findBlockingBuilding(destX, destY);
+    const destBlocker = this.findBlockingBuilding(destX, destY, unit);
     if (destBlocker) {
       const stand = this.getExteriorStandPoint(unit.x, unit.y, destBlocker, 0.18, unit.id);
       destX = stand.x;
@@ -5421,7 +5773,7 @@ export class WorldSimulationEngine {
     const finalDist = Math.hypot(finalDx, finalDy);
     if (finalDist <= 0.14) {
       if (
-        !this.findBlockingBuilding(destX, destY) &&
+        !this.findBlockingBuilding(destX, destY, unit) &&
         !this.isImpassableAt(Math.round(destX), Math.round(destY))
       ) {
         unit.x = destX;
@@ -5482,7 +5834,7 @@ export class WorldSimulationEngine {
     const candBridgeAllowed =
       (prevTx === candTx && prevTy === candTy) ||
       isBridgeStepAllowed(prevTx, prevTy, candTx, candTy, this.bridgeIndex);
-    const blocker = this.findBlockingBuilding(candX, candY);
+    const blocker = this.findBlockingBuilding(candX, candY, unit);
     if (!blocker && !candBlocked && candBridgeAllowed) {
       const destBridge = this.bridgeIndex.deckMap.get(tileKey(candTx, candTy));
       if (destBridge) {
@@ -5501,7 +5853,7 @@ export class WorldSimulationEngine {
     const slideXAllowed =
       slideXTx === prevTx || isBridgeStepAllowed(prevTx, prevTy, slideXTx, prevTy, this.bridgeIndex);
     if (
-      !this.findBlockingBuilding(candX, unit.y) &&
+      !this.findBlockingBuilding(candX, unit.y, unit) &&
       !this.isImpassableAt(slideXTx, prevTy) &&
       slideXAllowed &&
       Math.abs(candX - unit.x) > 0.005
@@ -5520,7 +5872,7 @@ export class WorldSimulationEngine {
     const slideYAllowed =
       slideYTy === prevTy || isBridgeStepAllowed(prevTx, prevTy, prevTx, slideYTy, this.bridgeIndex);
     if (
-      !this.findBlockingBuilding(unit.x, candY) &&
+      !this.findBlockingBuilding(unit.x, candY, unit) &&
       !this.isImpassableAt(prevTx, slideYTy) &&
       slideYAllowed &&
       Math.abs(candY - unit.y) > 0.005

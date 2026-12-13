@@ -61,8 +61,10 @@ export const bulkBuildingScalingCostCalculator: CalculatorModule<
   order: 20,
   compute: (ctx, current) => {
     const pctPerExtra = ctx.params.modifiers.bulkBuildingCostIncreasePercent;
+    const bParams = EntityRegistry.getBuilding(ctx.moduleId)?.getParams(ctx.params);
     if (
       ctx.entityType !== 'building' ||
+      bParams?.isFortification ||
       ctx.existingSameTypeCount <= 0 ||
       pctPerExtra <= 0
     ) {

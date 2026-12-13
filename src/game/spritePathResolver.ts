@@ -185,7 +185,8 @@ export type UnitSpriteElementId =
   | 'archer'
   | 'crossbowman'
   | 'cavalry'
-  | 'heavy_cavalry';
+  | 'heavy_cavalry'
+  | 'cannon';
 
 export type BuildingSpriteElementId =
   | 'samamasakhliso'
@@ -201,7 +202,19 @@ export type BuildingSpriteElementId =
   | 'archer_barracks'
   | 'cavalry_barracks'
   | 'academy'
-  | 'artillery_foundry';
+  | 'artillery_foundry'
+  | 'palisade'
+  | 'stone_wall'
+  | 'gate'
+  | 'watchtower';
+
+export function hasIndexedSpriteForElement(
+  category: SpriteCategory,
+  elementId: string,
+): boolean {
+  const needle = `/${category}/${elementId}/`;
+  return Object.keys(AVAILABLE_SPRITE_PATHS).some((k) => k.includes(needle));
+}
 
 export type ResourceSpriteElementId = ResourceId;
 
@@ -253,7 +266,8 @@ export function resolveUnitElementId(
     unitModuleId === 'archer' ||
     unitModuleId === 'crossbowman' ||
     unitModuleId === 'cavalry' ||
-    unitModuleId === 'heavy_cavalry'
+    unitModuleId === 'heavy_cavalry' ||
+    unitModuleId === 'cannon'
   ) {
     return unitModuleId;
   }
@@ -508,6 +522,7 @@ export function resolveUnitSpriteState(
     | 'attackCooldown'
     | 'buildTargetId'
     | 'buildBridgeTargetId'
+    | 'buildRoadTargetId'
     | 'repairTargetId'
     | 'gatherTile'
     | 'gatherFarmId'
@@ -524,6 +539,7 @@ export function resolveUnitSpriteState(
   if (
     ent.buildTargetId != null ||
     ent.buildBridgeTargetId != null ||
+    ent.buildRoadTargetId != null ||
     ent.repairTargetId != null ||
     ent.gatherTile != null ||
     ent.gatherFarmId != null ||
@@ -565,6 +581,7 @@ export function resolveUnitActionSubState(
     | 'attackCooldown'
     | 'buildTargetId'
     | 'buildBridgeTargetId'
+    | 'buildRoadTargetId'
     | 'repairTargetId'
     | 'gatherTile'
     | 'gatherFarmId'
@@ -581,7 +598,13 @@ export function resolveUnitActionSubState(
   const primary = resolveUnitSpriteState(ent);
 
   if (primary === 'work') {
-    if (ent.buildTargetId != null || ent.buildBridgeTargetId != null) return 'build';
+    if (
+      ent.buildTargetId != null ||
+      ent.buildBridgeTargetId != null ||
+      ent.buildRoadTargetId != null
+    ) {
+      return 'build';
+    }
     if (ent.repairTargetId != null) return 'repair';
     if (ent.sowFarmTargetId != null) return 'seed';
     if (ent.gatherFarmId != null) {
@@ -598,6 +621,7 @@ export function resolveUnitActionSubState(
     if (ent.moduleId === 'spearman') return 'spear_thrust';
     if (ent.moduleId === 'archer') return 'bow_shot';
     if (ent.moduleId === 'crossbowman') return 'crossbow_shot';
+    if (ent.moduleId === 'cannon') return 'cannon_fire';
     if (ent.moduleId === 'cavalry' || ent.moduleId === 'heavy_cavalry') {
       return 'cavalry_charge';
     }

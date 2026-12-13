@@ -1,6 +1,6 @@
 // Auto-synced from config/game-parameters.json for Node 22 native TS compatibility (no JSON import attributes needed)
 export const RAW_GAME_PARAMETERS = {
-  "version": 18,
+  "version": 19,
   "general": {
     "gameTitle": "სამეფო",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
@@ -34,7 +34,7 @@ export const RAW_GAME_PARAMETERS = {
     "defendAreaLeashRange": 7.5,
     "skirmishRetreatRatio": 0.5,
     "minZoom": 0.25,
-    "maxZoom": 2.5,
+    "maxZoom": 5,
     "defaultZoom": 1
   },
   "mapGeneration": {
@@ -108,7 +108,11 @@ export const RAW_GAME_PARAMETERS = {
       "cavalry_barracks": 2,
       "academy": 1,
       "artillery_foundry": 2,
-      "mine": 8
+      "mine": 8,
+      "palisade": 200,
+      "stone_wall": 200,
+      "gate": 30,
+      "watchtower": 30
     },
     "maxUnitCounts": {
       "worker": 9999,
@@ -117,7 +121,8 @@ export const RAW_GAME_PARAMETERS = {
       "archer": 9999,
       "crossbowman": 9999,
       "cavalry": 9999,
-      "heavy_cavalry": 9999
+      "heavy_cavalry": 9999,
+      "cannon": 9999
     }
   },
   "resources": {
@@ -301,6 +306,41 @@ export const RAW_GAME_PARAMETERS = {
       "buildable": false,
       "gatherResource": null,
       "gatherAmount": 0
+    }
+  },
+  "roadConstruction": {
+    "road_dirt": {
+      "cost": {
+        "food": 0,
+        "wood": 5,
+        "stone": 10,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "buildTimeSec": 4
+    },
+    "road_cobble": {
+      "cost": {
+        "food": 0,
+        "wood": 10,
+        "stone": 20,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "buildTimeSec": 7
+    },
+    "road_royal": {
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 35,
+        "iron": 0,
+        "gold": 15,
+        "coal": 0
+      },
+      "buildTimeSec": 10
     }
   },
   "buildings": {
@@ -1116,9 +1156,268 @@ export const RAW_GAME_PARAMETERS = {
       },
       "productionCycleSec": 10,
       "extractsResources": [],
-      "trainsUnits": [],
+      "trainsUnits": [
+        "cannon"
+      ],
       "requiredTerrain": null,
       "requirements": []
+    },
+    "palisade": {
+      "id": "palisade",
+      "name": "ხის მესერი",
+      "shortName": "მესერი",
+      "description": "მსუბუქი თავდაცვითი ღობე სოფლის საზღვრების დასაცავად. იდგმება ერთმანეთზე მიდებით.",
+      "requiresBuildings": [],
+      "isDropoff": false,
+      "isFortification": true,
+      "allowAdjacentWall": true,
+      "footprintW": 1,
+      "footprintH": 1,
+      "visualScale": 1.9,
+      "maxLevel": 1,
+      "upgradeTimeSec": 8,
+      "upgradeBaseCost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "upgradeCostMultiplier": 1.5,
+      "hpBonusPerLevelPercent": 0,
+      "populationBonus": 0,
+      "mineOreVisual": null,
+      "maxHp": 350,
+      "baseDefense": 6,
+      "buildTimeSec": 4,
+      "cost": {
+        "food": 0,
+        "wood": 25,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionPerCycle": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionCycleSec": 10,
+      "extractsResources": [],
+      "trainsUnits": [],
+      "requiredTerrain": null,
+      "requirements": [],
+      "upgradeLevels": []
+    },
+    "stone_wall": {
+      "id": "stone_wall",
+      "name": "ქვის გალავანი",
+      "shortName": "გალავანი",
+      "description": "მტკიცე თლილი ქვის კედელი ქონგურებით. ბლოკავს მტრის გავლას და იდგმება ღრეჩოს გარეშე.",
+      "requiresBuildings": [
+        "samamasakhliso"
+      ],
+      "isDropoff": false,
+      "isFortification": true,
+      "allowAdjacentWall": true,
+      "footprintW": 1,
+      "footprintH": 1,
+      "visualScale": 2.3,
+      "maxLevel": 1,
+      "upgradeTimeSec": 10,
+      "upgradeBaseCost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "upgradeCostMultiplier": 1.5,
+      "hpBonusPerLevelPercent": 0,
+      "populationBonus": 0,
+      "mineOreVisual": null,
+      "maxHp": 900,
+      "baseDefense": 14,
+      "buildTimeSec": 7,
+      "cost": {
+        "food": 0,
+        "wood": 10,
+        "stone": 45,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionPerCycle": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionCycleSec": 10,
+      "extractsResources": [],
+      "trainsUnits": [],
+      "requiredTerrain": null,
+      "requirements": [
+        {
+          "kind": "building",
+          "buildingId": "samamasakhliso",
+          "minLevel": 2
+        }
+      ],
+      "upgradeLevels": []
+    },
+    "gate": {
+      "id": "gate",
+      "name": "სამეფო კარიბჭე",
+      "shortName": "კარიბჭე",
+      "description": "გასახსნელი და დასაკეტი თაღოვანი კარიბჭე გალავანში. ღია მდგომარეობაში ატარებს საკუთარ და მოკავშირე ჯარებს.",
+      "requiresBuildings": [
+        "samamasakhliso"
+      ],
+      "isDropoff": false,
+      "isFortification": true,
+      "isGate": true,
+      "allowAdjacentWall": true,
+      "footprintW": 1,
+      "footprintH": 1,
+      "visualScale": 2.5,
+      "maxLevel": 1,
+      "upgradeTimeSec": 12,
+      "upgradeBaseCost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "upgradeCostMultiplier": 1.5,
+      "hpBonusPerLevelPercent": 0,
+      "populationBonus": 0,
+      "mineOreVisual": null,
+      "maxHp": 1100,
+      "baseDefense": 12,
+      "buildTimeSec": 10,
+      "cost": {
+        "food": 0,
+        "wood": 35,
+        "stone": 60,
+        "iron": 10,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionPerCycle": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionCycleSec": 10,
+      "extractsResources": [],
+      "trainsUnits": [],
+      "requiredTerrain": null,
+      "requirements": [
+        {
+          "kind": "building",
+          "buildingId": "samamasakhliso",
+          "minLevel": 2
+        }
+      ],
+      "upgradeLevels": []
+    },
+    "watchtower": {
+      "id": "watchtower",
+      "name": "საგუშაგო კოშკი",
+      "shortName": "კოშკი",
+      "description": "გამაგრებული თავდაცვითი კოშკი, რომელიც ავტომატურად ესვრის ისრებს მოახლოებულ მტრებს.",
+      "requiresBuildings": [
+        "samamasakhliso",
+        "archer_barracks"
+      ],
+      "isDropoff": false,
+      "isFortification": true,
+      "allowAdjacentWall": true,
+      "attackDamage": 18,
+      "attackRange": 6.5,
+      "attackCooldownSec": 1.5,
+      "footprintW": 2,
+      "footprintH": 2,
+      "visualScale": 4.2,
+      "maxLevel": 2,
+      "upgradeTimeSec": 14,
+      "upgradeBaseCost": {
+        "food": 0,
+        "wood": 90,
+        "stone": 140,
+        "iron": 30,
+        "gold": 25,
+        "coal": 0
+      },
+      "upgradeCostMultiplier": 1.6,
+      "hpBonusPerLevelPercent": 35,
+      "populationBonus": 0,
+      "mineOreVisual": null,
+      "maxHp": 850,
+      "baseDefense": 12,
+      "buildTimeSec": 14,
+      "cost": {
+        "food": 0,
+        "wood": 80,
+        "stone": 120,
+        "iron": 15,
+        "gold": 10,
+        "coal": 0
+      },
+      "productionPerCycle": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionCycleSec": 10,
+      "extractsResources": [],
+      "trainsUnits": [],
+      "requiredTerrain": null,
+      "requirements": [],
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "გამაგრებული ციხე-კოშკი",
+          "description": "აძლიერებს კოშკის კედლებს (+35% HP, +4 დაცვა).",
+          "upgradeTimeSec": 14,
+          "cost": {
+            "food": 0,
+            "wood": 90,
+            "stone": 140,
+            "iron": 30,
+            "gold": 25,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 35
+            },
+            {
+              "kind": "defense_flat",
+              "value": 4
+            }
+          ],
+          "requirements": []
+        }
+      ]
     }
   },
   "units": {
@@ -1295,6 +1594,33 @@ export const RAW_GAME_PARAMETERS = {
         "iron": 50,
         "gold": 45,
         "coal": 25
+      }
+    },
+    "cannon": {
+      "id": "cannon",
+      "name": "ზარბაზანი",
+      "description": "ბრინჯაოს საალყო ზარბაზანი. ანგრევს კედლებსა და ნაგებობებს შორი მანძილიდან და აზიანებს ახლომდებარე მტრებს.",
+      "branch": "artillery",
+      "requiredBuildingLevel": 1,
+      "maxHp": 220,
+      "baseAttack": 55,
+      "baseDefense": 4,
+      "baseSpeed": 0.9,
+      "attackRange": 6.5,
+      "attackCooldownSec": 3.4,
+      "trainTimeSec": 16,
+      "canBuild": false,
+      "gatherCycleSec": 0,
+      "carryCapacity": 0,
+      "splashRadius": 1.4,
+      "buildingDamageMultiplier": 2.5,
+      "cost": {
+        "food": 60,
+        "wood": 120,
+        "stone": 0,
+        "iron": 90,
+        "gold": 75,
+        "coal": 60
       }
     }
   },

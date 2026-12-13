@@ -25,6 +25,20 @@ export interface BridgeGridPoint {
   y: number;
 }
 
+export interface RoadBuildTierConfig {
+  cost: ResourceBundle;
+  buildTimeSec: number;
+}
+
+export interface RoadBuildOrder {
+  id: string;
+  ownerUid: string;
+  gridX: number;
+  gridY: number;
+  targetTerrain: RoadTerrainType;
+  progress: number; // 0..1
+}
+
 export interface BridgeStructure {
   id: string;
   ownerUid: string;
@@ -352,7 +366,12 @@ export type FactionType = 'player' | 'ally' | 'enemy' | 'neutral';
 
 export type DiplomaticRelation = 'own' | 'ally' | 'enemy' | 'neutral';
 
-export type UnitBranch = 'civilian' | 'infantry' | 'ranged' | 'cavalry';
+export type UnitBranch =
+  | 'civilian'
+  | 'infantry'
+  | 'ranged'
+  | 'cavalry'
+  | 'artillery';
 
 export type UnitCombatStance =
   | 'stand_ground'
@@ -466,6 +485,12 @@ export interface BuildingParam {
   upgradeLevels?: BuildingUpgradeLevelParam[];
   mineOreVisual?: MineOreVisual | null;
   requiredTerrain?: OreDepositTerrain | null;
+  isFortification?: boolean;
+  isGate?: boolean;
+  allowAdjacentWall?: boolean;
+  attackDamage?: number;
+  attackRange?: number;
+  attackCooldownSec?: number;
   maxHp: number;
   baseDefense: number;
   buildTimeSec: number;
@@ -492,6 +517,8 @@ export interface UnitParam {
   canBuild: boolean;
   gatherCycleSec: number;
   carryCapacity: number;
+  splashRadius?: number;
+  buildingDamageMultiplier?: number;
   cost: ResourceBundle;
 }
 
@@ -551,6 +578,7 @@ export interface GameParameters {
   };
   resources: Record<ResourceId, ResourceParam>;
   terrain: Record<TerrainType, TerrainParam>;
+  roadConstruction?: Record<RoadTerrainType, RoadBuildTierConfig>;
   buildings: Record<string, BuildingParam>;
   units: Record<string, UnitParam>;
   technologies: Record<string, TechnologyParam>;
@@ -624,7 +652,9 @@ export interface EntityInstance {
   lastAttackedAtTick?: number;
   buildTargetId?: string | null;
   buildBridgeTargetId?: string | null;
+  buildRoadTargetId?: string | null;
   repairTargetId?: string | null;
+  gateOpen?: boolean;
   gatherTile?: { x: number; y: number } | null;
   gatherFarmId?: string | null;
   sowFarmTargetId?: string | null;
@@ -681,7 +711,15 @@ export interface CombatEffect {
   toX: number;
   toY: number;
   damage: number;
-  kind: 'melee' | 'arrow' | 'build' | 'gather' | 'deposit' | 'repair' | 'upgrade';
+  kind:
+    | 'melee'
+    | 'arrow'
+    | 'cannonball'
+    | 'build'
+    | 'gather'
+    | 'deposit'
+    | 'repair'
+    | 'upgrade';
   label?: string;
   createdAt: number;
 }
@@ -707,6 +745,7 @@ export interface WorldSnapshot {
   terrainOverrides: Record<string, TerrainType>;
   tileReserves: Record<string, number>;
   bridges?: BridgeStructure[];
+  roadBuilds?: RoadBuildOrder[];
   players: Record<string, PlayerState>;
   entities: Record<string, EntityInstance>;
   recentEffects: CombatEffect[];
@@ -755,6 +794,7 @@ export interface SavedEstateSnapshot {
   terrainOverrides: Record<string, TerrainType>;
   tileReserves: Record<string, number>;
   bridges?: BridgeStructure[];
+  roadBuilds?: RoadBuildOrder[];
   resources: ResourceBundle;
   researchedTechs: string[];
   spawnX: number;
@@ -1027,6 +1067,10 @@ export type ClientCommand =
   | {
       type: 'command:demolish_bridge';
       bridgeId: string;
+    }
+  | {
+      type: 'command:toggle_gate';
+      buildingEntityId: string;
     }
   | {
       type: 'admin:set_time';

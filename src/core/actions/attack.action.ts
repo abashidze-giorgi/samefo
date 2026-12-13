@@ -92,6 +92,34 @@ export const terrainAttackBonusCalculator: CalculatorModule<AttackContext, numbe
   },
 };
 
+export const siegeBuildingMultiplierCalculator: CalculatorModule<
+  AttackContext,
+  number
+> = {
+  id: 'attack_siege_building_bonus',
+  label: 'საალყო უპირატესობა ნაგებობებზე',
+  order: 35,
+  compute: (ctx, current) => {
+    if (ctx.defender?.entityType !== 'building' || current <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const uParams = EntityRegistry.getUnit(ctx.attacker.moduleId)?.getParams(
+      ctx.params,
+    );
+    const mult = Number(uParams?.buildingDamageMultiplier ?? 1);
+    if (!Number.isFinite(mult) || mult <= 1) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const after = current * mult;
+    return {
+      value: after,
+      delta: after - current,
+      reason: `საალყო იერიში ნაგებობაზე (×${mult.toFixed(1)})`,
+      skipIfZero: true,
+    };
+  },
+};
+
 export const defenseMitigationCalculator: CalculatorModule<AttackContext, number> = {
   id: 'attack_defense_mitigation',
   label: 'მტრის დაცვის შემცირება',
@@ -126,6 +154,7 @@ export function registerAttackCalculators(): void {
   attackPipeline.register(baseAttackCalculator);
   attackPipeline.register(researchedTechAttackBonusCalculator);
   attackPipeline.register(terrainAttackBonusCalculator);
+  attackPipeline.register(siegeBuildingMultiplierCalculator);
   attackPipeline.register(defenseMitigationCalculator);
 }
 

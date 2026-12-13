@@ -468,9 +468,12 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
               snapshot.regionId,
               snapshot.sectorId,
             );
+            const existingRoadBuild = snapshot.roadBuilds?.find(
+              (rb) => rb.gridX === hoverTile.x && rb.gridY === hoverTile.y,
+            );
             const valid =
               pendingRoadAction === 'delete'
-                ? isRoadTerrain(terrain) &&
+                ? (isRoadTerrain(terrain) || Boolean(existingRoadBuild)) &&
                   !isPreBuiltRoadTile(
                     hoverTile.x,
                     hoverTile.y,
@@ -484,7 +487,8 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 : terrain === 'plain' ||
                   terrain === 'hill' ||
                   terrain === 'road_dirt' ||
-                  terrain === 'road_cobble';
+                  terrain === 'road_cobble' ||
+                  Boolean(existingRoadBuild);
             roadPreview = { action: pendingRoadAction, valid };
           }
 
@@ -1343,6 +1347,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             snapshot.regionId,
             snapshot.sectorId,
           );
+        const activeRoadBuild = snapshot.roadBuilds?.find(
+          (rb) => rb.gridX === hoverTile.x && rb.gridY === hoverTile.y,
+        );
         return (
           <div className="pointer-events-none absolute bottom-2 left-2.5 bg-[#24201B]/90 border border-[#DAC8A8]/20 px-2.5 py-1 rounded text-[11px] text-[#F2E9D8] flex items-center gap-2">
             <span className="font-numeric tabular-nums text-[#C89B3C]">
@@ -1381,6 +1388,19 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
               <>
                 <span className="text-[#DAC8A8]/40">·</span>
                 <span className="text-[#B8AA92]">საწყისი გზა</span>
+              </>
+            )}
+            {activeRoadBuild && (
+              <>
+                <span className="text-[#DAC8A8]/40">·</span>
+                <span className="font-numeric tabular-nums text-[#F2C94C]">
+                  გზა შენდება:{' '}
+                  {Math.min(
+                    100,
+                    Math.max(0, Math.round(activeRoadBuild.progress * 100)),
+                  )}
+                  %
+                </span>
               </>
             )}
             {remReserve !== null && (

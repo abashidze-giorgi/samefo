@@ -848,6 +848,56 @@ export const UniversalBuildingUpgradeIcon: React.FC<BuildingUpgradeIconProps> = 
           </g>
         )}
 
+        {/* 14. PALISADE */}
+        {buildingId === 'palisade' && (
+          <g>
+            {[11, 17, 23, 29, 35].map((x) => (
+              <g key={x}>
+                <polygon
+                  points={`${x - 2.4},20 ${x},13 ${x + 2.4},20 ${x + 2.4},39 ${x - 2.4},39`}
+                  fill={`url(#${uid}-wood)`}
+                  stroke="#3B210E"
+                  strokeWidth="1"
+                />
+              </g>
+            ))}
+            <rect x="8" y="25" width="32" height="3.5" fill="#A66D38" stroke="#3B210E" strokeWidth="0.9" />
+            <rect x="8" y="33" width="32" height="3.5" fill="#A66D38" stroke="#3B210E" strokeWidth="0.9" />
+          </g>
+        )}
+
+        {/* 15. STONE WALL */}
+        {buildingId === 'stone_wall' && (
+          <g>
+            <rect x="9" y="21" width="30" height="19" fill={`url(#${uid}-stone)`} stroke="#1E293B" strokeWidth="1.2" />
+            <path d="M9 16 H15 V21 H20 V16 H28 V21 H33 V16 H39 V21 H9 Z" fill="#CBD5E1" stroke="#334155" strokeWidth="1" />
+            <path d="M9 28 H39 M9 34 H39 M18 21 V28 M29 21 V28 M24 28 V34 M14 34 V40 M33 34 V40" stroke="#334155" strokeWidth="0.9" />
+          </g>
+        )}
+
+        {/* 16. GATE */}
+        {buildingId === 'gate' && (
+          <g>
+            <rect x="8" y="17" width="8" height="23" fill={`url(#${uid}-stone)`} stroke="#1E293B" strokeWidth="1.1" />
+            <rect x="32" y="17" width="8" height="23" fill={`url(#${uid}-stone)`} stroke="#1E293B" strokeWidth="1.1" />
+            <path d="M16 20 H32 V27 C32 21 16 21 16 27 Z" fill={`url(#${uid}-stone)`} stroke="#1E293B" strokeWidth="1" />
+            <path d="M17 40 V28 C17 22 31 22 31 28 V40 Z" fill={`url(#${uid}-wood)`} stroke="#3B210E" strokeWidth="1.2" />
+            <line x1="24" y1="23.5" x2="24" y2="40" stroke="#3B210E" strokeWidth="1.2" />
+            <path d="M18 30 H30 M18 35 H30" stroke={`url(#${uid}-steel)`} strokeWidth="1.4" />
+          </g>
+        )}
+
+        {/* 17. WATCHTOWER */}
+        {buildingId === 'watchtower' && (
+          <g>
+            <polygon points="15,40 17,18 31,18 33,40" fill={`url(#${uid}-stone)`} stroke="#1E293B" strokeWidth="1.2" />
+            <path d="M13 18 L24 9 L35 18 Z" fill={`url(#${uid}-wood)`} stroke="#3B210E" strokeWidth="1.2" />
+            <rect x="22" y="22" width="4" height="7" rx="1" fill="#0F172A" />
+            <rect x="22" y="32" width="4" height="4" rx="1" fill="#0F172A" />
+            {isLv3 && <circle cx="24" cy="14" r="2.2" fill={`url(#${uid}-gold)`} />}
+          </g>
+        )}
+
         {/* FALLBACK FOR ANY OTHER UPGRADABLE BUILDING */}
         {![
           'samamasakhliso',
@@ -863,6 +913,10 @@ export const UniversalBuildingUpgradeIcon: React.FC<BuildingUpgradeIconProps> = 
           'cavalry_barracks',
           'academy',
           'artillery_foundry',
+          'palisade',
+          'stone_wall',
+          'gate',
+          'watchtower',
         ].includes(buildingId) && (
           <g>
             <rect x="14" y="20" width="20" height="20" fill={`url(#${uid}-stone)`} stroke="#334155" strokeWidth="1.2" />
@@ -908,3 +962,52 @@ export const UniversalMaxLevelSealIcon: React.FC<MaxSealIconProps> = ({
     </svg>
   );
 };
+
+/** Medieval icon badge for modules without raster portrait sprites (fortifications, cannon). */
+export const UniversalModuleEmblemIcon: React.FC<{
+  moduleId: string;
+  className?: string;
+}> = ({ moduleId, className = 'w-8 h-8' }) => {
+  const uid = useId().replace(/:/g, '');
+
+  if (moduleId === 'cannon') {
+    return (
+      <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+        <IconFrame uid={uid} tone="crimson">
+          <circle cx="13" cy="36" r="3" fill={`url(#${uid}-steel)`} />
+          <circle cx="18.5" cy="36" r="3" fill="#64748B" />
+          <g transform="rotate(-14 25 22)">
+            <rect
+              x="12"
+              y="17"
+              width="25"
+              height="8.5"
+              rx="2.5"
+              fill={`url(#${uid}-gold)`}
+              stroke="#5A3C12"
+              strokeWidth="1.2"
+            />
+            <rect x="35" y="15.8" width="4" height="10.8" rx="1.2" fill="#FDE68A" stroke="#785318" strokeWidth="1" />
+          </g>
+          <path
+            d="M10 34 L27 27 L31 31 L14 37 Z"
+            fill={`url(#${uid}-wood)`}
+            stroke="#3A200E"
+            strokeWidth="1.2"
+          />
+          <circle cx="29" cy="33" r="6.5" fill="#1D1610" stroke="#C4864B" strokeWidth="2.2" />
+          <circle cx="29" cy="33" r="2" fill={`url(#${uid}-gold)`} />
+        </IconFrame>
+      </svg>
+    );
+  }
+
+  return (
+    <UniversalBuildingUpgradeIcon
+      buildingId={moduleId}
+      targetLevel={1}
+      className={className}
+    />
+  );
+};
+

@@ -3,6 +3,7 @@ import {
   EntityInstance,
   GameParameters,
   MineOreVisual,
+  RoadBuildOrder,
   TerrainType,
   WorldSnapshot,
 } from '../core/types.ts';
@@ -401,6 +402,21 @@ export function renderIsometricWorld(
     });
   }
 
+  // 4.2b In-progress worker road construction jobs (stakes, foundation & progress bar)
+  if (snapshot.roadBuilds) {
+    for (const rb of Object.values(snapshot.roadBuilds)) {
+      if (
+        rb.gridX < minVisX ||
+        rb.gridX > maxVisX ||
+        rb.gridY < minVisY ||
+        rb.gridY > maxVisY
+      ) {
+        continue;
+      }
+      drawRoadBuildOrderMarker(ctx, rb, camera, width, height, z, nowSec);
+    }
+  }
+
   const nowMs = nowSec * 1000;
   const baseTickMs = Math.max(60, Math.min(250, params.general.tickRateMs || 120));
   if (unitMotionCache.size > 800) {
@@ -540,6 +556,7 @@ export function renderIsometricWorld(
           width,
           height,
           nowSec,
+          allEntities,
         );
       } else {
         const unitTerrain = getEffectiveTerrainAt(
@@ -1592,6 +1609,71 @@ function drawMineOreOverlay(
   ctx.restore();
 }
 
+function drawRoadBuildOrderMarker(
+  ctx: CanvasRenderingContext2D,
+  rb: RoadBuildOrder,
+  camera: CameraState,
+  canvasWidth: number,
+  canvasHeight: number,
+  z: number,
+  nowSec: number,
+): void {
+  const pTop = gridToScreen(rb.gridX - 0.44, rb.gridY - 0.44, camera, canvasWidth, canvasHeight);
+  const pRight = gridToScreen(rb.gridX + 0.44, rb.gridY - 0.44, camera, canvasWidth, canvasHeight);
+  const pBottom = gridToScreen(rb.gridX + 0.44, rb.gridY + 0.44, camera, canvasWidth, canvasHeight);
+  const pLeft = gridToScreen(rb.gridX - 0.44, rb.gridY + 0.44, camera, canvasWidth, canvasHeight);
+  const center = gridToScreen(rb.gridX, rb.gridY, camera, canvasWidth, canvasHeight);
+  const ratio = Math.max(0, Math.min(1, rb.progress));
+
+  const fillCol =
+    rb.targetTerrain === 'road_royal'
+      ? 'rgba(212, 175, 55, 0.34)'
+      : rb.targetTerrain === 'road_cobble'
+        ? 'rgba(148, 163, 184, 0.36)'
+        : 'rgba(180, 134, 78, 0.36)';
+  const strokeCol =
+    rb.targetTerrain === 'road_royal'
+      ? '#FACC15'
+      : rb.targetTerrain === 'road_cobble'
+        ? '#CBD5E1'
+        : '#D9A76A';
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(pTop.sx, pTop.sy);
+  ctx.lineTo(pRight.sx, pRight.sy);
+  ctx.lineTo(pBottom.sx, pBottom.sy);
+  ctx.lineTo(pLeft.sx, pLeft.sy);
+  ctx.closePath();
+  ctx.fillStyle = fillCol;
+  ctx.fill();
+  ctx.strokeStyle = strokeCol;
+  ctx.lineWidth = Math.max(1.2, 1.5 * z);
+  ctx.setLineDash([4 * z, 3 * z]);
+  ctx.lineDashOffset = -nowSec * 10 * z;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Corner wooden survey stakes
+  for (const pt of [pTop, pRight, pBottom, pLeft]) {
+    ctx.strokeStyle = '#6D411E';
+    ctx.lineWidth = Math.max(1.2, 1.8 * z);
+    ctx.beginPath();
+    ctx.moveTo(pt.sx, pt.sy);
+    ctx.lineTo(pt.sx, pt.sy - 6 * z);
+    ctx.stroke();
+    ctx.fillStyle = strokeCol;
+    ctx.beginPath();
+    ctx.arc(pt.sx, pt.sy - 6 * z, 1.4 * z, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Progress bar over tile
+  const bw = Math.max(24, 28 * z);
+  drawProgressBar(ctx, center.sx, center.sy - 12 * z, bw, Math.max(0.05, ratio), '#E5B942');
+  ctx.restore();
+}
+
 function drawAdjarianBuilding(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -1605,6 +1687,7 @@ function drawAdjarianBuilding(
   canvasWidth: number,
   canvasHeight: number,
   nowSec: number,
+  allEntities: EntityInstance[],
 ): void {
   const bParams = params.buildings[ent.moduleId];
   const { w: fw, h: fh } = getBuildingFootprint(bParams);
@@ -1684,6 +1767,28 @@ function drawAdjarianBuilding(
     if (!ent.completed) {
       drawConstructionScaffolding(ctx, drawLeft, drawTop, drawW, drawH, ent.buildProgress, z);
     }
+  } else if (
+    ent.moduleId === 'palisade' ||
+    ent.moduleId === 'stone_wall' ||
+    ent.moduleId === 'gate' ||
+    ent.moduleId === 'watchtower'
+  ) {
+    const res = drawProceduralFortification({
+      ctx,
+      cx,
+      cy,
+      z,
+      ent,
+      dipColor,
+      params,
+      camera,
+      canvasWidth,
+      canvasHeight,
+      allEntities,
+    });
+    flagX = res.flagX;
+    flagY = res.flagY;
+    topBarY = res.topBarY;
   } else {
     // Minimal architectural fallback only during the first ~100ms while sprite loads
     ctx.save();
@@ -1707,7 +1812,7 @@ function drawAdjarianBuilding(
   }
 
   // 5. Animated Waving Rooftop Diplomatic Flag (distinguishes Own / Ally / Enemy / Neutral!)
-  if (ent.completed) {
+  if (ent.completed && ent.moduleId !== 'palisade' && ent.moduleId !== 'stone_wall') {
     drawWavingDiplomaticFlag(ctx, flagX, flagY, z, dipColor, nowSec + (ent.x * 0.7 + ent.y * 0.4));
   }
 
@@ -2033,6 +2138,7 @@ function drawGeorgianUnit(
 ): void {
   const isCavalry =
     ent.moduleId === 'cavalry' || ent.moduleId === 'heavy_cavalry';
+  const isCannon = ent.moduleId === 'cannon';
   const nowMs = nowSec * 1000;
   const baseTickMs = Math.max(60, Math.min(250, params.general.tickRateMs || 120));
   const motion = providedMotion ?? updateUnitVisualMotion(ent, nowMs, baseTickMs);
@@ -2044,6 +2150,7 @@ function drawGeorgianUnit(
     !isPhysicallyMoving &&
     (ent.buildTargetId != null ||
       ent.buildBridgeTargetId != null ||
+      ent.buildRoadTargetId != null ||
       ent.repairTargetId != null ||
       ent.gatherTile != null ||
       ent.gatherFarmId != null ||
@@ -2301,6 +2408,9 @@ function drawGeorgianUnit(
       ctx.stroke();
       ctx.restore();
     }
+  } else if (isCannon) {
+    drawProceduralCannon(ctx, cx, uy, s, dipColor, unitDir8, ent.attackCooldown ?? 0);
+    topBarY = uy - 24 * s;
   } else {
     // Crisp fallback silhouette during the first ~100ms while sprite loads
     ctx.fillStyle = dipColor;
@@ -2316,7 +2426,7 @@ function drawGeorgianUnit(
       ctx,
       cx,
       topBarY,
-      Math.max(16, (isCavalry ? 21 : 16) * s),
+      Math.max(16, (isCavalry || isCannon ? 22 : 16) * s),
       ent.hp / Math.max(1, ent.maxHp),
       dipColor,
     );
@@ -2420,6 +2530,55 @@ function drawEffect(
     ctx.lineTo(to.sx, to.sy - 11 * z);
     ctx.stroke();
     ctx.restore();
+  } else if (fx.kind === 'cannonball') {
+    const progress = Math.max(0, Math.min(1, (Date.now() - fx.createdAt) / 550));
+    const midX = (from.sx + to.sx) * 0.5;
+    const arcLift = Math.max(16, Math.hypot(to.sx - from.sx, to.sy - from.sy) * 0.25) * z;
+    const curX = from.sx + (to.sx - from.sx) * progress;
+    const curY =
+      from.sy - 9 * z + (to.sy - from.sy) * progress - Math.sin(progress * Math.PI) * arcLift;
+
+    ctx.save();
+    // Smoke trail line
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.35)';
+    ctx.lineWidth = Math.max(1.2, 2.2 * z);
+    ctx.beginPath();
+    ctx.moveTo(from.sx, from.sy - 9 * z);
+    ctx.quadraticCurveTo(midX, (from.sy + to.sy) * 0.5 - arcLift - 9 * z, to.sx, to.sy - 6 * z);
+    ctx.stroke();
+
+    // Muzzle flash near start
+    if (progress < 0.35) {
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.72)';
+      ctx.beginPath();
+      ctx.arc(from.sx, from.sy - 9 * z, 5.5 * z, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Iron/bronze cannonball projectile
+    ctx.fillStyle = '#1E293B';
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = Math.max(0.9, 1.1 * z);
+    ctx.beginPath();
+    ctx.arc(curX, curY, Math.max(2.6, 3.2 * z), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Impact shockwave & flame burst
+    if (progress > 0.55) {
+      const impT = (progress - 0.55) / 0.45;
+      ctx.strokeStyle = `rgba(249, 115, 22, ${(1 - impT * 0.7).toFixed(2)})`;
+      ctx.lineWidth = Math.max(1.4, 2.2 * z);
+      ctx.beginPath();
+      ctx.ellipse(to.sx, to.sy - 4 * z, (6 + impT * 14) * z, (3 + impT * 7) * z, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(250, 204, 21, ${(0.7 - impT * 0.5).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(to.sx, to.sy - 7 * z, (4.5 + impT * 4) * z, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   } else if (fx.kind === 'melee') {
     ctx.save();
     ctx.strokeStyle = '#EF4444';
@@ -2457,4 +2616,472 @@ function drawEffect(
     ctx.fill();
     ctx.restore();
   }
+}
+
+function drawProceduralFortification(args: {
+  ctx: CanvasRenderingContext2D;
+  cx: number;
+  cy: number;
+  z: number;
+  ent: EntityInstance;
+  dipColor: string;
+  params: GameParameters;
+  camera: CameraState;
+  canvasWidth: number;
+  canvasHeight: number;
+  allEntities: EntityInstance[];
+}): { flagX: number; flagY: number; topBarY: number } {
+  const { ctx, cx, cy, z, ent, dipColor, params, camera, canvasWidth, canvasHeight, allEntities } =
+    args;
+  const ex = Math.round(ent.x);
+  const ey = Math.round(ent.y);
+  const level = Math.max(1, ent.level || 1);
+
+  const hasWallNeighbor = (nx: number, ny: number): boolean =>
+    allEntities.some((other) => {
+      if (other.id === ent.id || other.entityType !== 'building') return false;
+      const bp = params.buildings[other.moduleId];
+      if (!bp?.isFortification && !bp?.allowAdjacentWall) return false;
+      const fp = getBuildingFootprint(bp);
+      const ox = Math.round(other.x);
+      const oy = Math.round(other.y);
+      if (fp.w === 1 && fp.h === 1) {
+        return ox === nx && oy === ny;
+      }
+      const minX = ox - Math.floor((fp.w - 1) / 2);
+      const minY = oy - Math.floor((fp.h - 1) / 2);
+      return nx >= minX && nx < minX + fp.w && ny >= minY && ny < minY + fp.h;
+    });
+
+  // 4 cardinal grid edges: N(y-1 -> screen top-right NE), E(x+1 -> SE), S(y+1 -> SW), W(x-1 -> NW)
+  const connN = hasWallNeighbor(ex, ey - 1);
+  const connE = hasWallNeighbor(ex + 1, ey);
+  const connS = hasWallNeighbor(ex, ey + 1);
+  const connW = hasWallNeighbor(ex - 1, ey);
+
+  const alpha = ent.completed ? 1 : 0.65 + ent.buildProgress * 0.3;
+
+  if (ent.moduleId === 'watchtower') {
+    const heightScale = (1 + (level - 1) * 0.14) * (ent.completed ? 1 : 0.4 + 0.6 * ent.buildProgress);
+    const towerH = 54 * z * heightScale;
+    const baseHalfW = 28 * z;
+    const baseHalfH = 14 * z;
+    const topHalfW = 21 * z;
+    const topHalfH = 10.5 * z;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Cast ground shadow
+    ctx.fillStyle = 'rgba(14, 20, 10, 0.36)';
+    ctx.beginPath();
+    ctx.ellipse(cx + 12 * z, cy + 7 * z, 36 * z, 18 * z, 0.12, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Left sunlit stone face (SW-facing wall in iso)
+    ctx.fillStyle = '#C9C0B1';
+    ctx.strokeStyle = '#332C24';
+    ctx.lineWidth = Math.max(0.9, 1.1 * z);
+    ctx.beginPath();
+    ctx.moveTo(cx - baseHalfW, cy);
+    ctx.lineTo(cx, cy + baseHalfH);
+    ctx.lineTo(cx, cy + topHalfH - towerH);
+    ctx.lineTo(cx - topHalfW, cy - towerH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Right shaded stone face (SE-facing wall)
+    ctx.fillStyle = '#92887A';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + baseHalfH);
+    ctx.lineTo(cx + baseHalfW, cy);
+    ctx.lineTo(cx + topHalfW, cy - towerH);
+    ctx.lineTo(cx, cy + topHalfH - towerH);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Stone masonry courses & dark arrow slits
+    ctx.fillStyle = '#181410';
+    ctx.fillRect(cx - 12 * z, cy - towerH * 0.56, 2.5 * z, 7.5 * z);
+    ctx.fillRect(cx + 8 * z, cy - towerH * 0.56, 2.5 * z, 7.5 * z);
+
+    // Timber overhanging hoarding / balcony gallery near top
+    const galleryY = cy - towerH;
+    ctx.fillStyle = '#6D4423';
+    ctx.beginPath();
+    ctx.moveTo(cx - 24 * z, galleryY);
+    ctx.lineTo(cx, galleryY + 12 * z);
+    ctx.lineTo(cx, galleryY + 6 * z);
+    ctx.lineTo(cx - 24 * z, galleryY - 6 * z);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#4B2E17';
+    ctx.beginPath();
+    ctx.moveTo(cx, galleryY + 12 * z);
+    ctx.lineTo(cx + 24 * z, galleryY);
+    ctx.lineTo(cx + 24 * z, galleryY - 6 * z);
+    ctx.lineTo(cx, galleryY + 6 * z);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pitched Georgian timber & shingle roof
+    const roofPeakY = galleryY - 22 * z;
+    ctx.fillStyle = '#8A3E24';
+    ctx.beginPath();
+    ctx.moveTo(cx, roofPeakY);
+    ctx.lineTo(cx - 26 * z, galleryY - 4 * z);
+    ctx.lineTo(cx, galleryY + 8 * z);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#632917';
+    ctx.beginPath();
+    ctx.moveTo(cx, roofPeakY);
+    ctx.lineTo(cx, galleryY + 8 * z);
+    ctx.lineTo(cx + 26 * z, galleryY - 4 * z);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Diplomatic trim ring on balcony
+    ctx.strokeStyle = dipColor;
+    ctx.lineWidth = Math.max(1.2, 1.8 * z);
+    ctx.beginPath();
+    ctx.moveTo(cx - 23 * z, galleryY - 2 * z);
+    ctx.lineTo(cx, galleryY + 9.5 * z);
+    ctx.lineTo(cx + 23 * z, galleryY - 2 * z);
+    ctx.stroke();
+
+    ctx.restore();
+    if (!ent.completed) {
+      drawConstructionScaffolding(ctx, cx - 28 * z, roofPeakY, 56 * z, towerH + 22 * z, ent.buildProgress, z);
+    }
+    return {
+      flagX: cx,
+      flagY: roofPeakY + 2 * z,
+      topBarY: roofPeakY - 26 * z,
+    };
+  }
+
+  if (ent.moduleId === 'gate') {
+    const orientNS = connN || connS || (!connE && !connW);
+    const axisDir = orientNS ? { dx: 0, dy: 0.48 } : { dx: 0.48, dy: 0 };
+    const pA = gridToScreen(ex - axisDir.dx, ey - axisDir.dy, camera, canvasWidth, canvasHeight);
+    const pB = gridToScreen(ex + axisDir.dx, ey + axisDir.dy, camera, canvasWidth, canvasHeight);
+    const gateH = 26 * z * (ent.completed ? 1 : 0.45 + 0.55 * ent.buildProgress);
+    const archW = 6 * z;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Cobblestone threshold underneath gate
+    ctx.fillStyle = 'rgba(130, 125, 118, 0.72)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 1 * z, 18 * z, 9 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Draw two stone gatehouse piers (further pier first, nearer pier second)
+    const firstPier = pA.sy <= pB.sy ? pA : pB;
+    const secondPier = pA.sy <= pB.sy ? pB : pA;
+
+    const drawPier = (px: number, py: number) => {
+      ctx.fillStyle = '#C9C0B0';
+      ctx.strokeStyle = '#2B251D';
+      ctx.lineWidth = Math.max(0.8, 1.0 * z);
+      ctx.fillRect(px - archW, py - gateH, archW, gateH);
+      ctx.strokeRect(px - archW, py - gateH, archW, gateH);
+      ctx.fillStyle = '#928879';
+      ctx.fillRect(px, py - gateH, archW, gateH);
+      ctx.strokeRect(px, py - gateH, archW, gateH);
+      // Crenellation cap
+      ctx.fillStyle = '#DED7C8';
+      ctx.fillRect(px - archW * 1.15, py - gateH - 3.5 * z, archW * 2.3, 4 * z);
+      ctx.strokeRect(px - archW * 1.15, py - gateH - 3.5 * z, archW * 2.3, 4 * z);
+    };
+
+    drawPier(firstPier.sx, firstPier.sy);
+
+    // Gate Doors (Closed vs Open!)
+    if (!ent.gateOpen) {
+      ctx.fillStyle = '#6E421E';
+      ctx.strokeStyle = '#2B1809';
+      ctx.lineWidth = Math.max(0.9, 1.1 * z);
+      ctx.beginPath();
+      ctx.moveTo(firstPier.sx, firstPier.sy);
+      ctx.lineTo(secondPier.sx, secondPier.sy);
+      ctx.lineTo(secondPier.sx, secondPier.sy - gateH * 0.78);
+      ctx.lineTo(firstPier.sx, firstPier.sy - gateH * 0.78);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Iron cross straps
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = Math.max(1, 1.3 * z);
+      ctx.beginPath();
+      ctx.moveTo(firstPier.sx, firstPier.sy - gateH * 0.25);
+      ctx.lineTo(secondPier.sx, secondPier.sy - gateH * 0.25);
+      ctx.moveTo(firstPier.sx, firstPier.sy - gateH * 0.55);
+      ctx.lineTo(secondPier.sx, secondPier.sy - gateH * 0.55);
+      ctx.stroke();
+    } else {
+      // Swung-open oak leaves tucked beside piers + glowing passable chevron dot
+      ctx.fillStyle = '#5B3516';
+      ctx.fillRect(firstPier.sx - 2 * z, firstPier.sy - gateH * 0.72, 4 * z, gateH * 0.72);
+      ctx.fillRect(secondPier.sx - 2 * z, secondPier.sy - gateH * 0.72, 4 * z, gateH * 0.72);
+      ctx.fillStyle = '#4ADE80';
+      ctx.beginPath();
+      ctx.arc(cx, cy + 1 * z, 2.5 * z, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    drawPier(secondPier.sx, secondPier.sy);
+
+    // Overhead stone lintel & timber watch-bridge connecting piers
+    ctx.fillStyle = '#B8AF9F';
+    ctx.strokeStyle = '#2B251D';
+    ctx.lineWidth = Math.max(0.9, 1.1 * z);
+    ctx.beginPath();
+    ctx.moveTo(firstPier.sx, firstPier.sy - gateH * 0.76);
+    ctx.lineTo(secondPier.sx, secondPier.sy - gateH * 0.76);
+    ctx.lineTo(secondPier.sx, secondPier.sy - gateH * 1.02);
+    ctx.lineTo(firstPier.sx, firstPier.sy - gateH * 1.02);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+    return {
+      flagX: cx,
+      flagY: cy - gateH * 1.05,
+      topBarY: cy - gateH - 22 * z,
+    };
+  }
+
+  // PALISADE or STONE WALL (4-way auto-tiling segments to tile boundary edges)
+  const isStone = ent.moduleId === 'stone_wall';
+  const wallH = (isStone ? 22 + (level - 1) * 3 : 17 + (level - 1) * 2) * z * (ent.completed ? 1 : 0.35 + 0.65 * ent.buildProgress);
+  const dirs: Array<{ active: boolean; dx: number; dy: number }> = [
+    { active: connN, dx: 0, dy: -0.5 },
+    { active: connW, dx: -0.5, dy: 0 },
+    { active: connE, dx: 0.5, dy: 0 },
+    { active: connS, dx: 0, dy: 0.5 },
+  ];
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  const drawSegment = (x1: number, y1: number, x2: number, y2: number) => {
+    if (isStone) {
+      const halfThick = 5.2 * z;
+      // Stone curtain wall slab
+      ctx.fillStyle = Math.abs(x2 - x1) > 0 && (x2 - x1) * (y2 - y1) >= 0 ? '#9D9384' : '#C6BDB0';
+      ctx.strokeStyle = '#2E2820';
+      ctx.lineWidth = Math.max(0.8, 1.0 * z);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1 + halfThick * 0.45);
+      ctx.lineTo(x2, y2 + halfThick * 0.45);
+      ctx.lineTo(x2, y2 - wallH);
+      ctx.lineTo(x1, y1 - wallH);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Top parapet cap & merlons
+      ctx.fillStyle = '#DED6C7';
+      ctx.beginPath();
+      ctx.moveTo(x1, y1 - wallH);
+      ctx.lineTo(x2, y2 - wallH);
+      ctx.lineTo(x2, y2 - wallH - 3.5 * z);
+      ctx.lineTo(x1, y1 - wallH - 3.5 * z);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // Wooden palisade row of 4 sharpened timber stakes + horizontal crossbeam
+      const stakes = 4;
+      for (let i = 0; i <= stakes; i++) {
+        const t = i / stakes;
+        const sx = x1 + (x2 - x1) * t;
+        const sy = y1 + (y2 - y1) * t;
+        ctx.fillStyle = i % 2 === 0 ? '#8B5A2B' : '#734720';
+        ctx.strokeStyle = '#3B210E';
+        ctx.lineWidth = Math.max(0.75, 0.9 * z);
+        ctx.beginPath();
+        ctx.moveTo(sx - 2.3 * z, sy);
+        ctx.lineTo(sx - 2.3 * z, sy - wallH + 3.5 * z);
+        ctx.lineTo(sx, sy - wallH - 2 * z);
+        ctx.lineTo(sx + 2.3 * z, sy - wallH + 3.5 * z);
+        ctx.lineTo(sx + 2.3 * z, sy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#A66D38';
+      ctx.lineWidth = Math.max(1.2, 2.0 * z);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1 - wallH * 0.55);
+      ctx.lineTo(x2, y2 - wallH * 0.55);
+      ctx.stroke();
+    }
+  };
+
+  // Render back edges first (N, W), then center post, then front edges (E, S)
+  const backDirs = dirs.slice(0, 2);
+  const frontDirs = dirs.slice(2, 4);
+
+  for (const d of backDirs) {
+    if (!d.active) continue;
+    const edgePt = gridToScreen(ex + d.dx, ey + d.dy, camera, canvasWidth, canvasHeight);
+    drawSegment(cx, cy, edgePt.sx, edgePt.sy);
+  }
+
+  // Central corner/post anchor (always drawn; if isolated 1x1, draw full tile span post)
+  const hasAnyConn = connN || connE || connS || connW;
+  if (isStone) {
+    const pw = hasAnyConn ? 7.5 * z : 11 * z;
+    const ph = wallH + 2 * z;
+    ctx.fillStyle = '#C9C0B1';
+    ctx.strokeStyle = '#2E2820';
+    ctx.lineWidth = Math.max(0.9, 1.0 * z);
+    ctx.fillRect(cx - pw, cy - ph, pw, ph + 2 * z);
+    ctx.strokeRect(cx - pw, cy - ph, pw, ph + 2 * z);
+    ctx.fillStyle = '#92887A';
+    ctx.fillRect(cx, cy - ph, pw, ph + 2 * z);
+    ctx.strokeRect(cx, cy - ph, pw, ph + 2 * z);
+    ctx.fillStyle = '#E5DDD0';
+    ctx.fillRect(cx - pw * 1.05, cy - ph - 3.5 * z, pw * 2.1, 4 * z);
+    ctx.strokeRect(cx - pw * 1.05, cy - ph - 3.5 * z, pw * 2.1, 4 * z);
+    // Diplomatic color stripe
+    ctx.fillStyle = dipColor;
+    ctx.fillRect(cx - 2.5 * z, cy - ph + 3 * z, 5 * z, 3 * z);
+  } else {
+    if (!hasAnyConn) {
+      // Isolated palisade segment looks like a short stockade barrier
+      const pL = gridToScreen(ex - 0.35, ey + 0.35, camera, canvasWidth, canvasHeight);
+      const pR = gridToScreen(ex + 0.35, ey - 0.35, camera, canvasWidth, canvasHeight);
+      drawSegment(pL.sx, pL.sy, pR.sx, pR.sy);
+    } else {
+      ctx.fillStyle = '#6D411E';
+      ctx.strokeStyle = '#3B210E';
+      ctx.lineWidth = Math.max(0.9, 1.0 * z);
+      ctx.fillRect(cx - 3.6 * z, cy - wallH - 3 * z, 7.2 * z, wallH + 4 * z);
+      ctx.strokeRect(cx - 3.6 * z, cy - wallH - 3 * z, 7.2 * z, wallH + 4 * z);
+      ctx.fillStyle = dipColor;
+      ctx.fillRect(cx - 2 * z, cy - wallH, 4 * z, 3 * z);
+    }
+  }
+
+  for (const d of frontDirs) {
+    if (!d.active) continue;
+    const edgePt = gridToScreen(ex + d.dx, ey + d.dy, camera, canvasWidth, canvasHeight);
+    drawSegment(cx, cy, edgePt.sx, edgePt.sy);
+  }
+
+  ctx.restore();
+  return {
+    flagX: cx,
+    flagY: cy - wallH - 6 * z,
+    topBarY: cy - wallH - 12 * z,
+  };
+}
+
+function drawProceduralCannon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  uy: number,
+  s: number,
+  dipColor: string,
+  dir8: SpriteDirection8,
+  cooldown: number,
+): void {
+  const dirAngleMap: Record<SpriteDirection8, number> = {
+    e: 0,
+    se: Math.PI * 0.25,
+    s: Math.PI * 0.5,
+    sw: Math.PI * 0.75,
+    w: Math.PI,
+    nw: -Math.PI * 0.75,
+    n: -Math.PI * 0.5,
+    ne: -Math.PI * 0.25,
+  };
+  const angle = dirAngleMap[dir8] ?? 0;
+  const recoil = cooldown > 1.8 ? -2.8 * s : 0;
+
+  ctx.save();
+  ctx.translate(cx, uy - 2.5 * s);
+
+  // Stacked cannonballs near rear wheel
+  ctx.fillStyle = '#334155';
+  ctx.beginPath();
+  ctx.arc(-7 * s, 3 * s, 1.7 * s, 0, Math.PI * 2);
+  ctx.arc(-4.2 * s, 3 * s, 1.7 * s, 0, Math.PI * 2);
+  ctx.arc(-5.6 * s, 0.8 * s, 1.7 * s, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.rotate(angle * 0.45);
+  const flip = Math.cos(angle) < 0 ? -1 : 1;
+  ctx.scale(flip, 1);
+  ctx.translate(recoil, 0);
+
+  // Oak gun carriage trail
+  ctx.fillStyle = '#7C4A21';
+  ctx.strokeStyle = '#3B210E';
+  ctx.lineWidth = Math.max(0.8, 1.0 * s);
+  ctx.beginPath();
+  ctx.moveTo(-11 * s, 3.2 * s);
+  ctx.lineTo(4 * s, -2 * s);
+  ctx.lineTo(5 * s, 1.2 * s);
+  ctx.lineTo(-9.5 * s, 4.5 * s);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Heavy cast-bronze cannon barrel
+  const grad = ctx.createLinearGradient(0, -6 * s, 0, 1 * s);
+  grad.addColorStop(0, '#FCE79C');
+  grad.addColorStop(0.5, '#C89B3C');
+  grad.addColorStop(1, '#785318');
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = '#4A310B';
+  ctx.beginPath();
+  ctx.moveTo(-4 * s, -5.2 * s);
+  ctx.lineTo(13 * s, -4.4 * s);
+  ctx.lineTo(13 * s, -1.0 * s);
+  ctx.lineTo(-4 * s, -0.4 * s);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Muzzle swell ring & cascabel knob
+  ctx.fillStyle = '#EAB308';
+  ctx.fillRect(11.5 * s, -5.0 * s, 2.3 * s, 4.6 * s);
+  ctx.beginPath();
+  ctx.arc(-5.2 * s, -2.8 * s, 1.5 * s, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Spoked oak wheel with iron rim & diplomatic hubcap
+  ctx.fillStyle = '#1C1610';
+  ctx.strokeStyle = '#A66D38';
+  ctx.lineWidth = Math.max(1.2, 1.8 * s);
+  ctx.beginPath();
+  ctx.arc(1.5 * s, 0.8 * s, 5.2 * s, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#6D411E';
+  ctx.lineWidth = Math.max(0.7, 1.0 * s);
+  ctx.beginPath();
+  ctx.moveTo(1.5 * s, -4.4 * s);
+  ctx.lineTo(1.5 * s, 6.0 * s);
+  ctx.moveTo(-3.7 * s, 0.8 * s);
+  ctx.lineTo(6.7 * s, 0.8 * s);
+  ctx.stroke();
+  ctx.fillStyle = dipColor;
+  ctx.beginPath();
+  ctx.arc(1.5 * s, 0.8 * s, 1.8 * s, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
 }

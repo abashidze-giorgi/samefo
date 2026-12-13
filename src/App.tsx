@@ -10,9 +10,11 @@ import {
 } from 'firebase/auth';
 import {
   auth,
+  db,
   googleProvider,
   isAdminUser,
 } from './firebase/client.ts';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import {
   claimOrUpdateGlobalSectorInFirestore,
   claimVillagePlotInFirestore,
@@ -1006,6 +1008,33 @@ export default function App() {
               resolvedSectorId = loadMyClaimedSectorId(user.uid);
             }
             if (!resolvedSectorId) {
+              try {
+                const ownedSnap = await getDocs(
+                  query(
+                    collection(db, 'globalSectors'),
+                    where('ownerUid', '==', user.uid),
+                    limit(5),
+                  ),
+                );
+                let bestSectorId: string | null = null;
+                let latestMs = 0;
+                ownedSnap.forEach((docSnap) => {
+                  const d = docSnap.data();
+                  const sId = String(d.sectorId ?? docSnap.id);
+                  const ms = Number(d.updatedAtMs ?? 0);
+                  if (ms >= latestMs) {
+                    latestMs = ms;
+                    bestSectorId = sId;
+                  }
+                });
+                if (bestSectorId) {
+                  resolvedSectorId = bestSectorId;
+                }
+              } catch {
+                // Ignore query errors
+              }
+            }
+            if (!resolvedSectorId) {
               const defaultRec = sectorsMap[DEFAULT_SECTOR_ID];
               if (!defaultRec?.ownerUid || defaultRec.ownerUid === user.uid) {
                 resolvedSectorId = DEFAULT_SECTOR_ID;
@@ -1101,14 +1130,20 @@ export default function App() {
             const incoming = msg.snapshot;
             const incomingParams = incoming.parameters;
             const resolvedParams = incomingParams
-              ? incomingParams.version >= 18 &&
+              ? incomingParams.version >= 19 &&
                 incomingParams.buildings?.house &&
                 incomingParams.buildings?.market &&
                 incomingParams.buildings?.artillery_foundry &&
+                incomingParams.buildings?.palisade &&
+                incomingParams.buildings?.stone_wall &&
+                incomingParams.buildings?.gate &&
+                incomingParams.buildings?.watchtower &&
+                incomingParams.units?.cannon &&
                 incomingParams.terrain?.road_dirt &&
                 incomingParams.terrain?.river &&
                 incomingParams.terrain?.bridge &&
                 incomingParams.technologies?.tech_stone_bridges &&
+                incomingParams.roadConstruction &&
                 incomingParams.mapGeneration
                 ? incomingParams
                 : sanitizeParameters(incomingParams)
@@ -1129,6 +1164,10 @@ export default function App() {
                 incoming.bridges !== undefined
                   ? incoming.bridges
                   : prev.bridges,
+              roadBuilds:
+                incoming.roadBuilds !== undefined
+                  ? incoming.roadBuilds
+                  : prev.roadBuilds,
             }));
 
             if (incoming.sectorId) {
@@ -1863,6 +1902,9 @@ export default function App() {
           e.targetY == null &&
           !e.targetEntityId &&
           !e.buildTargetId &&
+          !e.buildBridgeTargetId &&
+          !e.buildRoadTargetId &&
+          !e.sowFarmTargetId &&
           !e.repairTargetId &&
           !e.gatherTile &&
           !e.gatherFarmId &&
@@ -3535,6 +3577,10 @@ export default function App() {
                     sendCommand({ type: 'command:destroy_entities', entityIds });
                     tacticalAudio.play('click');
                   }}
+                  onToggleGate={(buildingEntityId) => {
+                    sendCommand({ type: 'command:toggle_gate', buildingEntityId });
+                    tacticalAudio.play('click');
+                  }}
                   onEvaluateCouncil={handleEvaluateCouncil}
                   councilLoading={councilLoading}
                   councilError={councilError}
@@ -3545,7 +3591,7 @@ export default function App() {
 
             {/* Centered Near-Fullscreen Admin Modal (Default when Editor mode is open) */}
             {mode === 'editor' && admin && !mapEditorEnabled && (
-              <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-1 sm:p-5 overflow-y-auto">
+              <div className="fixed inset-0 z-30 flex items-stretch md:items-center justify-center bg-black/70 p-0 md:p-5 overflow-hidden md:overflow-y-auto">
                 <AdminEditorPanel
                   parameters={snapshot.parameters}
                   permanentElements={permanentElements}

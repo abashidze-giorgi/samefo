@@ -6,6 +6,8 @@ import {
   ChevronUp,
   Coins,
   Crosshair,
+  DoorClosed,
+  DoorOpen,
   Eraser,
   Flag,
   Hammer,
@@ -44,6 +46,7 @@ import {
 import {
   UniversalBuildingUpgradeIcon,
   UniversalMaxLevelSealIcon,
+  UniversalModuleEmblemIcon,
   UniversalTechIcon,
 } from './UniversalProgressionIcons.tsx';
 import { EntityRegistry } from '../core/registry/entityRegistry.ts';
@@ -63,11 +66,11 @@ import {
   getDiplomaticColor,
   getDiplomaticLabel,
   getFootprintCells,
+  getRoadBuildConfig,
   getTechBonusTotal,
   hasNonZeroResources,
   MARKET_TRADE_QUANTITIES,
   MINE_MODULE_IDS,
-  ROAD_BUILD_COSTS,
   resolveDiplomaticRelation,
   UNIFIED_MINE_BUILD_ID,
   UNIT_STANCE_LABELS,
@@ -134,6 +137,7 @@ interface BottomRtsHudProps {
   onSetUnitsStance: (unitIds: string[], stance: UnitCombatStance) => void;
   onReturnCargo: (workerIds: string[]) => void;
   onDestroyEntities: (entityIds: string[]) => void;
+  onToggleGate: (buildingEntityId: string) => void;
   onEvaluateCouncil: () => Promise<void>;
   councilLoading: boolean;
   councilError: string | null;
@@ -166,6 +170,10 @@ const ORDERED_BUILDINGS = [
   'archer_barracks',
   'cavalry_barracks',
   'artillery_foundry',
+  'palisade',
+  'stone_wall',
+  'gate',
+  'watchtower',
 ];
 
 function romanNumeral(lvl: number): string {
@@ -216,6 +224,14 @@ function describeEntityActivity(
     if (ent.moduleId === 'market') {
       return 'რესურსების გაცვლა';
     }
+    if (params.buildings[ent.moduleId]?.isGate) {
+      return ent.gateOpen
+        ? 'კარიბჭე ღიაა · გასასვლელია'
+        : 'კარიბჭე დაკეტილია · იცავს შესასვლელს';
+    }
+    if ((params.buildings[ent.moduleId]?.attackDamage ?? 0) > 0) {
+      return 'დაცვითი კოშკი · ავტომატური სროლა';
+    }
     return 'მზადყოფნაშია';
   }
 
@@ -227,6 +243,7 @@ function describeEntityActivity(
   if (ent.targetEntityId) return `ბრძოლაშია · ${stanceLabel}`;
   if (ent.buildTargetId) return 'აშენებს შენობას';
   if (ent.buildBridgeTargetId) return 'აშენებს ხიდს';
+  if (ent.buildRoadTargetId) return 'აგებს გზას';
   if (ent.repairTargetId) return 'არემონტებს შენობას';
   if (ent.dropoffTargetId) {
     const d = allEntities[ent.dropoffTargetId];
@@ -468,6 +485,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   onSetUnitsStance,
   onReturnCargo,
   onDestroyEntities,
+  onToggleGate,
   onEvaluateCouncil,
   councilLoading,
   councilError,
@@ -592,6 +610,8 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
           !w.targetEntityId &&
           !w.buildTargetId &&
           !w.buildBridgeTargetId &&
+          !w.buildRoadTargetId &&
+          !w.sowFarmTargetId &&
           !w.repairTargetId &&
           !w.gatherTile &&
           !w.gatherFarmId &&
@@ -620,7 +640,9 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   );
   const primaryDipLabel = getDiplomaticLabel(primaryRelation);
 
-  const [workerCategory, setWorkerCategory] = useState<'none' | 'economic' | 'military'>('none');
+  const [workerCategory, setWorkerCategory] = useState<
+    'none' | 'economic' | 'military' | 'fortifications'
+  >('none');
   useEffect(() => {
     if (mySelectedWorkers.length === 0) {
       setWorkerCategory('none');
@@ -633,6 +655,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   );
   const MILITARY_TECH_BUILDING_IDS = useMemo(
     () => ['smithy', 'academy', 'infantry_barracks', 'archer_barracks', 'cavalry_barracks', 'artillery_foundry'],
+    [],
+  );
+  const FORTIFICATION_BUILDING_IDS = useMemo(
+    () => ['palisade', 'stone_wall', 'gate', 'watchtower'],
     [],
   );
 
@@ -665,11 +691,17 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
     if (workerCategory === 'none') return [];
     return buildingMenuItems.filter((item) => {
       const id = item.kind === 'unified_mine' ? UNIFIED_MINE_BUILD_ID : item.module.id;
-      return workerCategory === 'economic'
-        ? ECONOMIC_BUILDING_IDS.includes(id)
-        : MILITARY_TECH_BUILDING_IDS.includes(id);
+      if (workerCategory === 'economic') return ECONOMIC_BUILDING_IDS.includes(id);
+      if (workerCategory === 'fortifications') return FORTIFICATION_BUILDING_IDS.includes(id);
+      return MILITARY_TECH_BUILDING_IDS.includes(id);
     });
-  }, [buildingMenuItems, workerCategory, ECONOMIC_BUILDING_IDS, MILITARY_TECH_BUILDING_IDS]);
+  }, [
+    buildingMenuItems,
+    workerCategory,
+    ECONOMIC_BUILDING_IDS,
+    MILITARY_TECH_BUILDING_IDS,
+    FORTIFICATION_BUILDING_IDS,
+  ]);
 
   const primaryBuildingTechs = useMemo(() => {
     if (!primary || primary.entityType !== 'building') return [];
@@ -740,6 +772,9 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
             terrain: terrain === 'forest' || terrain === 'quarry' ? terrain : 'forest',
             hasSamamasakhliso: hasHall,
             nearSamamasakhliso: nearHall,
+            farmLevel: primary.gatherFarmId
+              ? snapshot.entities[primary.gatherFarmId]?.level
+              : undefined,
             researchedTechs: ownerTechs,
             cycleSec: params.units[primary.moduleId]?.gatherCycleSec ?? 1.2,
             params,
@@ -1215,6 +1250,11 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-contain p-0.5"
                 />
+              ) : primary ? (
+                <UniversalModuleEmblemIcon
+                  moduleId={primary.moduleId}
+                  className="w-11 h-11"
+                />
               ) : (
                 <Users className="w-6 h-6 text-[#C89B3C]" />
               )}
@@ -1338,12 +1378,17 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                       className="w-6 h-6 shrink-0 border border-[#8C6A3D] bg-[#1E1912] overflow-hidden cursor-pointer hover:border-[#F2C94C]"
                       title={params.units[ent.moduleId]?.name ?? ent.moduleId}
                     >
-                      {pUrl && (
+                      {pUrl ? (
                         <img
                           src={pUrl}
                           alt=""
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <UniversalModuleEmblemIcon
+                          moduleId={ent.moduleId}
+                          className="w-full h-full"
                         />
                       )}
                     </button>
@@ -1419,33 +1464,51 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
             {mySelectedWorkers.length > 0 && (
               <div className="space-y-1.5">
                 {workerCategory === 'none' ? (
-                  <div className="grid grid-cols-2 gap-2 py-2 px-1">
+                  <div className="grid grid-cols-3 gap-1.5 py-1.5 px-1">
                     <button
                       onClick={() => setWorkerCategory('economic')}
-                      className="flex flex-col items-center justify-center gap-1.5 p-3.5 bg-[#201C17] border border-[#DAC8A8]/30 rounded-lg hover:border-[#DAC8A8] hover:bg-[#2A241E] transition-all group shadow-md"
+                      className="flex flex-col items-center justify-center gap-1 p-2.5 bg-[#201C17] border border-[#DAC8A8]/30 rounded-lg hover:border-[#DAC8A8] hover:bg-[#2A241E] transition-all group shadow-md cursor-pointer"
                     >
-                      <Coins className="w-7 h-7 text-[#E5C169] group-hover:scale-110 transition-transform" />
-                      <span className="text-xs font-bold text-[#F2E9D8]">ეკონომიკური</span>
-                      <span className="text-[10px] text-[#B8AA92] text-center">დარბაზი, სახლი, საწყობი, ფერმა, მაღარო, ბაზარი</span>
+                      <Coins className="w-6 h-6 text-[#E5C169] group-hover:scale-110 transition-transform" />
+                      <span className="text-[11px] font-bold text-[#F2E9D8]">ეკონომიკური</span>
+                      <span className="text-[9px] text-[#B8AA92] text-center leading-tight">
+                        დარბაზი, სახლი, საწყობი, ფერმა, მაღარო, ბაზარი
+                      </span>
                     </button>
                     <button
                       onClick={() => setWorkerCategory('military')}
-                      className="flex flex-col items-center justify-center gap-1.5 p-3.5 bg-[#201C17] border border-[#DAC8A8]/30 rounded-lg hover:border-[#DAC8A8] hover:bg-[#2A241E] transition-all group shadow-md"
+                      className="flex flex-col items-center justify-center gap-1 p-2.5 bg-[#201C17] border border-[#DAC8A8]/30 rounded-lg hover:border-[#DAC8A8] hover:bg-[#2A241E] transition-all group shadow-md cursor-pointer"
                     >
-                      <Swords className="w-7 h-7 text-[#EF4444] group-hover:scale-110 transition-transform" />
-                      <span className="text-xs font-bold text-[#F2E9D8]">სამხედრო და ტექნოლოგიური</span>
-                      <span className="text-[10px] text-[#B8AA92] text-center">სამჭედლო, სასწავლებელი, ყაზარმები, სახელოსნო</span>
+                      <Swords className="w-6 h-6 text-[#EF4444] group-hover:scale-110 transition-transform" />
+                      <span className="text-[11px] font-bold text-[#F2E9D8]">სამხედრო</span>
+                      <span className="text-[9px] text-[#B8AA92] text-center leading-tight">
+                        სამჭედლო, სასწავლებელი, ყაზარმები, სახელოსნო
+                      </span>
+                    </button>
+                    <button
+                      onClick={() => setWorkerCategory('fortifications')}
+                      className="flex flex-col items-center justify-center gap-1 p-2.5 bg-[#201C17] border border-[#DAC8A8]/30 rounded-lg hover:border-[#DAC8A8] hover:bg-[#2A241E] transition-all group shadow-md cursor-pointer"
+                    >
+                      <Shield className="w-6 h-6 text-[#93C5FD] group-hover:scale-110 transition-transform" />
+                      <span className="text-[11px] font-bold text-[#F2E9D8]">თავდაცვა</span>
+                      <span className="text-[9px] text-[#B8AA92] text-center leading-tight">
+                        ხის მესერი, ქვის გალავანი, კარიბჭე, კოშკი
+                      </span>
                     </button>
                   </div>
                 ) : (
                   <div className="space-y-1">
                     <div className="flex items-center justify-between px-1">
                       <span className="text-[11px] font-bold text-[#E5D3A6]">
-                        {workerCategory === 'economic' ? 'ეკონომიკური ნაგებობები' : 'სამხედრო და ტექნოლოგიური ნაგებობები'}
+                        {workerCategory === 'economic'
+                          ? 'ეკონომიკური ნაგებობები'
+                          : workerCategory === 'fortifications'
+                            ? 'თავდაცვითი ნაგებობები'
+                            : 'სამხედრო და ტექნოლოგიური ნაგებობები'}
                       </span>
                       <button
                         onClick={() => setWorkerCategory('none')}
-                        className="px-2.5 py-0.5 bg-[#332C24] hover:bg-[#443C32] border border-[#DAC8A8]/30 rounded text-[10px] text-[#DAC8A8] transition-colors"
+                        className="px-2.5 py-0.5 bg-[#332C24] hover:bg-[#443C32] border border-[#DAC8A8]/30 rounded text-[10px] text-[#DAC8A8] transition-colors cursor-pointer"
                       >
                         ← უკან
                       </button>
@@ -1568,6 +1631,12 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                     if (bParams.populationBonus > 0) {
                       stats.push({ label: 'მოსახლეობა', value: `+${bParams.populationBonus}` });
                     }
+                    if ((bParams.attackDamage ?? 0) > 0) {
+                      stats.push({
+                        label: 'შეტევა',
+                        value: `${bParams.attackDamage} (მანძ. ${bParams.attackRange ?? 6})`,
+                      });
+                    }
                     if (bParams.requiredTerrain) {
                       stats.push({
                         label: 'ადგილი',
@@ -1614,7 +1683,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                             className="w-full h-full object-contain pt-1"
                           />
                         ) : (
-                          <Hammer className="w-5 h-5 text-[#E5C169]" />
+                          <UniversalModuleEmblemIcon
+                            moduleId={bMod.id}
+                            className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+                          />
                         )}
                       </CossacksIconTile>
                     );
@@ -1625,33 +1697,48 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
 
                 {/* Row 3 utility actions for peasants (Roads + Return Cargo + Stop + 2-step Kill) */}
                 <div className="flex items-center justify-end gap-1.5">
-                  <CossacksIconTile
-                    ariaLabel="გზის დაგება და გაუმჯობესება"
-                    active={pendingRoadAction === 'build_or_upgrade'}
-                    tooltip={{
-                      id: 'worker_road_build',
-                      title: 'გზის დაგება / გაუმჯობესება',
-                      subtitle: '3 დონე (+25% → +50% → +80%)',
-                      description:
-                        'დააწკაპუნეთ უჯრაზე გრუნტის გზის (+25%) დასაგებად ან არსებული გზის ქვაფენილად (+50%) და სამეფო შარაგზად (+80%) გასაუმჯობესებლად.',
-                      costs: formatResourceCost(ROAD_BUILD_COSTS.road_dirt, params),
-                      stats: [
-                        { label: 'გრუნტი', value: '5 ხე · 10 ქვა' },
-                        { label: 'ქვაფენილი', value: '10 ხე · 20 ქვა' },
-                        { label: 'სამეფო', value: '35 ქვა · 15 ოქრო' },
-                      ],
-                    }}
-                    onHoverTooltip={handleHoverTooltip}
-                    onExecute={() =>
-                      onStartRoadAction(
-                        pendingRoadAction === 'build_or_upgrade'
-                          ? null
-                          : 'build_or_upgrade',
-                      )
-                    }
-                  >
-                    <Route className="w-5 h-5 text-[#E5C169]" />
-                  </CossacksIconTile>
+                  {(() => {
+                    const dirtCfg = getRoadBuildConfig(params, 'road_dirt');
+                    const cobbleCfg = getRoadBuildConfig(params, 'road_cobble');
+                    const royalCfg = getRoadBuildConfig(params, 'road_royal');
+                    const fmtCfg = (cfg: typeof dirtCfg) => {
+                      const items = formatResourceCost(cfg.cost, params);
+                      const costTxt =
+                        items.length > 0
+                          ? items.map((i) => `${i.amount} ${i.name}`).join(' · ')
+                          : 'უფასო';
+                      return `${costTxt} (${cfg.buildTimeSec}წმ)`;
+                    };
+                    return (
+                      <CossacksIconTile
+                        ariaLabel="გზის დაგება და გაუმჯობესება"
+                        active={pendingRoadAction === 'build_or_upgrade'}
+                        tooltip={{
+                          id: 'worker_road_build',
+                          title: 'გზის დაგება / გაუმჯობესება',
+                          subtitle: '3 დონე · გლეხები აშენებენ დროში',
+                          description:
+                            'დააწკაპუნეთ უჯრაზე გრუნტის გზის (+25%) დასაგებად ან არსებული გზის ქვაფენილად (+50%) და სამეფო შარაგზად (+80%) გასაუმჯობესებლად. მონიშნული გლეხები მივლენ და ააგებენ.',
+                          costs: formatResourceCost(dirtCfg.cost, params),
+                          stats: [
+                            { label: 'გრუნტი', value: fmtCfg(dirtCfg) },
+                            { label: 'ქვაფენილი', value: fmtCfg(cobbleCfg) },
+                            { label: 'სამეფო', value: fmtCfg(royalCfg) },
+                          ],
+                        }}
+                        onHoverTooltip={handleHoverTooltip}
+                        onExecute={() =>
+                          onStartRoadAction(
+                            pendingRoadAction === 'build_or_upgrade'
+                              ? null
+                              : 'build_or_upgrade',
+                          )
+                        }
+                      >
+                        <Route className="w-5 h-5 text-[#E5C169]" />
+                      </CossacksIconTile>
+                    );
+                  })()}
                   <CossacksIconTile
                     ariaLabel="გზის წაშლა"
                     active={pendingRoadAction === 'delete'}
@@ -2384,6 +2471,37 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                           );
                         })()}
 
+                        {/* Gate Open/Close Control inside Permanent Zone */}
+                        {bParams.isGate && primary.completed && (
+                          <CossacksIconTile
+                            ariaLabel={
+                              primary.gateOpen ? 'კარიბჭის დაკეტვა' : 'კარიბჭის გაღება'
+                            }
+                            active={Boolean(primary.gateOpen)}
+                            bottomRightBadge={primary.gateOpen ? 'ღია' : 'დაკ.'}
+                            tooltip={{
+                              id: `gate_toggle_${primary.id}`,
+                              title: primary.gateOpen
+                                ? 'კარიბჭის დაკეტვა'
+                                : 'კარიბჭის გაღება',
+                              description: primary.gateOpen
+                                ? 'კეტავს კარიბჭეს, რათა შეაჩეროს გადაადგილება და დაიცვას გალავნის შესასვლელი.'
+                                : 'აღებს კარიბჭეს თქვენი და მოკავშირეების ჯარისა და გლეხებისთვის (მტერი მაინც ვერ შემოვა).',
+                              statusTag: primary.gateOpen
+                                ? 'ამჟამად ღიაა (გასასვლელია)'
+                                : 'ამჟამად დაკეტილია',
+                            }}
+                            onHoverTooltip={handleHoverTooltip}
+                            onExecute={() => onToggleGate(primary.id)}
+                          >
+                            {primary.gateOpen ? (
+                              <DoorOpen className="w-6 h-6 text-[#4ADE80]" />
+                            ) : (
+                              <DoorClosed className="w-6 h-6 text-[#E5C169]" />
+                            )}
+                          </CossacksIconTile>
+                        )}
+
                         {/* 2-Step Demolish Building Button */}
                         <div className="ml-auto">
                           <CossacksIconTile
@@ -2649,6 +2767,23 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                     { label: 'დაცვა', value: String(uParams.baseDefense) },
                                     { label: 'HP', value: String(uParams.maxHp) },
                                     { label: 'დრო', value: `${effectiveTrainSec}წმ` },
+                                    ...(uParams.splashRadius && uParams.splashRadius > 0
+                                      ? [
+                                          {
+                                            label: 'სპლეშ რადიუსი',
+                                            value: `${uParams.splashRadius} უჯრა`,
+                                          },
+                                        ]
+                                      : []),
+                                    ...(uParams.buildingDamageMultiplier &&
+                                    uParams.buildingDamageMultiplier > 1
+                                      ? [
+                                          {
+                                            label: 'შენობებზე',
+                                            value: `×${uParams.buildingDamageMultiplier}`,
+                                          },
+                                        ]
+                                      : []),
                                     {
                                       label: 'რაოდენობა',
                                       value: `${limitCheck.currentCount}/${limitCheck.maxCount}`,
@@ -2689,7 +2824,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                     className="w-full h-full object-contain"
                                   />
                                 ) : (
-                                  <Swords className="w-5 h-5 text-[#E5C169]" />
+                                  <UniversalModuleEmblemIcon
+                                    moduleId={unitId}
+                                    className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+                                  />
                                 )}
                               </CossacksIconTile>
                             );

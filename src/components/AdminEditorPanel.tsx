@@ -21,15 +21,19 @@ import {
   PermanentMapElement,
   PrerequisiteRule,
   RESOURCE_IDS,
+  ResourceId,
+  RoadTerrainType,
   TERRAIN_TYPES,
   TechnologyEffectKind,
   TechnologyParam,
   TerrainType,
+  UnitBranch,
   UpgradeEffectKind,
   WorkerGender,
 } from '../core/types.ts';
 import { EntityRegistry } from '../core/registry/entityRegistry.ts';
 import {
+  DEFAULT_ROAD_CONSTRUCTION,
   TECH_EFFECT_LABELS,
   UPGRADE_EFFECT_LABELS,
   createEmptyResources,
@@ -62,6 +66,25 @@ type ParamSectionId =
   | 'technologies'
   | 'modifiers';
 
+type MobileViewStep =
+  | { screen: 'hub' }
+  | { screen: 'general_menu' }
+  | { screen: 'general_sub'; sub: 'core' | 'diplomacy' | 'counts' }
+  | { screen: 'mapgen_menu' }
+  | { screen: 'mapgen_sub'; sub: 'dimensions' | 'terrain' | 'economy' | 'roads' }
+  | { screen: 'resources_list' }
+  | { screen: 'resource_detail'; resourceId: ResourceId }
+  | { screen: 'buildings_list' }
+  | { screen: 'building_detail'; buildingId: string }
+  | { screen: 'building_levels_list'; buildingId: string }
+  | { screen: 'building_level_detail'; buildingId: string; level: number }
+  | { screen: 'building_techs_list'; buildingId: string }
+  | { screen: 'units_list' }
+  | { screen: 'unit_detail'; unitId: string }
+  | { screen: 'technologies_list' }
+  | { screen: 'tech_detail'; techId: string }
+  | { screen: 'modifiers' };
+
 interface AdminEditorPanelProps {
   parameters: GameParameters;
   permanentElements: PermanentMapElement[];
@@ -91,15 +114,12 @@ const PARAM_TABS: Array<{ id: ParamSectionId; label: string }> = [
   { id: 'modifiers', label: 'პროცენტები' },
 ];
 
-const UNIT_BRANCH_LABELS: Record<
-  'civilian' | 'infantry' | 'ranged' | 'cavalry' | 'siege',
-  string
-> = {
+const UNIT_BRANCH_LABELS: Record<UnitBranch, string> = {
   civilian: 'სამოქალაქო (გლეხი)',
   infantry: 'ქვეითი',
   ranged: 'მსროლელი',
   cavalry: 'მხედრობა',
-  siege: 'ალყის მანქანა',
+  artillery: 'არტილერია',
 };
 
 export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
@@ -121,6 +141,9 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
   onExitEditorMode,
 }) => {
   const [paramSection, setParamSection] = useState<ParamSectionId>('general');
+  const [mobileStack, setMobileStack] = useState<MobileViewStep[]>([
+    { screen: 'hub' },
+  ]);
   const [draft, setDraft] = useState<GameParameters>(() =>
     JSON.parse(JSON.stringify(parameters)),
   );
@@ -184,6 +207,74 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
     setDirty(true);
   };
 
+  const pushMobileView = (step: MobileViewStep) => {
+    switch (step.screen) {
+      case 'general_menu':
+      case 'general_sub':
+        setParamSection('general');
+        break;
+      case 'mapgen_menu':
+      case 'mapgen_sub':
+        setParamSection('mapgen');
+        break;
+      case 'resources_list':
+        setParamSection('resources');
+        break;
+      case 'resource_detail':
+        setParamSection('resources');
+        setSelectedResourceId(step.resourceId);
+        break;
+      case 'buildings_list':
+        setParamSection('buildings');
+        break;
+      case 'building_detail':
+      case 'building_levels_list':
+      case 'building_techs_list': {
+        setParamSection('buildings');
+        setSelectedBuildingId(step.buildingId);
+        const lvls = getEffectiveBuildingUpgradeLevels(
+          draft.buildings[step.buildingId],
+          draft.modifiers,
+        );
+        if (lvls.length > 0) {
+          setSelectedUpgradeLevel((prev) =>
+            lvls.some((l) => l.level === prev) ? prev : lvls[0].level,
+          );
+        }
+        break;
+      }
+      case 'building_level_detail':
+        setParamSection('buildings');
+        setSelectedBuildingId(step.buildingId);
+        setSelectedUpgradeLevel(step.level);
+        break;
+      case 'units_list':
+        setParamSection('units');
+        break;
+      case 'unit_detail':
+        setParamSection('units');
+        setSelectedUnitId(step.unitId);
+        break;
+      case 'technologies_list':
+        setParamSection('technologies');
+        break;
+      case 'tech_detail':
+        setParamSection('technologies');
+        setSelectedTechId(step.techId);
+        break;
+      case 'modifiers':
+        setParamSection('modifiers');
+        break;
+      default:
+        break;
+    }
+    setMobileStack((prev) => [...prev, step]);
+  };
+
+  const popMobileView = () => {
+    setMobileStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev));
+  };
+
   const handleSaveParams = async () => {
     await onSaveParameters(draft);
     setDirty(false);
@@ -206,7 +297,10 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleCreateTech = (hostBuildingId?: string) => {
+  const handleCreateTech = (
+    hostBuildingId?: string,
+    openMobileDetail = false,
+  ) => {
     const targetBId = hostBuildingId || buildingIds[0] || 'samamasakhliso';
     const newId = `tech_${Date.now().toString(36)}_${Math.floor(Math.random() * 99)}`;
     const newTech: TechnologyParam = {
@@ -235,9 +329,12 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
     setParamSection('technologies');
     setTechBuildingFilter('all');
     setSelectedTechId(newId);
+    if (openMobileDetail) {
+      setMobileStack((prev) => [...prev, { screen: 'tech_detail', techId: newId }]);
+    }
   };
 
-  const handleDeleteTech = (techId: string) => {
+  const handleDeleteTech = (techId: string, popMobile = false) => {
     updateDraft((d) => {
       if (d.technologies) {
         delete d.technologies[techId];
@@ -264,6 +361,71 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
         }
       }
     });
+    if (popMobile) {
+      popMobileView();
+    }
+  };
+
+  const handleCreateBuildingLevel = (
+    buildingId: string,
+    openMobileDetail = false,
+  ) => {
+    const bTarget = draft.buildings[buildingId];
+    if (!bTarget) return;
+    const lvls = getEffectiveBuildingUpgradeLevels(bTarget, draft.modifiers);
+    if (lvls.length >= 9) return;
+    const nextLvlNum =
+      lvls.length > 0 ? Math.max(...lvls.map((l) => l.level)) + 1 : 2;
+    if (nextLvlNum > 10) return;
+    const newLevelObj: BuildingUpgradeLevelParam = {
+      level: nextLvlNum,
+      name: `დონე ${nextLvlNum}`,
+      description: '',
+      upgradeTimeSec: Math.max(5, bTarget.upgradeTimeSec || 12),
+      cost: createEmptyResources(),
+      effects: [{ kind: 'hp_percent', value: 25 }],
+      requirements: [],
+    };
+    updateDraft((d) => {
+      const target = d.buildings[buildingId];
+      const existing = getEffectiveBuildingUpgradeLevels(target, d.modifiers);
+      const nextArr = [...existing, newLevelObj];
+      target.upgradeLevels = nextArr;
+      target.maxLevel = Math.max(1, ...nextArr.map((l) => l.level));
+    });
+    setSelectedUpgradeLevel(nextLvlNum);
+    if (openMobileDetail) {
+      setMobileStack((prev) => [
+        ...prev,
+        { screen: 'building_level_detail', buildingId, level: nextLvlNum },
+      ]);
+    }
+  };
+
+  const handleDeleteBuildingLevel = (
+    buildingId: string,
+    removingLvl: number,
+    popMobile = false,
+  ) => {
+    updateDraft((d) => {
+      const target = d.buildings[buildingId];
+      const existing = getEffectiveBuildingUpgradeLevels(target, d.modifiers);
+      const remaining = existing
+        .filter((u) => u.level !== removingLvl)
+        .map((u, idx) => ({
+          ...u,
+          level: idx + 2,
+        }));
+      target.upgradeLevels = remaining;
+      target.maxLevel =
+        remaining.length > 0
+          ? Math.max(...remaining.map((u) => u.level))
+          : 1;
+    });
+    setSelectedUpgradeLevel(Math.max(2, removingLvl - 1));
+    if (popMobile) {
+      popMobileView();
+    }
   };
 
   const syncBuildingRequiresStrings = (
@@ -301,9 +463,9 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   type="button"
                   onClick={onOpenStorageManager}
                   title="ლოკალური დისკის საცავის მართვა"
-                  className="inline-flex items-center gap-1 py-1 px-2 rounded bg-[#2E2923] hover:bg-[#3A342C] text-[11px] text-[#D6C9B4] hover:text-[#F2E9D8] transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 min-h-[44px] lg:min-h-0 py-1 px-2.5 lg:px-2 rounded bg-[#2E2923] hover:bg-[#3A342C] text-xs lg:text-[11px] text-[#D6C9B4] hover:text-[#F2E9D8] transition-colors cursor-pointer"
                 >
-                  <HardDrive className="w-3 h-3 text-[#C89B3C]" />
+                  <HardDrive className="w-3.5 h-3.5 lg:w-3 lg:h-3 text-[#C89B3C]" />
                   <span>დისკი</span>
                 </button>
               )}
@@ -312,7 +474,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   type="button"
                   onClick={onClose}
                   title="დახურვა"
-                  className="lg:hidden p-1 rounded text-[#B8AA92] hover:text-[#F2E9D8] hover:bg-[#2E2923] cursor-pointer"
+                  className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded text-[#B8AA92] hover:text-[#F2E9D8] hover:bg-[#2E2923] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -323,7 +485,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
           <button
             type="button"
             onClick={() => onToggleMapEditor(false)}
-            className="w-full py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/50 text-xs font-semibold text-[#F7E7B8] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            className="w-full min-h-[44px] lg:min-h-0 py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/50 text-xs font-semibold text-[#F7E7B8] flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5 text-[#C89B3C]" />
             <span>პარამეტრების მენიუზე დაბრუნება</span>
@@ -338,7 +500,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
               onClick={() =>
                 onChangeEditorState({ ...editorState, tool: 'place_entity' })
               }
-              className={`py-2 px-2 text-xs font-semibold rounded border transition-colors whitespace-nowrap cursor-pointer ${
+              className={`min-h-[44px] lg:min-h-0 py-2 px-2 text-xs font-semibold rounded border transition-colors whitespace-nowrap cursor-pointer ${
                 editorState.tool === 'place_entity'
                   ? 'bg-[#9E2A2B] border-[#C89B3C] text-[#F2E9D8]'
                   : 'bg-[#1E1B17] border-[#DAC8A8]/15 text-[#B8AA92] hover:text-[#F2E9D8]'
@@ -351,7 +513,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
               onClick={() =>
                 onChangeEditorState({ ...editorState, tool: 'paint_terrain' })
               }
-              className={`py-2 px-2 text-xs font-semibold rounded border flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+              className={`min-h-[44px] lg:min-h-0 py-2 px-2 text-xs font-semibold rounded border flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
                 editorState.tool === 'paint_terrain'
                   ? 'bg-[#9E2A2B] border-[#C89B3C] text-[#F2E9D8]'
                   : 'bg-[#1E1B17] border-[#DAC8A8]/15 text-[#B8AA92] hover:text-[#F2E9D8]'
@@ -365,7 +527,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
               onClick={() =>
                 onChangeEditorState({ ...editorState, tool: 'delete_entity' })
               }
-              className={`py-2 px-2 text-xs font-semibold rounded border flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+              className={`min-h-[44px] lg:min-h-0 py-2 px-2 text-xs font-semibold rounded border flex items-center justify-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
                 editorState.tool === 'delete_entity'
                   ? 'bg-[#7F1D1D] border-[#EF4444] text-[#F2E9D8]'
                   : 'bg-[#1E1B17] border-[#DAC8A8]/15 text-[#B8AA92] hover:text-[#F2E9D8]'
@@ -397,7 +559,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       onClick={() =>
                         onChangeEditorState({ ...editorState, faction: f.id })
                       }
-                      className={`py-1.5 px-2 text-xs rounded border cursor-pointer transition-colors whitespace-nowrap ${
+                      className={`min-h-[44px] lg:min-h-0 py-1.5 px-2 text-xs rounded border cursor-pointer transition-colors whitespace-nowrap ${
                         editorState.faction === f.id
                           ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8] font-semibold'
                           : 'bg-[#1E1B17] border-[#DAC8A8]/12 text-[#B8AA92]'
@@ -431,7 +593,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                             moduleId: b.id,
                           })
                         }
-                        className={`p-2 text-left text-xs rounded border cursor-pointer transition-colors ${
+                        className={`min-h-[48px] lg:min-h-0 p-2 text-left text-xs rounded border cursor-pointer transition-colors ${
                           active
                             ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8] font-semibold'
                             : 'bg-[#1E1B17] border-[#DAC8A8]/12 text-[#B8AA92] hover:text-[#F2E9D8]'
@@ -469,7 +631,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                             moduleId: u.id,
                           })
                         }
-                        className={`p-2 text-left text-xs rounded border cursor-pointer transition-colors ${
+                        className={`min-h-[48px] lg:min-h-0 p-2 text-left text-xs rounded border cursor-pointer transition-colors ${
                           active
                             ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8] font-semibold'
                             : 'bg-[#1E1B17] border-[#DAC8A8]/12 text-[#B8AA92] hover:text-[#F2E9D8]'
@@ -499,7 +661,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           onClick={() =>
                             onChangeEditorState({ ...editorState, gender: g })
                           }
-                          className={`py-1.5 text-xs rounded border cursor-pointer ${
+                          className={`min-h-[44px] lg:min-h-0 py-1.5 text-xs rounded border cursor-pointer ${
                             editorState.gender === g
                               ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8] font-semibold'
                               : 'bg-[#1E1B17] border-[#DAC8A8]/12 text-[#B8AA92]'
@@ -534,7 +696,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       onClick={() =>
                         onChangeEditorState({ ...editorState, terrain: tId })
                       }
-                      className={`w-full p-2.5 text-left rounded border text-xs cursor-pointer transition-colors ${
+                      className={`w-full min-h-[52px] lg:min-h-0 p-2.5 text-left rounded border text-xs cursor-pointer transition-colors ${
                         editorState.terrain === tId
                           ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8]'
                           : 'bg-[#1E1B17] border-[#DAC8A8]/12 text-[#B8AA92]'
@@ -598,7 +760,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         disabled={savingBusy}
                         onClick={() => void onDeletePermanentElement(el.id)}
                         title="სამუდამოდ წაშლა"
-                        className="p-1 text-[#B8AA92] hover:text-[#EF4444] cursor-pointer"
+                        className="min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 flex items-center justify-center p-1 text-[#B8AA92] hover:text-[#EF4444] cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -613,7 +775,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
             <button
               type="button"
               onClick={onResetMySession}
-              className="w-full py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              className="w-full min-h-[44px] lg:min-h-0 py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5 text-[#C89B3C]" />
               <span>
@@ -651,10 +813,691 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
     (tId) => draft.technologies?.[tId]?.buildingModuleId === selectedBuildingId,
   );
 
+  const currentMobileStep: MobileViewStep =
+    mobileStack[mobileStack.length - 1] ?? { screen: 'hub' };
+
+  const isMobileListOrHub =
+    currentMobileStep.screen === 'hub' ||
+    currentMobileStep.screen === 'general_menu' ||
+    currentMobileStep.screen === 'mapgen_menu' ||
+    currentMobileStep.screen === 'resources_list' ||
+    currentMobileStep.screen === 'buildings_list' ||
+    currentMobileStep.screen === 'building_levels_list' ||
+    currentMobileStep.screen === 'building_techs_list' ||
+    currentMobileStep.screen === 'units_list' ||
+    currentMobileStep.screen === 'technologies_list';
+
+  const getMobileTitle = (step: MobileViewStep): string => {
+    switch (step.screen) {
+      case 'hub':
+        return 'ადმინისტრირება';
+      case 'general_menu':
+        return 'ლიმიტები';
+      case 'general_sub':
+        return step.sub === 'core'
+          ? 'ძირითადი და კამერა'
+          : step.sub === 'diplomacy'
+            ? 'დიპლომატიური ფერები'
+            : 'რაოდენობის ლიმიტები';
+      case 'mapgen_menu':
+        return 'რუკა / გენერაცია';
+      case 'mapgen_sub':
+        return step.sub === 'dimensions'
+          ? 'ზომა და Seed'
+          : step.sub === 'terrain'
+            ? 'რელიეფი და კლასტერები'
+            : step.sub === 'roads'
+              ? 'გზების მშენებლობა'
+              : 'საბადოები და ფერმა';
+      case 'resources_list':
+        return 'რესურსები';
+      case 'resource_detail':
+        return draft.resources[step.resourceId]?.name ?? 'რესურსი';
+      case 'buildings_list':
+        return 'შენობები';
+      case 'building_detail':
+        return draft.buildings[step.buildingId]?.shortName ?? 'შენობა';
+      case 'building_levels_list':
+        return `დონეები · ${draft.buildings[step.buildingId]?.shortName ?? ''}`;
+      case 'building_level_detail':
+        return `${draft.buildings[step.buildingId]?.shortName ?? ''} · დონე ${step.level}`;
+      case 'building_techs_list':
+        return `გამოგონებები · ${draft.buildings[step.buildingId]?.shortName ?? ''}`;
+      case 'units_list':
+        return 'იუნიტები';
+      case 'unit_detail':
+        return draft.units[step.unitId]?.name ?? 'იუნიტი';
+      case 'technologies_list':
+        return 'გამოგონებები';
+      case 'tech_detail':
+        return draft.technologies?.[step.techId]?.name ?? 'გამოგონება';
+      case 'modifiers':
+        return 'პროცენტები';
+    }
+  };
+
+  const renderMobileHubAndLists = () => {
+    if (currentMobileStep.screen === 'hub') {
+      const categoryRows: Array<{
+        title: string;
+        subtitle: string;
+        metric?: string;
+        onClick: () => void;
+      }> = [
+        {
+          title: 'ლიმიტები',
+          subtitle: 'საწყისი პირობები, კამერა, ფერები, რაოდენობა',
+          onClick: () => pushMobileView({ screen: 'general_menu' }),
+        },
+        {
+          title: 'რუკა / გენერაცია',
+          subtitle: 'ზომა, Seed, ტყე/კარიერი, საბადოები',
+          onClick: () => pushMobileView({ screen: 'mapgen_menu' }),
+        },
+        {
+          title: 'რესურსები',
+          subtitle: 'საწყისი მარაგები და მოპოვების სიჩქარე',
+          metric: `${RESOURCE_IDS.length}`,
+          onClick: () => pushMobileView({ screen: 'resources_list' }),
+        },
+        {
+          title: 'შენობები',
+          subtitle: 'მახასიათებლები, დონეები და გამოგონებები',
+          metric: `${buildingIds.length}`,
+          onClick: () => pushMobileView({ screen: 'buildings_list' }),
+        },
+        {
+          title: 'იუნიტები',
+          subtitle: 'საბრძოლო, სატრანსპორტო და წვრთნის ფასები',
+          metric: `${unitIds.length}`,
+          onClick: () => pushMobileView({ screen: 'units_list' }),
+        },
+        {
+          title: 'გამოგონებები',
+          subtitle: 'ტექნოლოგიები, ეფექტები და მოთხოვნები',
+          metric: `${allTechIds.length}`,
+          onClick: () => pushMobileView({ screen: 'technologies_list' }),
+        },
+        {
+          title: 'პროცენტები',
+          subtitle: 'ეკონომიკური და საბრძოლო მოდიფიკატორები',
+          onClick: () => pushMobileView({ screen: 'modifiers' }),
+        },
+      ];
+
+      return (
+        <div className="flex-1 min-h-0 overflow-y-auto bg-[#1B1814] pb-4">
+          <div className="px-4 pt-4 pb-2 text-xs font-semibold text-[#A89B86]">
+            პარამეტრების კატეგორიები
+          </div>
+          <div className="divide-y divide-[#DAC8A8]/10 border-y border-[#DAC8A8]/12 bg-[#1E1A16]">
+            {categoryRows.map((row) => (
+              <button
+                key={row.title}
+                type="button"
+                onClick={row.onClick}
+                className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#F2E9D8] truncate">
+                    {row.title}
+                  </div>
+                  <div className="text-xs text-[#9E917B] truncate mt-0.5">
+                    {row.subtitle}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {row.metric && (
+                    <span className="text-xs font-numeric tabular-nums text-[#C89B3C]">
+                      {row.metric}
+                    </span>
+                  )}
+                  <ChevronRight className="w-4 h-4 text-[#8E8270]" />
+                </div>
+              </button>
+            ))}
+          </div>
+
+          <div className="px-4 pt-5 pb-2 text-xs font-semibold text-[#A89B86]">
+            ინსტრუმენტები და ქმედებები
+          </div>
+          <div className="divide-y divide-[#DAC8A8]/10 border-y border-[#DAC8A8]/12 bg-[#1E1A16]">
+            <button
+              type="button"
+              onClick={() => onToggleMapEditor(true)}
+              className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <MapPin className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                <span className="text-sm font-semibold text-[#F7E7B8] truncate">
+                  რუკის რედაქტორის ჩართვა
+                </span>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+            </button>
+
+            {onOpenStorageManager && (
+              <button
+                type="button"
+                onClick={onOpenStorageManager}
+                className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <HardDrive className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                  <span className="text-sm text-[#D6C9B4] truncate">
+                    ლოკალური დისკის მართვა
+                  </span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+              </button>
+            )}
+
+            {onCheckAssetUpdates && (
+              <button
+                type="button"
+                disabled={syncingAssets}
+                onClick={() => void onCheckAssetUpdates()}
+                className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <RefreshCw
+                    className={`w-4 h-4 text-[#C89B3C] shrink-0 ${syncingAssets ? 'animate-spin' : ''}`}
+                  />
+                  <span className="text-sm text-[#D6C9B4] truncate">
+                    {syncingAssets ? 'ქეშის განახლება...' : 'სპრაიტების ქეშის განახლება'}
+                  </span>
+                </div>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleDownloadJson}
+              className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Download className="w-4 h-4 text-[#B8AA92] shrink-0" />
+                <span className="text-sm text-[#D6C9B4] truncate">
+                  JSON გადმოწერა
+                </span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetDefaults}
+              className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <RotateCcw className="w-4 h-4 text-[#B8AA92] shrink-0" />
+                <span className="text-sm text-[#D6C9B4] truncate">
+                  საწყის პარამეტრებზე დაბრუნება
+                </span>
+              </div>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (currentMobileStep.screen === 'general_menu') {
+      const subRows: Array<{
+        sub: 'core' | 'diplomacy' | 'counts';
+        title: string;
+        subtitle: string;
+      }> = [
+        {
+          sub: 'core',
+          title: 'ძირითადი პარამეტრები და კამერა',
+          subtitle: 'სათაური, საწყისი გლეხები, ზუმი, ფიზიკა',
+        },
+        {
+          sub: 'diplomacy',
+          title: 'დიპლომატიური ფერები',
+          subtitle: 'საკუთარი, მოკავშირე, მტერი, ნეიტრალური',
+        },
+        {
+          sub: 'counts',
+          title: 'შენობებისა და იუნიტების ლიმიტები',
+          subtitle: 'მაქსიმალური რაოდენობები ტიპების მიხედვით',
+        },
+      ];
+      return (
+        <div className="flex-1 min-h-0 overflow-y-auto bg-[#1B1814]">
+          <div className="divide-y divide-[#DAC8A8]/10 border-b border-[#DAC8A8]/12 bg-[#1E1A16]">
+            {subRows.map((item) => (
+              <button
+                key={item.sub}
+                type="button"
+                onClick={() => pushMobileView({ screen: 'general_sub', sub: item.sub })}
+                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#F2E9D8] truncate">
+                    {item.title}
+                  </div>
+                  <div className="text-xs text-[#9E917B] truncate mt-0.5">
+                    {item.subtitle}
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    if (currentMobileStep.screen === 'mapgen_menu') {
+      const subRows: Array<{
+        sub: 'dimensions' | 'terrain' | 'economy' | 'roads';
+        title: string;
+        subtitle: string;
+      }> = [
+        {
+          sub: 'dimensions',
+          title: 'რუკის ზომა, Seed და გენერაცია',
+          subtitle: 'უჯრების ზომა, საწყისი მოედანი და რუკის შექმნა',
+        },
+        {
+          sub: 'terrain',
+          title: 'რელიეფი, გამავლობა და კლასტერები',
+          subtitle: 'ტყის გამავლობა, კორომები, კარიერები, ბორცვები, მთები',
+        },
+        {
+          sub: 'economy',
+          title: 'საბადოები და ფერმის ეკონომიკა',
+          subtitle: 'ოქრო/რკინა/ნახშირი, ხე/ქვის მარაგი, დათესვა',
+        },
+        {
+          sub: 'roads',
+          title: 'გზების მშენებლობა (ფასი და დრო)',
+          subtitle: 'გრუნტი, ქვაფენილი და სამეფო გზის რესურსები',
+        },
+      ];
+      return (
+        <div className="flex-1 min-h-0 overflow-y-auto bg-[#1B1814]">
+          <div className="divide-y divide-[#DAC8A8]/10 border-b border-[#DAC8A8]/12 bg-[#1E1A16]">
+            {subRows.map((item) => (
+              <button
+                key={item.sub}
+                type="button"
+                onClick={() => pushMobileView({ screen: 'mapgen_sub', sub: item.sub })}
+                className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#F2E9D8] truncate">
+                    {item.title}
+                  </div>
+                  <div className="text-xs text-[#9E917B] truncate mt-0.5">
+                    {item.subtitle}
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    if (currentMobileStep.screen === 'resources_list') {
+      return (
+        <div className="flex-1 min-h-0 overflow-y-auto bg-[#1B1814]">
+          <div className="divide-y divide-[#DAC8A8]/10 border-b border-[#DAC8A8]/12 bg-[#1E1A16]">
+            {RESOURCE_IDS.map((resId) => {
+              const res = draft.resources[resId];
+              return (
+                <button
+                  key={resId}
+                  type="button"
+                  onClick={() =>
+                    pushMobileView({ screen: 'resource_detail', resourceId: resId })
+                  }
+                  className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className="w-3.5 h-3.5 rounded-xs shrink-0"
+                      style={{ backgroundColor: res.color }}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#F2E9D8] truncate">
+                        {res.name}
+                      </div>
+                      <div className="text-xs text-[#9E917B] font-numeric tabular-nums truncate mt-0.5">
+                        საწყისი {res.startingAmount} · სიჩქარე {res.gatherSpeedPerSec}/წმ
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    if (currentMobileStep.screen === 'buildings_list') {
+      return (
+        <div className="flex-1 min-h-0 overflow-y-auto bg-[#1B1814]">
+          <div className="divide-y divide-[#DAC8A8]/10 border-b border-[#DAC8A8]/12 bg-[#1E1A16]">
+            {buildingIds.map((bId) => {
+              const b = draft.buildings[bId];
+              const bLevels = getEffectiveBuildingUpgradeLevels(b, draft.modifiers);
+              const maxLvl =
+                bLevels.length > 0
+                  ? Math.max(1, ...bLevels.map((l) => l.level))
+                  : Math.max(1, b.maxLevel || 1);
+              return (
+                <button
+                  key={bId}
+                  type="button"
+                  onClick={() =>
+                    pushMobileView({ screen: 'building_detail', buildingId: bId })
+                  }
+                  className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#F2E9D8] truncate">
+                      {b.shortName}
+                    </div>
+                    <div className="text-xs text-[#9E917B] font-numeric tabular-nums truncate mt-0.5">
+                      HP {b.maxHp} · დონე 1–{maxLvl}
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    if (currentMobileStep.screen === 'building_levels_list') {
+      const bId = currentMobileStep.buildingId;
+      const b = draft.buildings[bId];
+      const lvls = b
+        ? getEffectiveBuildingUpgradeLevels(b, draft.modifiers)
+        : [];
+      return (
+        <div className="flex-1 min-h-0 flex flex-col bg-[#1B1814] overflow-hidden">
+          <div className="p-3 border-b border-[#DAC8A8]/12 bg-[#171411] shrink-0">
+            <button
+              type="button"
+              disabled={lvls.length >= 9}
+              onClick={() => handleCreateBuildingLevel(bId, true)}
+              className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-[#2E2923] active:bg-[#3A342C] border border-[#C89B3C]/50 text-xs font-semibold text-[#F7E7B8] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
+            >
+              <Plus className="w-4 h-4 text-[#C89B3C]" />
+              <span>დონის დამატება</span>
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {lvls.length === 0 ? (
+              <div className="p-5 text-sm text-[#8E8270]">
+                ამ შენობას ჯერ არ აქვს დამატებული აპგრეიდის დონეები (ჩერდება დონე 1-ზე).
+              </div>
+            ) : (
+              <div className="divide-y divide-[#DAC8A8]/10 border-b border-[#DAC8A8]/12 bg-[#1E1A16]">
+                {lvls.map((lvl) => {
+                  const sum = formatUpgradeEffectsSummary(lvl.effects);
+                  return (
+                    <button
+                      key={lvl.level}
+                      type="button"
+                      onClick={() =>
+                        pushMobileView({
+                          screen: 'building_level_detail',
+                          buildingId: bId,
+                          level: lvl.level,
+                        })
+                      }
+                      className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <UniversalBuildingUpgradeIcon
+                          buildingId={bId}
+                          targetLevel={lvl.level}
+                          className="w-8 h-8 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#F2E9D8] font-numeric truncate">
+                            {lvl.name || `დონე ${lvl.level}`}
+                          </div>
+                          <div className="text-xs text-[#9E917B] font-numeric truncate mt-0.5">
+                            {sum.length > 0
+                              ? sum.map((s) => s.value).join(' · ')
+                              : 'უეფექტო'}{' '}
+                            · {lvl.upgradeTimeSec}წმ
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (currentMobileStep.screen === 'building_techs_list') {
+      const bId = currentMobileStep.buildingId;
+      const hosted = allTechIds.filter(
+        (tId) => draft.technologies?.[tId]?.buildingModuleId === bId,
+      );
+      return (
+        <div className="flex-1 min-h-0 flex flex-col bg-[#1B1814] overflow-hidden">
+          <div className="p-3 border-b border-[#DAC8A8]/12 bg-[#171411] shrink-0">
+            <button
+              type="button"
+              onClick={() => handleCreateTech(bId, true)}
+              className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-[#C89B3C] active:bg-[#D9AC4A] text-[#1A1612] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>გამოგონების დამატება შენობაში</span>
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {hosted.length === 0 ? (
+              <div className="p-5 text-sm text-[#8E8270]">
+                ამ შენობაში გამოგონებები ჯერ არ არის მიბმული.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#DAC8A8]/10 border-b border-[#DAC8A8]/12 bg-[#1E1A16]">
+                {hosted.map((tId) => {
+                  const t = draft.technologies[tId];
+                  const effMeta = TECH_EFFECT_LABELS[t.effectKind];
+                  return (
+                    <button
+                      key={tId}
+                      type="button"
+                      onClick={() => pushMobileView({ screen: 'tech_detail', techId: tId })}
+                      className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <UniversalTechIcon
+                          techId={t.id}
+                          effectKind={t.effectKind}
+                          className="w-8 h-8 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#F2E9D8] truncate">
+                            {t.name}
+                          </div>
+                          <div className="text-xs text-[#9E917B] font-numeric truncate mt-0.5">
+                            დონე {t.requiredBuildingLevel}+ ·{' '}
+                            {effMeta?.label ?? t.effectKind} +{t.value}
+                            {effMeta?.suffix ?? ''} · {t.researchTimeSec}წმ
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (currentMobileStep.screen === 'units_list') {
+      return (
+        <div className="flex-1 min-h-0 overflow-y-auto bg-[#1B1814]">
+          <div className="divide-y divide-[#DAC8A8]/10 border-b border-[#DAC8A8]/12 bg-[#1E1A16]">
+            {unitIds.map((uId) => {
+              const u = draft.units[uId];
+              return (
+                <button
+                  key={uId}
+                  type="button"
+                  onClick={() => pushMobileView({ screen: 'unit_detail', unitId: uId })}
+                  className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#F2E9D8] truncate">
+                      {u.name}
+                    </div>
+                    <div className="text-xs text-[#9E917B] font-numeric tabular-nums truncate mt-0.5">
+                      შეტ. {u.baseAttack} · HP {u.maxHp} · {UNIT_BRANCH_LABELS[u.branch]}
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    if (currentMobileStep.screen === 'technologies_list') {
+      return (
+        <div className="flex-1 min-h-0 flex flex-col bg-[#1B1814] overflow-hidden">
+          <div className="p-3 border-b border-[#DAC8A8]/12 bg-[#171411] space-y-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                handleCreateTech(
+                  techBuildingFilter !== 'all' ? techBuildingFilter : undefined,
+                  true,
+                )
+              }
+              className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-[#C89B3C] active:bg-[#D9AC4A] text-[#1A1612] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>ახალი გამოგონება</span>
+            </button>
+            <select
+              value={techBuildingFilter}
+              onChange={(e) => setTechBuildingFilter(e.target.value)}
+              className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-[#14120F] border border-[#DAC8A8]/18 text-sm text-[#D6C9B4] focus:outline-none focus:border-[#C89B3C]"
+            >
+              <option value="all">ყველა შენობა ({allTechIds.length})</option>
+              {buildingIds.map((bId) => (
+                <option key={bId} value={bId}>
+                  {draft.buildings[bId].shortName}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {filteredTechIds.length === 0 ? (
+              <div className="p-5 text-sm text-[#8E8270]">
+                გამოგონებები არ მოიძებნა.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#DAC8A8]/10 border-b border-[#DAC8A8]/12 bg-[#1E1A16]">
+                {filteredTechIds.map((tId) => {
+                  const tech = draft.technologies[tId];
+                  const hostName =
+                    draft.buildings[tech.buildingModuleId]?.shortName ??
+                    tech.buildingModuleId;
+                  return (
+                    <button
+                      key={tId}
+                      type="button"
+                      onClick={() =>
+                        pushMobileView({ screen: 'tech_detail', techId: tId })
+                      }
+                      className="w-full min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <UniversalTechIcon
+                          techId={tech.id}
+                          effectKind={tech.effectKind}
+                          className="w-8 h-8 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#F2E9D8] truncate">
+                            {tech.name}
+                          </div>
+                          <div className="text-xs text-[#9E917B] truncate mt-0.5">
+                            {hostName} · დონე {tech.requiredBuildingLevel}+
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#8E8270] shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return null;
+  };
+
   return (
-    <section className="w-full max-w-[1380px] max-h-[96dvh] sm:h-[90dvh] bg-[#1E1A16] border border-[#C89B3C]/40 rounded-lg flex flex-col overflow-hidden shadow-2xl my-auto">
-      {/* Top Modal Bar */}
-      <header className="px-4 py-3 border-b border-[#DAC8A8]/15 bg-[#171411] flex flex-wrap items-center justify-between gap-3 shrink-0">
+    <section className="w-full h-[100dvh] md:h-[90dvh] md:max-h-[90dvh] md:max-w-[1380px] bg-[#1E1A16] md:border md:border-[#C89B3C]/40 md:rounded-lg flex flex-col overflow-hidden md:shadow-2xl md:my-auto">
+      {/* Mobile Compact Top App Bar (52px) */}
+      <header className="md:hidden h-[52px] px-2 border-b border-[#DAC8A8]/15 bg-[#171411] flex items-center justify-between gap-2 shrink-0">
+        {mobileStack.length > 1 ? (
+          <button
+            type="button"
+            onClick={popMobileView}
+            className="min-h-[44px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-sm font-semibold text-[#F7E7B8] active:bg-[#2E2923] cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4 text-[#C89B3C]" />
+            <span>უკან</span>
+          </button>
+        ) : (
+          <div className="min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0">
+            <Sliders className="w-4 h-4 text-[#C89B3C]" />
+          </div>
+        )}
+
+        <h1 className="text-sm font-bold text-[#F2E9D8] truncate text-center flex-1 min-w-0">
+          {getMobileTitle(currentMobileStep)}
+        </h1>
+
+        {onExitEditorMode ? (
+          <button
+            type="button"
+            onClick={onExitEditorMode}
+            title="დახურვა"
+            aria-label="დახურვა"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#D6C9B4] active:bg-[#3A2222] cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        ) : (
+          <div className="min-w-[44px] shrink-0" />
+        )}
+      </header>
+
+      {/* Desktop Top Modal Bar */}
+      <header className="hidden md:flex px-4 py-3 border-b border-[#DAC8A8]/15 bg-[#171411] flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <Sliders className="w-4 h-4 text-[#C89B3C] shrink-0" />
           <span className="font-display text-sm sm:text-base font-bold text-[#C89B3C] truncate">
@@ -716,8 +1559,8 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
         </div>
       </header>
 
-      {/* Primary Section Tabs */}
-      <nav className="px-4 py-2 border-b border-[#DAC8A8]/15 bg-[#191612] flex items-center gap-1.5 overflow-x-auto shrink-0">
+      {/* Desktop Primary Section Tabs */}
+      <nav className="hidden md:flex px-4 py-2 border-b border-[#DAC8A8]/15 bg-[#191612] items-center gap-1.5 overflow-x-auto shrink-0">
         {PARAM_TABS.map((sec) => {
           const active = paramSection === sec.id;
           return (
@@ -737,13 +1580,24 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
         })}
       </nav>
 
-      {/* Main Content Area */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      {/* Mobile Full-Screen Hub & List Views */}
+      {isMobileListOrHub && (
+        <div className="md:hidden flex-1 min-h-0 flex flex-col overflow-hidden">
+          {renderMobileHubAndLists()}
+        </div>
+      )}
+
+      {/* Main Content Area (Desktop always visible; Mobile visible on detail steps) */}
+      <div
+        className={`${
+          isMobileListOrHub ? 'hidden md:flex' : 'flex'
+        } flex-1 min-h-0 overflow-hidden`}
+      >
         {/* TAB: GENERAL & LIMITS */}
         {paramSection === 'general' && (
-          <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#1B1814] md:bg-transparent">
             <div className="max-w-5xl mx-auto space-y-6">
-              <div>
+              <div className="hidden md:block">
                 <h2 className="font-display text-base font-bold text-[#C89B3C]">
                   ზოგადი პარამეტრები და ლიმიტები
                 </h2>
@@ -752,184 +1606,200 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-[#DAC8A8]/12 pt-5">
-                <TextField
-                  label="თამაშის დასახელება"
-                  value={draft.general.gameTitle}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.general.gameTitle = v;
-                    })
-                  }
-                />
-                <NumberField
-                  label="საწყისი გლეხების რაოდენობა"
-                  value={draft.general.startingWorkersCount}
-                  min={1}
-                  max={20}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.general.startingWorkersCount = v;
-                    })
-                  }
-                />
-                <NumberField
-                  label="საწყისი მოსახლეობის ლიმიტი (სახლების გარეშე)"
-                  value={draft.general.basePopulationCap}
-                  min={3}
-                  max={100}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.general.basePopulationCap = v;
-                    })
-                  }
-                />
-                <NumberField
-                  label="მაქს. შენობები (ჯამური / მოთამაშეზე)"
-                  value={draft.limits.maxTotalBuildingsPerPlayer}
-                  min={1}
-                  max={500}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.limits.maxTotalBuildingsPerPlayer = v;
-                    })
-                  }
-                />
-                <NumberField
-                  label="მაქს. იუნიტები (აბსოლუტური ზღვარი)"
-                  value={draft.limits.maxTotalUnitsPerPlayer}
-                  min={5}
-                  max={500}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.limits.maxTotalUnitsPerPlayer = v;
-                    })
-                  }
-                />
-                <NumberField
-                  label="შეკეთების სიჩქარე (HP/წმ)"
-                  value={draft.general.repairHpPerSecond}
-                  min={1}
-                  max={200}
-                  onChange={(v) =>
-                    updateDraft((d) => {
-                      d.general.repairHpPerSecond = v;
-                    })
-                  }
-                />
-              </div>
-
-              <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
-                <div className="text-xs font-semibold text-[#C89B3C]">
-                  კამერა, მასშტაბი და ფიზიკა
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <NumberField
-                    label="იუნიტების ზომა"
-                    value={draft.general.unitVisualScale ?? 1}
-                    min={0.5}
-                    max={2}
-                    step={0.05}
+              <div
+                className={`${
+                  currentMobileStep.screen === 'general_sub' &&
+                  currentMobileStep.sub === 'core'
+                    ? 'block space-y-6'
+                    : 'hidden md:block space-y-6'
+                }`}
+              >
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:border-t md:border-[#DAC8A8]/12 md:pt-5">
+                  <TextField
+                    label="თამაშის დასახელება"
+                    value={draft.general.gameTitle}
                     onChange={(v) =>
                       updateDraft((d) => {
-                        d.general.unitVisualScale = v;
+                        d.general.gameTitle = v;
                       })
                     }
                   />
                   <NumberField
-                    label="იუნიტების მინ. დისტანცია"
-                    value={draft.general.unitMinSpacing ?? 0.42}
-                    min={0.2}
-                    max={1.2}
-                    step={0.05}
+                    label="საწყისი გლეხების რაოდენობა"
+                    value={draft.general.startingWorkersCount}
+                    min={1}
+                    max={20}
                     onChange={(v) =>
                       updateDraft((d) => {
-                        d.general.unitMinSpacing = v;
+                        d.general.startingWorkersCount = v;
                       })
                     }
                   />
                   <NumberField
-                    label="დარბაზში ჩაბარება (წმ)"
-                    value={draft.general.darbaziDropoffDurationSec ?? 1}
-                    min={0.2}
-                    max={5}
-                    step={0.1}
+                    label="საწყისი მოსახლეობის ლიმიტი (სახლების გარეშე)"
+                    value={draft.general.basePopulationCap}
+                    min={3}
+                    max={100}
                     onChange={(v) =>
                       updateDraft((d) => {
-                        d.general.darbaziDropoffDurationSec = v;
+                        d.general.basePopulationCap = v;
                       })
                     }
                   />
                   <NumberField
-                    label="შენობების დაშორება (უჯრა)"
-                    value={draft.general.buildingMinSpacingTiles ?? 1}
-                    min={0}
-                    max={4}
+                    label="მაქს. შენობები (ჯამური / მოთამაშეზე)"
+                    value={draft.limits.maxTotalBuildingsPerPlayer}
+                    min={1}
+                    max={500}
                     onChange={(v) =>
                       updateDraft((d) => {
-                        d.general.buildingMinSpacingTiles = v;
+                        d.limits.maxTotalBuildingsPerPlayer = v;
                       })
                     }
                   />
                   <NumberField
-                    label="Zoom Out (მინ.)"
-                    value={draft.general.minZoom ?? 0.45}
-                    min={0.2}
-                    max={1.5}
-                    step={0.05}
+                    label="მაქს. იუნიტები (აბსოლუტური ზღვარი)"
+                    value={draft.limits.maxTotalUnitsPerPlayer}
+                    min={5}
+                    max={500}
                     onChange={(v) =>
                       updateDraft((d) => {
-                        d.general.minZoom = v;
-                        if ((d.general.maxZoom ?? 2.5) < v + 0.2) {
-                          d.general.maxZoom = Number((v + 0.2).toFixed(2));
-                        }
+                        d.limits.maxTotalUnitsPerPlayer = v;
                       })
                     }
                   />
                   <NumberField
-                    label="Zoom In (მაქს.)"
-                    value={draft.general.maxZoom ?? 2.5}
-                    min={0.8}
-                    max={5}
-                    step={0.1}
+                    label="შეკეთების სიჩქარე (HP/წმ)"
+                    value={draft.general.repairHpPerSecond}
+                    min={1}
+                    max={200}
                     onChange={(v) =>
                       updateDraft((d) => {
-                        d.general.maxZoom = v;
-                      })
-                    }
-                  />
-                  <NumberField
-                    label="საწყისი ზუმი"
-                    value={draft.general.defaultZoom ?? 1}
-                    min={0.2}
-                    max={5}
-                    step={0.05}
-                    onChange={(v) =>
-                      updateDraft((d) => {
-                        d.general.defaultZoom = v;
-                      })
-                    }
-                  />
-                  <NumberField
-                    label="კოლიზიის მასშტაბი"
-                    value={draft.general.buildingCollisionScale ?? 0.72}
-                    min={0.4}
-                    max={1}
-                    step={0.02}
-                    onChange={(v) =>
-                      updateDraft((d) => {
-                        d.general.buildingCollisionScale = v;
+                        d.general.repairHpPerSecond = v;
                       })
                     }
                   />
                 </div>
+
+                <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                  <div className="text-xs font-semibold text-[#C89B3C]">
+                    კამერა, მასშტაბი და ფიზიკა
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <NumberField
+                      label="იუნიტების ზომა"
+                      value={draft.general.unitVisualScale ?? 1}
+                      min={0.5}
+                      max={2}
+                      step={0.05}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.general.unitVisualScale = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="იუნიტების მინ. დისტანცია"
+                      value={draft.general.unitMinSpacing ?? 0.42}
+                      min={0.2}
+                      max={1.2}
+                      step={0.05}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.general.unitMinSpacing = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="დარბაზში ჩაბარება (წმ)"
+                      value={draft.general.darbaziDropoffDurationSec ?? 1}
+                      min={0.2}
+                      max={5}
+                      step={0.1}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.general.darbaziDropoffDurationSec = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="შენობების დაშორება (უჯრა)"
+                      value={draft.general.buildingMinSpacingTiles ?? 1}
+                      min={0}
+                      max={4}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.general.buildingMinSpacingTiles = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="Zoom Out (მინ.)"
+                      value={draft.general.minZoom ?? 0.45}
+                      min={0.2}
+                      max={1.5}
+                      step={0.05}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.general.minZoom = v;
+                          if ((d.general.maxZoom ?? 2.5) < v + 0.2) {
+                            d.general.maxZoom = Number((v + 0.2).toFixed(2));
+                          }
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="Zoom In (მაქს.)"
+                      value={draft.general.maxZoom ?? 2.5}
+                      min={0.8}
+                      max={5}
+                      step={0.1}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.general.maxZoom = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="საწყისი ზუმი"
+                      value={draft.general.defaultZoom ?? 1}
+                      min={0.2}
+                      max={5}
+                      step={0.05}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.general.defaultZoom = v;
+                        })
+                      }
+                    />
+                    <NumberField
+                      label="კოლიზიის მასშტაბი"
+                      value={draft.general.buildingCollisionScale ?? 0.72}
+                      min={0.4}
+                      max={1}
+                      step={0.02}
+                      onChange={(v) =>
+                        updateDraft((d) => {
+                          d.general.buildingCollisionScale = v;
+                        })
+                      }
+                    />
+                  </div>
+                </div>
               </div>
 
-              <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+              <div
+                className={`${
+                  currentMobileStep.screen === 'general_sub' &&
+                  currentMobileStep.sub === 'diplomacy'
+                    ? 'block'
+                    : 'hidden md:block'
+                } md:border-t md:border-[#DAC8A8]/12 md:pt-5 space-y-3`}
+              >
                 <div className="text-xs font-semibold text-[#C89B3C]">
                   დიპლომატიური ფერები
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
                   {(
                     [
                       { key: 'ownColor', label: 'საკუთარი' },
@@ -940,7 +1810,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   ).map((item) => (
                     <label
                       key={item.key}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded bg-[#14120F] border border-[#DAC8A8]/15 text-xs text-[#D6C9B4]"
+                      className="flex items-center justify-between gap-2 min-h-[48px] md:min-h-0 px-3 py-2 rounded bg-[#14120F] border border-[#DAC8A8]/15 text-sm md:text-xs text-[#D6C9B4]"
                     >
                       <span>{item.label}</span>
                       <input
@@ -951,14 +1821,21 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                             d.factions[item.key] = e.target.value;
                           })
                         }
-                        className="w-6 h-5 bg-transparent cursor-pointer border-0"
+                        className="w-8 h-6 md:w-6 md:h-5 bg-transparent cursor-pointer border-0"
                       />
                     </label>
                   ))}
                 </div>
               </div>
 
-              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div
+                className={`${
+                  currentMobileStep.screen === 'general_sub' &&
+                  currentMobileStep.sub === 'counts'
+                    ? 'grid'
+                    : 'hidden md:grid'
+                } md:border-t md:border-[#DAC8A8]/12 md:pt-5 grid-cols-1 lg:grid-cols-2 gap-6`}
+              >
                 <div className="space-y-3">
                   <div className="text-xs font-semibold text-[#C89B3C]">
                     მაქსიმალური რაოდენობა შენობების მიხედვით
@@ -970,7 +1847,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         label={draft.buildings[bId].shortName}
                         value={draft.limits.maxBuildingCounts[bId] ?? 10}
                         min={0}
-                        max={100}
+                        max={500}
                         onChange={(v) =>
                           updateDraft((d) => {
                             d.limits.maxBuildingCounts[bId] = v;
@@ -992,7 +1869,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         label={draft.units[uId].name}
                         value={draft.limits.maxUnitCounts[uId] ?? 20}
                         min={0}
-                        max={200}
+                        max={9999}
                         onChange={(v) =>
                           updateDraft((d) => {
                             d.limits.maxUnitCounts[uId] = v;
@@ -1009,9 +1886,9 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
 
         {/* TAB: MAP GENERATION */}
         {paramSection === 'mapgen' && draft.mapGeneration && (
-          <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#1B1814] md:bg-transparent">
             <div className="max-w-5xl mx-auto space-y-6">
-              <div>
+              <div className="hidden md:block">
                 <h2 className="font-display text-base font-bold text-[#C89B3C]">
                   რუკის ზომა და პროცედურული გენერაცია
                 </h2>
@@ -1020,7 +1897,14 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                 </p>
               </div>
 
-              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div
+                className={`${
+                  currentMobileStep.screen === 'mapgen_sub' &&
+                  currentMobileStep.sub === 'dimensions'
+                    ? 'grid'
+                    : 'hidden md:grid'
+                } md:border-t md:border-[#DAC8A8]/12 md:pt-5 grid-cols-1 md:grid-cols-2 gap-6`}
+              >
                 <div className="space-y-3">
                   <div className="text-xs font-semibold text-[#C89B3C]">
                     ლოკალური რუკის ზომა (უჯრები)
@@ -1066,7 +1950,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                             d.general.mapHeight = sz;
                           })
                         }
-                        className={`flex-1 py-1.5 rounded text-xs font-numeric font-semibold cursor-pointer border transition-colors ${
+                        className={`flex-1 min-h-[44px] md:min-h-0 py-1.5 rounded text-xs font-numeric tabular-nums font-semibold cursor-pointer border transition-colors ${
                           draft.general.mapWidth === sz &&
                           draft.general.mapHeight === sz
                             ? 'bg-[#C89B3C] text-[#1A1612] border-[#E5B942]'
@@ -1111,7 +1995,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                     />
                   </div>
                   {onRegenerateMap && (
-                    <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                       <button
                         type="button"
                         disabled={savingBusy}
@@ -1119,7 +2003,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           setDirty(false);
                           void onRegenerateMap(draft, draft.mapGeneration.seed);
                         }}
-                        className="py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/45 text-xs font-semibold text-[#F7E7B8] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        className="min-h-[44px] md:min-h-0 py-2 px-3 rounded bg-[#2E2923] hover:bg-[#3A342C] border border-[#C89B3C]/45 text-xs font-semibold text-[#F7E7B8] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <RefreshCw className="w-3.5 h-3.5 text-[#C89B3C]" />
                         <span>ამ Seed-ით გენერაცია</span>
@@ -1135,7 +2019,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           setDirty(false);
                           void onRegenerateMap(draft, rnd);
                         }}
-                        className="py-2 px-3 rounded bg-[#9E2A2B] hover:bg-[#B83234] text-xs font-bold text-[#F2E9D8] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        className="min-h-[44px] md:min-h-0 py-2 px-3 rounded bg-[#9E2A2B] hover:bg-[#B83234] text-xs font-bold text-[#F2E9D8] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         <span>ახალი რანდომ რუკა</span>
@@ -1145,7 +2029,14 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                 </div>
               </div>
 
-              <div className="border-t border-[#DAC8A8]/12 pt-5">
+              <div
+                className={`${
+                  currentMobileStep.screen === 'mapgen_sub' &&
+                  currentMobileStep.sub === 'terrain'
+                    ? 'block'
+                    : 'hidden md:block'
+                } md:border-t md:border-[#DAC8A8]/12 md:pt-5`}
+              >
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 rounded bg-[#1A1713] border border-[#DAC8A8]/15">
                   <div>
                     <div className="text-xs font-semibold text-[#86EFAC]">
@@ -1169,7 +2060,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           d.terrain.forest.passable = false;
                         })
                       }
-                      className={`px-3 py-1.5 rounded-sm text-xs font-semibold cursor-pointer transition-colors ${
+                      className={`flex-1 sm:flex-none min-h-[44px] md:min-h-0 px-3 py-1.5 rounded-sm text-xs font-semibold cursor-pointer transition-colors ${
                         draft.terrain.forest.passable !== true
                           ? 'bg-[#C89B3C] text-[#1A1612]'
                           : 'text-[#B8AA92] hover:text-[#F2E9D8]'
@@ -1184,7 +2075,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           d.terrain.forest.passable = true;
                         })
                       }
-                      className={`px-3 py-1.5 rounded-sm text-xs font-semibold cursor-pointer transition-colors ${
+                      className={`flex-1 sm:flex-none min-h-[44px] md:min-h-0 px-3 py-1.5 rounded-sm text-xs font-semibold cursor-pointer transition-colors ${
                         draft.terrain.forest.passable === true
                           ? 'bg-[#C89B3C] text-[#1A1612]'
                           : 'text-[#B8AA92] hover:text-[#F2E9D8]'
@@ -1196,7 +2087,14 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                 </div>
               </div>
 
-              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div
+                className={`${
+                  currentMobileStep.screen === 'mapgen_sub' &&
+                  currentMobileStep.sub === 'terrain'
+                    ? 'grid'
+                    : 'hidden md:grid'
+                } border-t border-[#DAC8A8]/12 pt-5 grid-cols-1 md:grid-cols-2 gap-6`}
+              >
                 <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-[#86EFAC]">
                     ტყის კორომები (Min–Max)
@@ -1438,7 +2336,14 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                 </div>
               </div>
 
-              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div
+                className={`${
+                  currentMobileStep.screen === 'mapgen_sub' &&
+                  currentMobileStep.sub === 'economy'
+                    ? 'grid'
+                    : 'hidden md:grid'
+                } md:border-t md:border-[#DAC8A8]/12 md:pt-5 grid-cols-1 md:grid-cols-2 gap-6`}
+              >
                 <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-[#FACC15]">
                     მადნის საბადოები (Min–Max)
@@ -1624,6 +2529,92 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   </div>
                 </div>
               </div>
+
+              <div
+                className={`${
+                  currentMobileStep.screen === 'mapgen_sub' &&
+                  currentMobileStep.sub === 'roads'
+                    ? 'block'
+                    : 'hidden md:block'
+                } md:border-t md:border-[#DAC8A8]/12 md:pt-5 space-y-4`}
+              >
+                <div>
+                  <div className="text-xs font-semibold text-[#C89B3C]">
+                    გზების მშენებლობა (ფასები და დრო)
+                  </div>
+                  <div className="text-[11px] text-[#8E8270] mt-0.5">
+                    განსაზღვრავს გლეხების მიერ გრუნტის, ქვაფენილის და სამეფო გზის აშენების ღირებულებასა და ხანგრძლივობას.
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4">
+                  {(
+                    [
+                      { id: 'road_dirt', title: '1. გრუნტის გზა' },
+                      { id: 'road_cobble', title: '2. ქვაფენილი' },
+                      { id: 'road_royal', title: '3. სამეფო შარაგზა' },
+                    ] as Array<{ id: RoadTerrainType; title: string }>
+                  ).map(({ id, title }) => {
+                    const rc =
+                      draft.roadConstruction?.[id] ??
+                      DEFAULT_ROAD_CONSTRUCTION[id];
+                    return (
+                      <div
+                        key={id}
+                        className="p-3 rounded border border-[#DAC8A8]/12 bg-[#16130F] space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[#F2E9D8]">
+                            {title}
+                          </span>
+                          <div className="w-40">
+                            <NumberField
+                              label="მშენებლობის დრო (წმ)"
+                              value={rc.buildTimeSec}
+                              min={1}
+                              max={120}
+                              step={0.5}
+                              onChange={(v) =>
+                                updateDraft((d) => {
+                                  const rcMap =
+                                    d.roadConstruction ??
+                                    JSON.parse(
+                                      JSON.stringify(DEFAULT_ROAD_CONSTRUCTION),
+                                    );
+                                  rcMap[id].buildTimeSec = v;
+                                  d.roadConstruction = rcMap;
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+                          {RESOURCE_IDS.map((rid) => (
+                            <NumberField
+                              key={rid}
+                              label={draft.resources[rid].name}
+                              value={rc.cost[rid] ?? 0}
+                              min={0}
+                              max={5000}
+                              onChange={(v) =>
+                                updateDraft((d) => {
+                                  const rcMap =
+                                    d.roadConstruction ??
+                                    JSON.parse(
+                                      JSON.stringify(DEFAULT_ROAD_CONSTRUCTION),
+                                    );
+                                  rcMap[id].cost[rid] = v;
+                                  d.roadConstruction = rcMap;
+                                })
+                              }
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -1631,7 +2622,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
         {/* TAB: RESOURCES (List Buttons -> Detail Card) */}
         {paramSection === 'resources' && (
           <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-            <div className="w-full md:w-[250px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] overflow-y-auto p-3 space-y-1.5">
+            <div className="hidden md:block w-full md:w-[250px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] overflow-y-auto p-3 space-y-1.5">
               <div className="px-1 pb-1 text-[11px] font-semibold text-[#A89B86]">
                 რესურსების ჩამონათვალი
               </div>
@@ -1668,7 +2659,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-[#1B1814]">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#1B1814]">
               {(() => {
                 const res = draft.resources[selectedResourceId];
                 const sourceHint =
@@ -1716,7 +2707,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         <span className="block text-[11px] text-[#B8AA92]">
                           ფერი ინტერფეისში
                         </span>
-                        <div className="flex items-center gap-2 px-2.5 py-1 rounded bg-[#14120F] border border-[#DAC8A8]/18">
+                        <div className="flex items-center gap-2 min-h-[44px] md:min-h-0 px-2.5 py-1 rounded bg-[#14120F] border border-[#DAC8A8]/18">
                           <input
                             type="color"
                             value={res.color}
@@ -1773,7 +2764,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
         {/* TAB: BUILDINGS (List Buttons -> Full Card + Dynamic Level Cards + Inventions) */}
         {paramSection === 'buildings' && (
           <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-            <div className="w-full md:w-[250px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] overflow-y-auto p-3 space-y-1.5">
+            <div className="hidden md:block w-full md:w-[250px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] overflow-y-auto p-3 space-y-1.5">
               <div className="px-1 pb-1 text-[11px] font-semibold text-[#A89B86]">
                 შენობების ჩამონათვალი ({buildingIds.length})
               </div>
@@ -1822,11 +2813,17 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-[#1B1814]">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#1B1814]">
               {selectedBuilding ? (
                 <div className="max-w-4xl space-y-6">
                   {/* Card Header */}
-                  <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div
+                    className={`${
+                      currentMobileStep.screen === 'building_level_detail'
+                        ? 'hidden md:flex'
+                        : 'flex'
+                    } flex-wrap items-start justify-between gap-3`}
+                  >
                     <div>
                       <h2 className="font-display text-lg font-bold text-[#F2E9D8]">
                         {selectedBuilding.name}
@@ -1840,8 +2837,70 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                     </div>
                   </div>
 
+                  {/* Mobile Sub-Menu Navigation Rows inside Building Detail */}
+                  {currentMobileStep.screen === 'building_detail' && (
+                    <div className="md:hidden divide-y divide-[#DAC8A8]/10 border border-[#DAC8A8]/15 rounded-lg bg-[#1E1A16] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          pushMobileView({
+                            screen: 'building_levels_list',
+                            buildingId: selectedBuildingId,
+                          })
+                        }
+                        className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#F2E9D8]">
+                            დონეები და აპგრეიდები
+                          </div>
+                          <div className="text-xs text-[#9E917B]">
+                            დონეების დამატება, ფასები და ეფექტები
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-xs font-numeric tabular-nums text-[#C89B3C]">
+                            {buildingLevels.length}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-[#8E8270]" />
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          pushMobileView({
+                            screen: 'building_techs_list',
+                            buildingId: selectedBuildingId,
+                          })
+                        }
+                        className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#2B251E] cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#F2E9D8]">
+                            შენობის გამოგონებები
+                          </div>
+                          <div className="text-xs text-[#9E917B]">
+                            ამ შენობაში არსებული ტექნოლოგიები
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-xs font-numeric tabular-nums text-[#C89B3C]">
+                            {hostedTechsInSelectedBuilding.length}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-[#8E8270]" />
+                        </div>
+                      </button>
+                    </div>
+                  )}
+
                   {/* Section 1: Core Properties */}
-                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-4">
+                  <div
+                    className={`${
+                      currentMobileStep.screen === 'building_level_detail'
+                        ? 'hidden md:block'
+                        : 'block'
+                    } border-t border-[#DAC8A8]/12 pt-5 space-y-4`}
+                  >
                     <div className="text-xs font-semibold text-[#C89B3C]">
                       ძირითადი მახასიათებლები
                     </div>
@@ -1914,7 +2973,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           draft.limits.maxBuildingCounts[selectedBuildingId] ?? 10
                         }
                         min={0}
-                        max={100}
+                        max={500}
                         onChange={(v) =>
                           updateDraft((d) => {
                             d.limits.maxBuildingCounts[selectedBuildingId] = v;
@@ -1968,8 +3027,8 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       />
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-6 pt-1">
-                      <label className="inline-flex items-center gap-2 text-xs text-[#D6C9B4] cursor-pointer">
+                    <div className="flex flex-wrap items-center gap-4 pt-1">
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-sm md:text-xs text-[#D6C9B4] cursor-pointer">
                         <input
                           type="checkbox"
                           checked={Boolean(selectedBuilding.isDropoff)}
@@ -1979,9 +3038,54 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                 e.target.checked;
                             })
                           }
-                          className="accent-[#C89B3C] cursor-pointer"
+                          className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
                         />
                         <span>რესურსების ჩაბარების პუნქტი (Dropoff)</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-sm md:text-xs text-[#D6C9B4] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedBuilding.isFortification)}
+                          onChange={(e) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].isFortification =
+                                e.target.checked;
+                            })
+                          }
+                          className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                        />
+                        <span>თავდაცვითი გამაგრება (კედელი/კოშკი)</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-sm md:text-xs text-[#D6C9B4] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedBuilding.isGate)}
+                          onChange={(e) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].isGate =
+                                e.target.checked;
+                            })
+                          }
+                          className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                        />
+                        <span>კარიბჭე (გაღება/დაკეტვა)</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-sm md:text-xs text-[#D6C9B4] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedBuilding.allowAdjacentWall)}
+                          onChange={(e) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].allowAdjacentWall =
+                                e.target.checked;
+                            })
+                          }
+                          className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                        />
+                        <span>მიბმული განლაგება (0 უჯრა შუალედი)</span>
                       </label>
 
                       {(selectedBuilding.extractsResources?.length ?? 0) > 0 && (
@@ -2002,11 +3106,60 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {(selectedBuilding.isFortification ||
+                      (selectedBuilding.attackDamage ?? 0) > 0 ||
+                      selectedBuildingId === 'watchtower') && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-[#DAC8A8]/10">
+                        <NumberField
+                          label="კოშკის შეტევა"
+                          value={selectedBuilding.attackDamage ?? 0}
+                          min={0}
+                          max={500}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].attackDamage = v;
+                            })
+                          }
+                        />
+                        <NumberField
+                          label="სროლის მანძილი (უჯრა)"
+                          value={selectedBuilding.attackRange ?? 0}
+                          min={0}
+                          max={20}
+                          step={0.5}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].attackRange = v;
+                            })
+                          }
+                        />
+                        <NumberField
+                          label="სროლის ინტერვალი (წმ)"
+                          value={selectedBuilding.attackCooldownSec ?? 1.8}
+                          min={0.3}
+                          max={15}
+                          step={0.1}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].attackCooldownSec =
+                                v;
+                            })
+                          }
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Section 1.5: Farm Economy & Sowing Parameters (only for Farm building) */}
                   {selectedBuildingId === 'farm' && (
-                    <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div
+                      className={`${
+                        currentMobileStep.screen === 'building_level_detail'
+                          ? 'hidden md:block'
+                          : 'block'
+                      } border-t border-[#DAC8A8]/12 pt-5 space-y-3`}
+                    >
                       <div>
                         <div className="text-xs font-semibold text-[#FDBA74]">
                           ფერმის ეკონომიკა და დათესვის პარამეტრები
@@ -2080,7 +3233,13 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   )}
 
                   {/* Section 2: Construction Cost */}
-                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                  <div
+                    className={`${
+                      currentMobileStep.screen === 'building_level_detail'
+                        ? 'hidden md:block'
+                        : 'block'
+                    } border-t border-[#DAC8A8]/12 pt-5 space-y-3`}
+                  >
                     <div className="text-xs font-semibold text-[#C89B3C]">
                       მშენებლობის ღირებულება (6 რესურსი)
                     </div>
@@ -2103,7 +3262,13 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   </div>
 
                   {/* Section 3: Construction Requirements (Dynamic) */}
-                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                  <div
+                    className={`${
+                      currentMobileStep.screen === 'building_level_detail'
+                        ? 'hidden md:block'
+                        : 'block'
+                    } border-t border-[#DAC8A8]/12 pt-5 space-y-3`}
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-semibold text-[#C89B3C]">
@@ -2137,7 +3302,13 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   </div>
 
                   {/* Section 4: Trainable Units */}
-                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                  <div
+                    className={`${
+                      currentMobileStep.screen === 'building_level_detail'
+                        ? 'hidden md:block'
+                        : 'block'
+                    } border-t border-[#DAC8A8]/12 pt-5 space-y-3`}
+                  >
                     <div className="text-xs font-semibold text-[#C89B3C]">
                       ამ შენობიდან გამოსაშვები იუნიტები
                     </div>
@@ -2164,7 +3335,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                 }
                               })
                             }
-                            className={`px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                            className={`min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded border text-xs cursor-pointer transition-colors ${
                               checked
                                 ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8] font-semibold'
                                 : 'bg-[#14120F] border-[#DAC8A8]/12 text-[#8E8270] hover:text-[#D6C9B4]'
@@ -2179,8 +3350,14 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   </div>
 
                   {/* Section 5: Dynamic Per-Level Upgrades (Each level has its own card!) */}
-                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    className={`${
+                      currentMobileStep.screen === 'building_level_detail'
+                        ? 'block'
+                        : 'hidden md:block'
+                    } md:border-t md:border-[#DAC8A8]/12 md:pt-5 space-y-4`}
+                  >
+                    <div className="hidden md:flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-semibold text-[#C89B3C]">
                           დონეები და დინამიური აპგრეიდები
@@ -2235,12 +3412,12 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
 
                     {/* Level Selector Buttons */}
                     {buildingLevels.length === 0 ? (
-                      <div className="text-xs text-[#8E8270] py-2">
+                      <div className="hidden md:block text-xs text-[#8E8270] py-2">
                         ამ შენობას ჯერ არ აქვს დამატებული აპგრეიდის დონეები (ჩერდება დონე 1-ზე).
                       </div>
                     ) : (
                       <>
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="hidden md:flex flex-wrap items-center gap-1.5">
                           {buildingLevels.map((lvl) => {
                             const active = activeLevelDef?.level === lvl.level;
                             const sum = formatUpgradeEffectsSummary(lvl.effects);
@@ -2277,7 +3454,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
 
                         {/* Active Upgrade Level Full Sub-Card */}
                         {activeLevelDef && (
-                          <div className="pt-4 border-t border-[#DAC8A8]/12 space-y-4">
+                          <div className="md:pt-4 md:border-t md:border-[#DAC8A8]/12 space-y-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2.5">
                                 <UniversalBuildingUpgradeIcon
@@ -2296,37 +3473,17 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                               </div>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const removingLvl = activeLevelDef.level;
-                                  updateDraft((d) => {
-                                    const target =
-                                      d.buildings[selectedBuildingId];
-                                    const existing =
-                                      getEffectiveBuildingUpgradeLevels(
-                                        target,
-                                        d.modifiers,
-                                      );
-                                    const remaining = existing
-                                      .filter((u) => u.level !== removingLvl)
-                                      .map((u, idx) => ({
-                                        ...u,
-                                        level: idx + 2,
-                                      }));
-                                    target.upgradeLevels = remaining;
-                                    target.maxLevel =
-                                      remaining.length > 0
-                                        ? Math.max(
-                                            ...remaining.map((u) => u.level),
-                                          )
-                                        : 1;
-                                  });
-                                  setSelectedUpgradeLevel(
-                                    Math.max(2, removingLvl - 1),
-                                  );
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#3A1C1C] hover:bg-[#522424] border border-[#EF4444]/40 text-[11px] font-semibold text-[#FCA5A5] cursor-pointer"
+                                onClick={() =>
+                                  handleDeleteBuildingLevel(
+                                    selectedBuildingId,
+                                    activeLevelDef.level,
+                                    currentMobileStep.screen ===
+                                      'building_level_detail',
+                                  )
+                                }
+                                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] md:min-h-0 px-3 py-1.5 md:px-2.5 md:py-1 rounded bg-[#3A1C1C] hover:bg-[#522424] border border-[#EF4444]/40 text-xs md:text-[11px] font-semibold text-[#FCA5A5] cursor-pointer"
                               >
-                                <Trash2 className="w-3 h-3" />
+                                <Trash2 className="w-3.5 h-3.5 md:w-3 md:h-3" />
                                 <span>დონის წაშლა</span>
                               </button>
                             </div>
@@ -2462,9 +3619,9 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                       target.upgradeLevels = list;
                                     })
                                   }
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2E2923] hover:bg-[#3A342C] text-[11px] font-semibold text-[#C89B3C] cursor-pointer"
+                                  className="inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 px-3 py-1.5 md:px-2.5 md:py-1 rounded bg-[#2E2923] hover:bg-[#3A342C] text-xs md:text-[11px] font-semibold text-[#C89B3C] cursor-pointer"
                                 >
-                                  <Plus className="w-3 h-3" />
+                                  <Plus className="w-3.5 h-3.5 md:w-3 md:h-3" />
                                   <span>მოქმედების დამატება</span>
                                 </button>
                               </div>
@@ -2504,7 +3661,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                             target.upgradeLevels = list;
                                           });
                                         }}
-                                        className="px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                                        className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-sm md:text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
                                       >
                                         {(
                                           Object.keys(
@@ -2517,64 +3674,66 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                         ))}
                                       </select>
 
-                                      <input
-                                        type="number"
-                                        value={eff.value}
-                                        onChange={(e) => {
-                                          const val = Number(e.target.value);
-                                          if (!Number.isFinite(val)) return;
-                                          updateDraft((d) => {
-                                            const target =
-                                              d.buildings[selectedBuildingId];
-                                            const list =
-                                              getEffectiveBuildingUpgradeLevels(
-                                                target,
-                                                d.modifiers,
-                                              );
-                                            const item = list.find(
-                                              (u) =>
-                                                u.level ===
-                                                activeLevelDef.level,
-                                            );
-                                            if (item && item.effects[idx]) {
-                                              item.effects[idx].value = val;
-                                            }
-                                            target.upgradeLevels = list;
-                                          });
-                                        }}
-                                        className="px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs font-numeric text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
-                                      />
-
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          updateDraft((d) => {
-                                            const target =
-                                              d.buildings[selectedBuildingId];
-                                            const list =
-                                              getEffectiveBuildingUpgradeLevels(
-                                                target,
-                                                d.modifiers,
-                                              );
-                                            const item = list.find(
-                                              (u) =>
-                                                u.level ===
-                                                activeLevelDef.level,
-                                            );
-                                            if (item) {
-                                              item.effects =
-                                                item.effects.filter(
-                                                  (_, i) => i !== idx,
+                                      <div className="grid grid-cols-[1fr_auto] sm:contents gap-2">
+                                        <input
+                                          type="number"
+                                          value={eff.value}
+                                          onChange={(e) => {
+                                            const val = Number(e.target.value);
+                                            if (!Number.isFinite(val)) return;
+                                            updateDraft((d) => {
+                                              const target =
+                                                d.buildings[selectedBuildingId];
+                                              const list =
+                                                getEffectiveBuildingUpgradeLevels(
+                                                  target,
+                                                  d.modifiers,
                                                 );
-                                            }
-                                            target.upgradeLevels = list;
-                                          })
-                                        }
-                                        title="მოქმედების წაშლა"
-                                        className="p-1.5 rounded bg-[#14120F] hover:bg-[#3A1C1C] text-[#B8AA92] hover:text-[#EF4444] cursor-pointer"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
+                                              const item = list.find(
+                                                (u) =>
+                                                  u.level ===
+                                                  activeLevelDef.level,
+                                              );
+                                              if (item && item.effects[idx]) {
+                                                item.effects[idx].value = val;
+                                              }
+                                              target.upgradeLevels = list;
+                                            });
+                                          }}
+                                          className="min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-sm md:text-xs font-numeric tabular-nums text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                                        />
+
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateDraft((d) => {
+                                              const target =
+                                                d.buildings[selectedBuildingId];
+                                              const list =
+                                                getEffectiveBuildingUpgradeLevels(
+                                                  target,
+                                                  d.modifiers,
+                                                );
+                                              const item = list.find(
+                                                (u) =>
+                                                  u.level ===
+                                                  activeLevelDef.level,
+                                              );
+                                              if (item) {
+                                                item.effects =
+                                                  item.effects.filter(
+                                                    (_, i) => i !== idx,
+                                                  );
+                                              }
+                                              target.upgradeLevels = list;
+                                            })
+                                          }
+                                          title="მოქმედების წაშლა"
+                                          className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center p-1.5 rounded bg-[#14120F] hover:bg-[#3A1C1C] text-[#B8AA92] hover:text-[#EF4444] cursor-pointer"
+                                        >
+                                          <Trash2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                                        </button>
+                                      </div>
                                     </div>
                                   ))}
                                 </div>
@@ -2617,7 +3776,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   </div>
 
                   {/* Section 6: Hosted Inventions in This Building */}
-                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                  <div className="hidden md:block border-t border-[#DAC8A8]/12 pt-5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-semibold text-[#C89B3C]">
@@ -2698,7 +3857,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
         {/* TAB: UNITS (List Buttons -> Full Detail Card) */}
         {paramSection === 'units' && (
           <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-            <div className="w-full md:w-[250px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] overflow-y-auto p-3 space-y-1.5">
+            <div className="hidden md:block w-full md:w-[250px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] overflow-y-auto p-3 space-y-1.5">
               <div className="px-1 pb-1 text-[11px] font-semibold text-[#A89B86]">
                 იუნიტების ჩამონათვალი ({unitIds.length})
               </div>
@@ -2732,14 +3891,14 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-[#1B1814]">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#1B1814]">
               {selectedUnit ? (
                 <div className="max-w-4xl space-y-6">
                   <div>
                     <h2 className="font-display text-lg font-bold text-[#F2E9D8]">
                       {selectedUnit.name}
                     </h2>
-                    <p className="text-xs text-[#A89B86] mt-0.5 font-numeric">
+                    <p className="text-xs text-[#A89B86] mt-0.5 font-numeric tabular-nums">
                       იდენტიფიკატორი: {selectedUnitId} ·{' '}
                       {UNIT_BRANCH_LABELS[selectedUnit.branch]}
                     </p>
@@ -2769,7 +3928,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                               d.units[selectedUnitId].branch = nextBranch;
                             });
                           }}
-                          className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                          className="w-full min-h-[44px] md:min-h-0 px-3 md:px-2.5 py-2 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-sm md:text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
                         >
                           {Object.entries(UNIT_BRANCH_LABELS).map(
                             ([k, lbl]) => (
@@ -2910,16 +4069,40 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         label="მაქს. რაოდენობა (ლიმიტი)"
                         value={draft.limits.maxUnitCounts[selectedUnitId] ?? 40}
                         min={0}
-                        max={300}
+                        max={9999}
                         onChange={(v) =>
                           updateDraft((d) => {
                             d.limits.maxUnitCounts[selectedUnitId] = v;
                           })
                         }
                       />
+                      <NumberField
+                        label="სპლეშ რადიუსი (უჯრა)"
+                        value={selectedUnit.splashRadius ?? 0}
+                        min={0}
+                        max={10}
+                        step={0.1}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].splashRadius = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="შენობებზე მამრავლი (×)"
+                        value={selectedUnit.buildingDamageMultiplier ?? 1}
+                        min={0.5}
+                        max={20}
+                        step={0.1}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].buildingDamageMultiplier = v;
+                          })
+                        }
+                      />
                     </div>
 
-                    <label className="inline-flex items-center gap-2 text-xs text-[#D6C9B4] cursor-pointer pt-1">
+                    <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-xs text-[#D6C9B4] cursor-pointer pt-1">
                       <input
                         type="checkbox"
                         checked={Boolean(selectedUnit.canBuild)}
@@ -2928,7 +4111,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                             d.units[selectedUnitId].canBuild = e.target.checked;
                           })
                         }
-                        className="accent-[#C89B3C] cursor-pointer"
+                        className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
                       />
                       <span>შეუძლია მშენებლობა და რესურსების მოპოვება (მუშა/გლეხი)</span>
                     </label>
@@ -2983,7 +4166,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                 }
                               })
                             }
-                            className={`px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                            className={`min-h-[44px] md:min-h-0 px-3 md:px-2.5 py-2 md:py-1.5 rounded border text-xs cursor-pointer transition-colors ${
                               trains
                                 ? 'bg-[#362E24] border-[#C89B3C] text-[#F2E9D8] font-semibold'
                                 : 'bg-[#14120F] border-[#DAC8A8]/12 text-[#8E8270] hover:text-[#D6C9B4]'
@@ -3005,7 +4188,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
         {/* TAB: INVENTIONS / TECHNOLOGIES (Dynamic Create/Delete + Button List -> Full Card) */}
         {paramSection === 'technologies' && (
           <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-            <div className="w-full md:w-[270px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] flex flex-col overflow-hidden">
+            <div className="hidden md:flex w-full md:w-[270px] shrink-0 border-b md:border-b-0 md:border-r border-[#DAC8A8]/15 bg-[#171411] flex-col overflow-hidden">
               <div className="p-3 border-b border-[#DAC8A8]/12 space-y-2">
                 <button
                   type="button"
@@ -3081,7 +4264,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-[#1B1814]">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#1B1814]">
               {selectedTech ? (
                 <div className="max-w-4xl space-y-6">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -3095,15 +4278,20 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         <h2 className="font-display text-lg font-bold text-[#F2E9D8]">
                           {selectedTech.name}
                         </h2>
-                        <p className="text-xs text-[#A89B86] mt-0.5 font-numeric">
+                        <p className="text-xs text-[#A89B86] mt-0.5 font-numeric tabular-nums">
                           იდენტიფიკატორი: {selectedTechId} · ყველა ფრაქციისთვის საერთო
                         </p>
                       </div>
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleDeleteTech(selectedTechId)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#3A1C1C] hover:bg-[#522424] border border-[#EF4444]/40 text-xs font-semibold text-[#FCA5A5] cursor-pointer"
+                      onClick={() =>
+                        handleDeleteTech(
+                          selectedTechId,
+                          currentMobileStep.screen === 'tech_detail',
+                        )
+                      }
+                      className="min-h-[44px] md:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 md:py-1.5 rounded bg-[#3A1C1C] hover:bg-[#522424] border border-[#EF4444]/40 text-xs font-semibold text-[#FCA5A5] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>გამოგონების წაშლა</span>
@@ -3134,7 +4322,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                 nextBId;
                             });
                           }}
-                          className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                          className="w-full min-h-[44px] md:min-h-0 px-3 md:px-2.5 py-2 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-sm md:text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
                         >
                           {buildingIds.map((bId) => (
                             <option key={bId} value={bId}>
@@ -3170,7 +4358,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                 nextKind;
                             });
                           }}
-                          className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                          className="w-full min-h-[44px] md:min-h-0 px-3 md:px-2.5 py-2 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-sm md:text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
                         >
                           {(
                             Object.keys(
@@ -3285,9 +4473,9 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
 
         {/* TAB: MODIFIERS */}
         {paramSection === 'modifiers' && (
-          <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#1B1814] md:bg-transparent">
             <div className="max-w-4xl mx-auto space-y-5">
-              <div>
+              <div className="hidden md:block">
                 <h2 className="font-display text-base font-bold text-[#C89B3C]">
                   ეკონომიკური და საბრძოლო პროცენტები
                 </h2>
@@ -3295,7 +4483,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   საბრძოლო გაძლიერებები ირთვება მხოლოდ გამოკვლეული გამოგონებებით („გამოგონებები“ განყოფილებიდან).
                 </p>
               </div>
-              <div className="border-t border-[#DAC8A8]/12 pt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="md:border-t md:border-[#DAC8A8]/12 md:pt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <NumberField
                   label="დამატებითი გლეხის მშენებლობის აჩქარება (%)"
                   value={draft.modifiers.extraWorkerBuildSpeedPercent}
@@ -3390,8 +4578,27 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
         )}
       </div>
 
-      {/* Bottom Save & Utility Action Bar */}
-      <footer className="px-4 py-3 border-t border-[#DAC8A8]/18 bg-[#171411] flex flex-wrap items-center justify-between gap-2 shrink-0">
+      {/* Mobile Sticky Bottom Save CTA */}
+      <footer className="md:hidden px-3 py-2 border-t border-[#DAC8A8]/18 bg-[#171411] shrink-0">
+        <button
+          type="button"
+          disabled={savingBusy}
+          onClick={() => void handleSaveParams()}
+          className="w-full min-h-[44px] py-2.5 px-4 rounded bg-[#9E2A2B] hover:bg-[#B43435] active:bg-[#B43435] disabled:opacity-60 text-[#F2E9D8] text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+        >
+          <Save className="w-4 h-4" />
+          <span>
+            {savingBusy
+              ? 'ინახება...'
+              : dirty
+                ? 'შენახვა და გამოყენება*'
+                : 'შენახვა და გამოყენება'}
+          </span>
+        </button>
+      </footer>
+
+      {/* Desktop Bottom Save & Utility Action Bar */}
+      <footer className="hidden md:flex px-4 py-3 border-t border-[#DAC8A8]/18 bg-[#171411] flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -3469,38 +4676,38 @@ const PrerequisiteEditor: React.FC<{
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           disabled={availableBuildings.length === 0}
           onClick={addBuildingRule}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#24201B] hover:bg-[#322C25] border border-[#DAC8A8]/18 text-[11px] font-semibold text-[#D6C9B4] cursor-pointer disabled:opacity-40"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1 rounded bg-[#24201B] hover:bg-[#322C25] border border-[#DAC8A8]/18 text-xs md:text-[11px] font-semibold text-[#D6C9B4] cursor-pointer disabled:opacity-40"
         >
-          <Plus className="w-3 h-3 text-[#C89B3C]" />
+          <Plus className="w-3.5 h-3.5 md:w-3 md:h-3 text-[#C89B3C]" />
           <span>შენობის მოთხოვნა</span>
         </button>
         <button
           type="button"
           disabled={availableTechs.length === 0}
           onClick={addTechRule}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#24201B] hover:bg-[#322C25] border border-[#DAC8A8]/18 text-[11px] font-semibold text-[#D6C9B4] cursor-pointer disabled:opacity-40"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1 rounded bg-[#24201B] hover:bg-[#322C25] border border-[#DAC8A8]/18 text-xs md:text-[11px] font-semibold text-[#D6C9B4] cursor-pointer disabled:opacity-40"
         >
-          <Plus className="w-3 h-3 text-[#C89B3C]" />
+          <Plus className="w-3.5 h-3.5 md:w-3 md:h-3 text-[#C89B3C]" />
           <span>გამოგონების მოთხოვნა</span>
         </button>
       </div>
 
       {rules.length === 0 ? (
-        <div className="text-[11px] text-[#8E8270]">
+        <div className="text-xs md:text-[11px] text-[#8E8270]">
           დამატებითი მოთხოვნები მითითებული არ არის.
         </div>
       ) : (
-        <div className="space-y-1.5">
+        <div className="space-y-2 md:space-y-1.5">
           {rules.map((rule, idx) => (
             <div
               key={idx}
-              className="flex flex-wrap items-center gap-2 py-1.5 px-2.5 rounded bg-[#14120F] border border-[#DAC8A8]/14"
+              className="flex flex-wrap items-center gap-2 py-2 px-2.5 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/14"
             >
               <Lock className="w-3.5 h-3.5 text-[#C89B3C] shrink-0" />
               {rule.kind === 'building' ? (
@@ -3519,7 +4726,7 @@ const PrerequisiteEditor: React.FC<{
                       };
                       onChange(next);
                     }}
-                    className="flex-1 min-w-[140px] px-2 py-1 rounded bg-[#1B1814] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                    className="flex-1 min-w-[140px] min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1 rounded bg-[#1B1814] border border-[#DAC8A8]/18 text-sm md:text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
                   >
                     {availableBuildings.map((bId) => (
                       <option key={bId} value={bId}>
@@ -3548,7 +4755,7 @@ const PrerequisiteEditor: React.FC<{
                       };
                       onChange(next);
                     }}
-                    className="w-16 px-2 py-1 rounded bg-[#1B1814] border border-[#DAC8A8]/18 text-xs font-numeric text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                    className="w-20 md:w-16 min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1 rounded bg-[#1B1814] border border-[#DAC8A8]/18 text-sm md:text-xs font-numeric tabular-nums text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
                   />
                 </>
               ) : (
@@ -3566,7 +4773,7 @@ const PrerequisiteEditor: React.FC<{
                       };
                       onChange(next);
                     }}
-                    className="flex-1 min-w-[180px] px-2 py-1 rounded bg-[#1B1814] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                    className="flex-1 min-w-[150px] min-h-[44px] md:min-h-0 px-2.5 py-2 md:px-2 md:py-1 rounded bg-[#1B1814] border border-[#DAC8A8]/18 text-sm md:text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
                   >
                     {availableTechs.map((tId) => (
                       <option key={tId} value={tId}>
@@ -3580,9 +4787,9 @@ const PrerequisiteEditor: React.FC<{
                 type="button"
                 onClick={() => onChange(rules.filter((_, i) => i !== idx))}
                 title="მოთხოვნის წაშლა"
-                className="p-1 text-[#8E8270] hover:text-[#EF4444] cursor-pointer"
+                className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center p-1 text-[#8E8270] hover:text-[#EF4444] cursor-pointer ml-auto"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-4 h-4 md:w-3.5 md:h-3.5" />
               </button>
             </div>
           ))}
@@ -3614,7 +4821,7 @@ const NumberField: React.FC<{
           onChange(parsed);
         }
       }}
-      className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs font-numeric text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+      className="w-full min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-sm md:text-xs font-numeric tabular-nums text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
     />
   </label>
 );
@@ -3630,7 +4837,7 @@ const TextField: React.FC<{
       type="text"
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+      className="w-full min-h-[44px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-sm md:text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
     />
   </label>
 );
@@ -3646,7 +4853,7 @@ const TextAreaField: React.FC<{
       rows={2}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="w-full px-2.5 py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C] resize-y"
+      className="w-full min-h-[72px] md:min-h-0 px-3 py-2 md:px-2.5 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-sm md:text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C] resize-y"
     />
   </label>
 );
