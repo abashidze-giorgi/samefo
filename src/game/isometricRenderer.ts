@@ -2,6 +2,7 @@ import {
   CombatEffect,
   EntityInstance,
   GameParameters,
+  GateOrientation,
   MineOreVisual,
   RoadBuildOrder,
   TerrainType,
@@ -10,6 +11,7 @@ import {
 import {
   getBuildingFootprint,
   getDiplomaticColor,
+  getGateEntranceRoadCells,
   resolveDiplomaticRelation,
 } from '../core/parameters.ts';
 import {
@@ -20,8 +22,9 @@ import {
 import { drawVisibleTerrainChunks } from './terrainCanvasBaker.ts';
 import { renderBridgeBlueprint, renderMapBridges } from './bridgeRenderer.ts';
 import type { BridgeBlueprintResult } from '../core/map/bridges.ts';
+import type { LineBlueprintPlan } from '../core/map/lineBlueprint.ts';
 import type { BridgeGridPoint, BridgeMaterial } from '../core/types.ts';
-import { getBuildingSprite, getUnitSprite } from './spriteManager.ts';
+import { getBuildingSprite, getPalisadePartSprite, getUnitSprite } from './spriteManager.ts';
 import {
   resolveBuildingSpriteState,
   resolveEntityDirection8,
@@ -71,6 +74,37 @@ export function gridToScreen(
   return { sx, sy };
 }
 
+/**
+ * Width-fits multi-tile isometric gate sprites (wood_gate 3x1, stone gate 4x1)
+ * directly to their exact isometric footprint diamond span so outer piers/wings
+ * join adjoining palisades and stone walls flush with zero green side gaps.
+ */
+function computeGateSpriteRect(
+  moduleId: string,
+  fw: number,
+  fh: number,
+  spriteAspect: number,
+  groundAnchorY: number,
+  centerSx: number,
+  centerSy: number,
+  z: number,
+): { drawLeft: number; drawTop: number; drawW: number; drawH: number } {
+  const footprintScreenW = (fw + fh) * (ISO_TILE_W * 0.5) * z;
+  const widthFit = moduleId === 'wood_gate' ? 0.96 : 1.04;
+  const drawW = footprintScreenW * widthFit;
+  const drawH = drawW / Math.max(0.5, spriteAspect);
+  const footLift =
+    moduleId === 'wood_gate'
+      ? (Math.max(fw, fh) * 0.5 * (ISO_TILE_H * 0.5) + 6.5) * z
+      : ((fw + fh) * (ISO_TILE_H * 0.25) + 1.5) * z;
+  return {
+    drawLeft: centerSx - drawW / 2,
+    drawTop: centerSy + footLift - drawH * groundAnchorY,
+    drawW,
+    drawH,
+  };
+}
+
 export function screenToGrid(
   sx: number,
   sy: number,
@@ -102,6 +136,9 @@ export interface RenderOptions {
     /** Optional snapped tile center (e.g. 2x2 ore deposit center for unified mine placement) */
     gx?: number;
     gy?: number;
+    orientation?: GateOrientation;
+    pinned?: boolean;
+    regionalStyle?: string;
   } | null;
   roadPreview?: {
     action: 'build_or_upgrade' | 'delete';
@@ -112,6 +149,14 @@ export interface RenderOptions {
     bankAValid: boolean;
     blueprint: BridgeBlueprintResult | null;
     material: BridgeMaterial;
+  } | null;
+  lineBlueprintPreview?: {
+    mode: 'road' | 'wall';
+    targetId: string;
+    startTile: { x: number; y: number } | null;
+    endTile?: { x: number; y: number } | null;
+    plan: LineBlueprintPlan | null;
+    label: string;
   } | null;
   selectedBridgeId?: string | null;
   editorMode: boolean;
@@ -179,8 +224,8 @@ export function renderIsometricWorld(
   const regionId = snapshot.regionId;
   const sectorId = snapshot.sectorId;
 
-  // 3. Subtle placement / road footprint preview
-  if (hoverTile && (placementPreview || roadPreview || editorMode)) {
+  // 3. Subtle placement / road footprint preview (supports mobile pinned blueprints even when hoverTile is null)
+  if (placementPreview || (hoverTile && (roadPreview || editorMode))) {
     const fw = placementPreview ? placementPreview.footprintW : 1;
     const fh = placementPreview ? placementPreview.footprintH : 1;
     const isRoadDelete = roadPreview?.action === 'delete';
@@ -197,7 +242,9 @@ export function renderIsometricWorld(
         : 'rgba(220, 38, 38, 0.36)'
       : placementPreview
         ? placementPreview.valid
-          ? 'rgba(218, 175, 58, 0.30)'
+          ? placementPreview.pinned
+            ? 'rgba(34, 197, 94, 0.32)'
+            : 'rgba(218, 175, 58, 0.30)'
           : 'rgba(220, 38, 38, 0.38)'
         : 'rgba(242, 233, 216, 0.16)';
     const strokeCol = roadPreview
@@ -208,12 +255,14 @@ export function renderIsometricWorld(
         : '#EF4444'
       : placementPreview
         ? placementPreview.valid
-          ? '#F0C952'
+          ? placementPreview.pinned
+            ? '#4ADE80'
+            : '#F0C952'
           : '#EF4444'
         : 'rgba(242, 233, 216, 0.72)';
 
-    const previewGx = placementPreview?.gx ?? hoverTile.x;
-    const previewGy = placementPreview?.gy ?? hoverTile.y;
+    const previewGx = placementPreview?.gx ?? hoverTile?.x ?? 0;
+    const previewGy = placementPreview?.gy ?? hoverTile?.y ?? 0;
 
     if (placementPreview?.moduleId === 'farm') {
       const fenceBounds = getFarmFenceBounds(
@@ -232,7 +281,7 @@ export function renderIsometricWorld(
         height,
         fillCol,
         strokeCol,
-        2,
+        placementPreview.pinned ? 2.6 : 2,
       );
     } else {
       drawFootprintOutline(
@@ -246,8 +295,128 @@ export function renderIsometricWorld(
         height,
         fillCol,
         strokeCol,
-        2,
+        placementPreview?.pinned ? 2.6 : 2,
       );
+      const previewGateParams = placementPreview?.moduleId
+        ? params.buildings[placementPreview.moduleId]
+        : undefined;
+      if (previewGateParams?.isGate && placementPreview?.orientation) {
+        const { archTiles, entrances } = getGateEntranceRoadCells(
+          previewGx,
+          previewGy,
+          placementPreview.orientation,
+          previewGateParams.footprintW ?? 3,
+          previewGateParams.footprintH ?? 1,
+        );
+        const roadFill = placementPreview.valid
+          ? 'rgba(214, 179, 108, 0.36)'
+          : 'rgba(239, 68, 68, 0.18)';
+        const roadStroke = placementPreview.valid
+          ? 'rgba(245, 208, 122, 0.90)'
+          : 'rgba(248, 113, 113, 0.55)';
+        for (const ec of entrances) {
+          drawFootprintOutline(
+            ctx,
+            ec.x,
+            ec.y,
+            1,
+            1,
+            camera,
+            width,
+            height,
+            roadFill,
+            roadStroke,
+            1.6,
+          );
+        }
+        // Highlight center archway passage lane(s) distinctly from flanking solid piers
+        for (const at of archTiles) {
+          drawFootprintOutline(
+            ctx,
+            at.x,
+            at.y,
+            1,
+            1,
+            camera,
+            width,
+            height,
+            placementPreview.valid ? 'rgba(74, 222, 128, 0.28)' : 'rgba(239, 68, 68, 0.22)',
+            placementPreview.valid ? '#86EFAC' : '#FCA5A5',
+            1.8,
+          );
+        }
+      }
+    }
+
+    // Translucent building sprite preview so players can inspect exact orientation & fit before confirming
+    if (placementPreview && placementPreview.entityType === 'building') {
+      const previewBParams = params.buildings[placementPreview.moduleId];
+      const previewSprite = getBuildingSprite(
+        placementPreview.regionalStyle ?? 'adjara',
+        placementPreview.moduleId,
+        'active',
+      );
+      if (previewSprite && previewBParams) {
+        const z = camera.zoom;
+        const aspect = previewSprite.width / Math.max(1, previewSprite.height);
+        const minGX = Math.round(previewGx) - Math.floor((fw - 1) / 2);
+        const minGY = Math.round(previewGy) - Math.floor((fh - 1) / 2);
+        const centerPt = gridToScreen(
+          previewBParams.isGate ? minGX + (fw - 1) * 0.5 : previewGx,
+          previewBParams.isGate ? minGY + (fh - 1) * 0.5 : previewGy,
+          camera,
+          width,
+          height,
+        );
+        let drawW: number;
+        let drawH: number;
+        let drawLeft: number;
+        let drawTop: number;
+        if (previewBParams.isGate) {
+          const rect = computeGateSpriteRect(
+            placementPreview.moduleId,
+            fw,
+            fh,
+            aspect,
+            previewSprite.spec.groundAnchorY,
+            centerPt.sx,
+            centerPt.sy,
+            z,
+          );
+          drawLeft = rect.drawLeft;
+          drawTop = rect.drawTop;
+          drawW = rect.drawW;
+          drawH = rect.drawH;
+        } else {
+          const targetH = HUMAN_REF_HEIGHT_PX * z * (previewBParams.visualScale ?? 4.0);
+          drawH = targetH;
+          drawW = drawH * aspect;
+          const footLift =
+            placementPreview.moduleId === 'watchtower'
+              ? 13.5 * z
+              : (fw + fh) * 3.8 * z;
+          drawLeft = centerPt.sx - drawW / 2;
+          drawTop = centerPt.sy + footLift - drawH * previewSprite.spec.groundAnchorY;
+        }
+        const mirrorNS = Boolean(previewBParams.isGate && placementPreview.orientation === 'ns');
+
+        ctx.save();
+        ctx.globalAlpha = placementPreview.pinned
+          ? placementPreview.valid
+            ? 0.84
+            : 0.56
+          : placementPreview.valid
+            ? 0.62
+            : 0.44;
+        ctx.imageSmoothingEnabled = true;
+        if (mirrorNS) {
+          ctx.translate(centerPt.sx, 0);
+          ctx.scale(-1, 1);
+          ctx.translate(-centerPt.sx, 0);
+        }
+        ctx.drawImage(previewSprite.canvas, drawLeft, drawTop, drawW, drawH);
+        ctx.restore();
+      }
     }
   }
 
@@ -402,6 +571,20 @@ export function renderIsometricWorld(
     });
   }
 
+  // 4.2a Live Start-to-End A* road & wall line blueprint (GREEN affordable prefix, RED unaffordable tail)
+  if (opts.lineBlueprintPreview) {
+    renderLineBlueprint(
+      ctx,
+      camera,
+      width,
+      height,
+      z,
+      nowSec,
+      hoverTile,
+      opts.lineBlueprintPreview,
+    );
+  }
+
   // 4.2b In-progress worker road construction jobs (stakes, foundation & progress bar)
   if (snapshot.roadBuilds) {
     for (const rb of Object.values(snapshot.roadBuilds)) {
@@ -485,8 +668,8 @@ export function renderIsometricWorld(
     // Slightly bias building depth by bottom edge of its footprint for natural foreground sorting
     let depthBias = 0;
     if (ent.entityType === 'building') {
-      const fp = getBuildingFootprint(params.buildings[ent.moduleId]);
-      depthBias = (fp.w + fp.h - 2) * 0.12;
+      const fp = getBuildingFootprint(params.buildings[ent.moduleId], ent.orientation);
+      depthBias = (fp.w + fp.h - 2) * 0.14;
     }
     queue.push({
       kind: 'entity',
@@ -607,7 +790,7 @@ export function renderIsometricWorld(
       : ent.rallyPoint ?? null;
     if (!rp) continue;
 
-    const fp = getBuildingFootprint(params.buildings[ent.moduleId]);
+    const fp = getBuildingFootprint(params.buildings[ent.moduleId], ent.orientation);
     const cScale = Math.max(0.4, Math.min(1.0, params.general.buildingCollisionScale ?? 0.72));
     const doorX = ent.x - 0.08;
     const doorY = ent.y + fp.h * 0.5 * cScale + 0.2;
@@ -1690,11 +1873,28 @@ function drawAdjarianBuilding(
   allEntities: EntityInstance[],
 ): void {
   const bParams = params.buildings[ent.moduleId];
-  const { w: fw, h: fh } = getBuildingFootprint(bParams);
+  const { w: fw, h: fh } = getBuildingFootprint(bParams, ent.orientation);
   const visualScale = bParams?.visualScale ?? 4.0;
   const targetH = HUMAN_REF_HEIGHT_PX * z * visualScale;
 
-  // 1. Selection diamond around footprint (tight fence bounds for Farm, footprint bounds for others)
+  // For asymmetric 2x1 / 1x2 gates, anchor visual center cleanly on the geometric midpoint of both tiles
+  let drawCx = cx;
+  let drawCy = cy;
+  if (bParams?.isGate && (fw !== 1 || fh !== 1)) {
+    const minGX = Math.round(ent.x) - Math.floor((fw - 1) / 2);
+    const minGY = Math.round(ent.y) - Math.floor((fh - 1) / 2);
+    const midPt = gridToScreen(
+      minGX + (fw - 1) * 0.5,
+      minGY + (fh - 1) * 0.5,
+      camera,
+      canvasWidth,
+      canvasHeight,
+    );
+    drawCx = midPt.sx;
+    drawCy = midPt.sy;
+  }
+
+  // 1. Selection diamond around footprint (tight fence bounds for Farm, exact footprint bounds for others including 1x1 Watchtower & 2x1/1x2 Gate)
   if (isSelected) {
     if (ent.moduleId === 'farm') {
       const fenceBounds = getFarmFenceBounds(
@@ -1735,19 +1935,46 @@ function drawAdjarianBuilding(
   // 3. Draw high-res principality & state-aware pre-rendered building sprite
   const buildingState = resolveBuildingSpriteState(ent);
   const sprite = getBuildingSprite(ent.regionalStyle, ent.moduleId, buildingState);
-  let flagX = cx;
-  let flagY = cy - targetH * 0.78;
-  let topBarY = cy - targetH * 0.88;
+  let flagX = drawCx;
+  let flagY = drawCy - targetH * 0.78;
+  let topBarY = drawCy - targetH * 0.88;
 
   if (sprite) {
     const aspect = sprite.width / Math.max(1, sprite.height);
-    const drawH = targetH;
-    const drawW = drawH * aspect;
-    const footLift = (fw + fh) * 3.8 * z;
-    const drawLeft = cx - drawW / 2;
-    const drawTop = cy + footLift - drawH * sprite.spec.groundAnchorY;
+    let drawW: number;
+    let drawH: number;
+    let drawLeft: number;
+    let drawTop: number;
+    if (bParams?.isGate) {
+      const rect = computeGateSpriteRect(
+        ent.moduleId,
+        fw,
+        fh,
+        aspect,
+        sprite.spec.groundAnchorY,
+        drawCx,
+        drawCy,
+        z,
+      );
+      drawLeft = rect.drawLeft;
+      drawTop = rect.drawTop;
+      drawW = rect.drawW;
+      drawH = rect.drawH;
+    } else {
+      drawH = targetH;
+      drawW = drawH * aspect;
+      const footLift =
+        ent.moduleId === 'watchtower'
+          ? 13.5 * z
+          : (fw + fh) * 3.8 * z;
+      drawLeft = drawCx - drawW / 2;
+      drawTop = drawCy + footLift - drawH * sprite.spec.groundAnchorY;
+    }
+    const mirrorGateNS = Boolean(bParams?.isGate && ent.orientation === 'ns');
 
-    flagX = drawLeft + drawW * sprite.spec.flagAnchorX;
+    flagX = mirrorGateNS
+      ? drawLeft + drawW * (1 - sprite.spec.flagAnchorX)
+      : drawLeft + drawW * sprite.spec.flagAnchorX;
     flagY = drawTop + drawH * sprite.spec.flagAnchorY;
     topBarY = drawTop - 10 * z;
 
@@ -1761,15 +1988,53 @@ function drawAdjarianBuilding(
       ctx.clip();
     }
     ctx.imageSmoothingEnabled = true;
+    if (mirrorGateNS) {
+      ctx.translate(drawCx, 0);
+      ctx.scale(-1, 1);
+      ctx.translate(-drawCx, 0);
+    }
     ctx.drawImage(sprite.canvas, drawLeft, drawTop, drawW, drawH);
     ctx.restore();
 
     if (!ent.completed) {
       drawConstructionScaffolding(ctx, drawLeft, drawTop, drawW, drawH, ent.buildProgress, z);
     }
+
+    // Subtle lock/auto state marker above the health bar on selected completed gates (keeps archway clear!)
+    if (bParams?.isGate && ent.completed && isSelected) {
+      ctx.save();
+      const pillY = topBarY - 12 * z;
+      const label = ent.gateLocked
+        ? 'დალუქული'
+        : ent.gateOpen
+          ? 'ავტო · ღია'
+          : 'ავტო · დახურული';
+      ctx.font = `700 ${Math.max(9, Math.round(10 * z))}px "Noto Sans Georgian", sans-serif`;
+      const tw = ctx.measureText(label).width;
+      const padX = 6 * z;
+      ctx.fillStyle = 'rgba(18, 15, 11, 0.88)';
+      ctx.strokeStyle = ent.gateLocked
+        ? '#EF4444'
+        : ent.gateOpen
+          ? '#4ADE80'
+          : '#F59E0B';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(drawCx - tw / 2 - padX, pillY - 7 * z, tw + padX * 2, 14 * z);
+      ctx.strokeRect(drawCx - tw / 2 - padX, pillY - 7 * z, tw + padX * 2, 14 * z);
+      ctx.fillStyle = ent.gateLocked
+        ? '#FCA5A5'
+        : ent.gateOpen
+          ? '#86EFAC'
+          : '#FDE68A';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, drawCx, pillY);
+      ctx.restore();
+    }
   } else if (
     ent.moduleId === 'palisade' ||
     ent.moduleId === 'stone_wall' ||
+    ent.moduleId === 'wood_gate' ||
     ent.moduleId === 'gate' ||
     ent.moduleId === 'watchtower'
   ) {
@@ -1839,25 +2104,25 @@ function drawAdjarianBuilding(
   }
 
   // 7. Construction / Upgrade / Research / Farm Reseeding / Health Bars
-  const barW = Math.max(38, 22 * fw) * z;
+  const barW = Math.max(38, 22 * Math.max(fw, fh)) * z;
   if (!ent.completed) {
-    drawProgressBar(ctx, cx, topBarY, barW, ent.buildProgress, '#E5B942');
+    drawProgressBar(ctx, drawCx, topBarY, barW, ent.buildProgress, '#E5B942');
   } else {
     if (ent.hp < ent.maxHp || isSelected) {
-      drawHealthBar(ctx, cx, topBarY, barW, ent.hp / Math.max(1, ent.maxHp), dipColor);
+      drawHealthBar(ctx, drawCx, topBarY, barW, ent.hp / Math.max(1, ent.maxHp), dipColor);
     }
     if (ent.upgrading) {
       const pct = 1 - ent.upgrading.remainingSec / Math.max(0.1, ent.upgrading.totalSec);
-      drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#38BDF8');
+      drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#38BDF8');
     } else if (ent.researching) {
       const pct = 1 - ent.researching.remainingSec / Math.max(0.1, ent.researching.totalSec);
-      drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#A855F7');
+      drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#A855F7');
     } else if (ent.sowing) {
       const pct = 1 - ent.sowing.remainingSec / Math.max(0.1, ent.sowing.totalSec);
-      drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#FACC15');
+      drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#FACC15');
     } else if (ent.reseeding) {
       const pct = 1 - ent.reseeding.remainingSec / Math.max(0.1, ent.reseeding.totalSec);
-      drawProgressBar(ctx, cx, topBarY - 7 * z, barW, pct, '#4ADE80');
+      drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#4ADE80');
     }
   }
 
@@ -2137,8 +2402,14 @@ function drawGeorgianUnit(
   providedMotion?: UnitMotionSample,
 ): void {
   const isCavalry =
-    ent.moduleId === 'cavalry' || ent.moduleId === 'heavy_cavalry';
-  const isCannon = ent.moduleId === 'cannon';
+    ent.moduleId === 'cavalry' ||
+    ent.moduleId === 'heavy_cavalry' ||
+    ent.moduleId === 'kipchak_horse_archer' ||
+    ent.moduleId === 'monaspa_cavalry';
+  const isCannon =
+    ent.moduleId === 'cannon' ||
+    ent.moduleId === 'multi_barrel_organ' ||
+    ent.moduleId === 'siege_bombard';
   const nowMs = nowSec * 1000;
   const baseTickMs = Math.max(60, Math.min(250, params.general.tickRateMs || 120));
   const motion = providedMotion ?? updateUnitVisualMotion(ent, nowMs, baseTickMs);
@@ -2381,6 +2652,52 @@ function drawGeorgianUnit(
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+    } else if (sprite.spec.tier2Overlay === 'monaspa_infantry') {
+      // Royal Monaspa golden-trimmed crimson tower shield & crown crest
+      ctx.fillStyle = '#9E2A2B';
+      ctx.strokeStyle = '#F2C94C';
+      ctx.lineWidth = Math.max(1.0, 1.3 * s);
+      ctx.beginPath();
+      ctx.roundRect(1.2 * s, -visibleCharH * 0.64, 5.2 * s, 8.6 * s, 1.4 * s);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#F2C94C';
+      ctx.beginPath();
+      ctx.arc(3.8 * s, -visibleCharH * 0.48, 1.1 * s, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (sprite.spec.tier2Overlay === 'kipchak_horse_archer') {
+      // Steppe curved composite bow accent on rider
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = Math.max(1.2, 1.5 * s);
+      ctx.beginPath();
+      ctx.arc(3.2 * s, -visibleCharH * 0.56, 4.6 * s, -Math.PI * 0.42, Math.PI * 0.42);
+      ctx.stroke();
+      ctx.strokeStyle = '#F8FAFC';
+      ctx.lineWidth = Math.max(0.6, 0.8 * s);
+      ctx.beginPath();
+      ctx.moveTo(4.2 * s, -visibleCharH * 0.56 - 4.4 * s);
+      ctx.lineTo(4.2 * s, -visibleCharH * 0.56 + 4.4 * s);
+      ctx.stroke();
+    } else if (sprite.spec.tier2Overlay === 'monaspa_cavalry') {
+      // Elite Royal Monaspa Guard double-tailed golden war banner & lance
+      ctx.strokeStyle = '#FDE68A';
+      ctx.lineWidth = Math.max(1.1, 1.3 * s);
+      ctx.beginPath();
+      ctx.moveTo(drawW * 0.14, -visibleCharH * 0.98);
+      ctx.lineTo(drawW * 0.14, -visibleCharH * 0.35);
+      ctx.stroke();
+      ctx.fillStyle = '#B91C1C';
+      ctx.strokeStyle = '#F2C94C';
+      ctx.lineWidth = Math.max(0.9, 1.1 * s);
+      ctx.beginPath();
+      ctx.moveTo(drawW * 0.14, -visibleCharH * 0.96);
+      ctx.lineTo(drawW * 0.44, -visibleCharH * 0.9);
+      ctx.lineTo(drawW * 0.3, -visibleCharH * 0.84);
+      ctx.lineTo(drawW * 0.44, -visibleCharH * 0.78);
+      ctx.lineTo(drawW * 0.14, -visibleCharH * 0.75);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
     }
 
     ctx.restore();
@@ -2409,8 +2726,17 @@ function drawGeorgianUnit(
       ctx.restore();
     }
   } else if (isCannon) {
-    drawProceduralCannon(ctx, cx, uy, s, dipColor, unitDir8, ent.attackCooldown ?? 0);
-    topBarY = uy - 24 * s;
+    drawProceduralCannon(
+      ctx,
+      cx,
+      uy,
+      s,
+      dipColor,
+      unitDir8,
+      ent.attackCooldown ?? 0,
+      ent.moduleId,
+    );
+    topBarY = uy - (ent.moduleId === 'siege_bombard' ? 28 : 24) * s;
   } else {
     // Crisp fallback silhouette during the first ~100ms while sprite loads
     ctx.fillStyle = dipColor;
@@ -2419,6 +2745,24 @@ function drawGeorgianUnit(
     ctx.beginPath();
     ctx.arc(cx, uy - 12 * s, 2.4 * s, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  if (ent.outOfAmmo) {
+    ctx.save();
+    const badgeY = topBarY - 12 * z;
+    ctx.font = `700 ${Math.max(8, Math.round(9.5 * z))}px system-ui, sans-serif`;
+    const warnTxt = '⚠ უტყვიოდ';
+    const tw = ctx.measureText(warnTxt).width;
+    ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
+    ctx.strokeStyle = '#F87171';
+    ctx.lineWidth = 1;
+    ctx.fillRect(cx - tw / 2 - 4, badgeY - 9, tw + 8, 13);
+    ctx.strokeRect(cx - tw / 2 - 4, badgeY - 9, tw + 8, 13);
+    ctx.fillStyle = '#FEE2E2';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(warnTxt, cx, badgeY - 2.5);
+    ctx.restore();
   }
 
   if (ent.hp < ent.maxHp || isSelected) {
@@ -2642,7 +2986,7 @@ function drawProceduralFortification(args: {
       if (other.id === ent.id || other.entityType !== 'building') return false;
       const bp = params.buildings[other.moduleId];
       if (!bp?.isFortification && !bp?.allowAdjacentWall) return false;
-      const fp = getBuildingFootprint(bp);
+      const fp = getBuildingFootprint(bp, other.orientation);
       const ox = Math.round(other.x);
       const oy = Math.round(other.y);
       if (fp.w === 1 && fp.h === 1) {
@@ -2653,11 +2997,15 @@ function drawProceduralFortification(args: {
       return nx >= minX && nx < minX + fp.w && ny >= minY && ny < minY + fp.h;
     });
 
-  // 4 cardinal grid edges: N(y-1 -> screen top-right NE), E(x+1 -> SE), S(y+1 -> SW), W(x-1 -> NW)
+  // All 8 grid directions: N, E, S, W + NE, SE, SW, NW (supports horizontal, vertical, diagonals & corners)
   const connN = hasWallNeighbor(ex, ey - 1);
   const connE = hasWallNeighbor(ex + 1, ey);
   const connS = hasWallNeighbor(ex, ey + 1);
   const connW = hasWallNeighbor(ex - 1, ey);
+  const connNE = hasWallNeighbor(ex + 1, ey - 1) && !(connN && connE);
+  const connSE = hasWallNeighbor(ex + 1, ey + 1) && !(connS && connE);
+  const connSW = hasWallNeighbor(ex - 1, ey + 1) && !(connS && connW);
+  const connNW = hasWallNeighbor(ex - 1, ey - 1) && !(connN && connW);
 
   const alpha = ent.completed ? 1 : 0.65 + ent.buildProgress * 0.3;
 
@@ -2766,7 +3114,7 @@ function drawProceduralFortification(args: {
     };
   }
 
-  if (ent.moduleId === 'gate') {
+  if (ent.moduleId === 'gate' || ent.moduleId === 'wood_gate') {
     const orientNS = connN || connS || (!connE && !connW);
     const axisDir = orientNS ? { dx: 0, dy: 0.48 } : { dx: 0.48, dy: 0 };
     const pA = gridToScreen(ex - axisDir.dx, ey - axisDir.dy, camera, canvasWidth, canvasHeight);
@@ -2861,124 +3209,422 @@ function drawProceduralFortification(args: {
     };
   }
 
-  // PALISADE or STONE WALL (4-way auto-tiling segments to tile boundary edges)
+  // PALISADE or STONE WALL (Full 8-directional auto-tiling: horizontal, vertical, diagonals & reinforced corners)
   const isStone = ent.moduleId === 'stone_wall';
-  const wallH = (isStone ? 22 + (level - 1) * 3 : 17 + (level - 1) * 2) * z * (ent.completed ? 1 : 0.35 + 0.65 * ent.buildProgress);
-  const dirs: Array<{ active: boolean; dx: number; dy: number }> = [
-    { active: connN, dx: 0, dy: -0.5 },
-    { active: connW, dx: -0.5, dy: 0 },
-    { active: connE, dx: 0.5, dy: 0 },
-    { active: connS, dx: 0, dy: 0.5 },
+  const wallH =
+    (isStone ? 24 + (level - 1) * 3 : 37 + (level - 1) * 2.5) *
+    z *
+    (ent.completed ? 1 : 0.35 + 0.65 * ent.buildProgress);
+
+  // Ordered back-to-front in isometric depth (dx + dy ascending)
+  const backDirs: Array<{ active: boolean; dx: number; dy: number; isDiag: boolean }> = [
+    { active: connNW, dx: -0.5, dy: -0.5, isDiag: true },
+    { active: connN, dx: 0, dy: -0.5, isDiag: false },
+    { active: connW, dx: -0.5, dy: 0, isDiag: false },
+    { active: connNE, dx: 0.5, dy: -0.5, isDiag: true },
+    { active: connSW, dx: -0.5, dy: 0.5, isDiag: true },
   ];
+  const frontDirs: Array<{ active: boolean; dx: number; dy: number; isDiag: boolean }> = [
+    { active: connE, dx: 0.5, dy: 0, isDiag: false },
+    { active: connS, dx: 0, dy: 0.5, isDiag: false },
+    { active: connSE, dx: 0.5, dy: 0.5, isDiag: true },
+  ];
+
+  const activeDirs = [...backDirs, ...frontDirs].filter((d) => d.active);
+  const activeCount = activeDirs.length;
+  // Detect whether this tile forms a corner or junction (not a straight collinear pair)
+  const isStraightPair =
+    activeCount === 2 &&
+    Math.abs(activeDirs[0].dx + activeDirs[1].dx) < 0.01 &&
+    Math.abs(activeDirs[0].dy + activeDirs[1].dy) < 0.01;
+  const isCornerOrJunction = activeCount === 0 || activeCount === 1 || activeCount >= 3 || !isStraightPair;
+
+  // High-resolution painterly Adjarian wooden palisade sprite compositor (all 8 directions + corner log bastions)
+  if (!isStone) {
+    const isoSprite = getPalisadePartSprite('iso');
+    const horizSprite = getPalisadePartSprite('horiz');
+    const vertSprite = getPalisadePartSprite('vert');
+    const postSprite = getPalisadePartSprite('post');
+
+    if (isoSprite && horizSprite && vertSprite && postSprite) {
+      const logH = (37 + (level - 1) * 2.5) * z;
+      const isoW = 36.8 * z;
+      const isoH = logH + 18.4 * z;
+      const isoLeft = cx - isoW / 2;
+      const isoTop = cy + 9.2 * z - isoH;
+
+      const horizW = 68 * z;
+      const horizLeft = cx - horizW / 2;
+      const horizTop = cy + 2.5 * z - logH;
+
+      const vertW = 11.4 * z;
+      const vertSegH = logH + 17.5 * z;
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.globalAlpha = ent.completed ? 1 : 0.72 + ent.buildProgress * 0.25;
+
+      // Continuous flat ground cast shadows (butt caps avoid dark polka-dot overlaps at tile joints)
+      ctx.strokeStyle = 'rgba(16, 22, 10, 0.21)';
+      ctx.lineWidth = Math.max(2, 5.8 * z);
+      ctx.lineCap = 'butt';
+      for (const d of activeDirs) {
+        const edgePt = gridToScreen(ex + d.dx, ey + d.dy, camera, canvasWidth, canvasHeight);
+        ctx.beginPath();
+        ctx.moveTo(cx + 2.5 * z, cy + 2.2 * z);
+        ctx.lineTo(edgePt.sx + 2.5 * z, edgePt.sy + 2.2 * z);
+        ctx.stroke();
+      }
+      if (isCornerOrJunction) {
+        ctx.fillStyle = 'rgba(16, 22, 10, 0.23)';
+        ctx.beginPath();
+        ctx.ellipse(cx + 2.5 * z, cy + 4.5 * z, 12.5 * z, 6.2 * z, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Progressive bottom-up reveal while villagers are raising the palisade
+      if (!ent.completed) {
+        const bottomY = cy + 22 * z;
+        const totalRevealH = logH + 46 * z;
+        const shownH = totalRevealH * Math.max(0.22, ent.buildProgress);
+        ctx.beginPath();
+        ctx.rect(cx - 56 * z, bottomY - shownH, 112 * z, shownH + 8 * z);
+        ctx.clip();
+      }
+
+      const drawIsoSlice = (mirror: boolean, half: 'full' | 'left' | 'right') => {
+        const sw = isoSprite.width;
+        const sh = isoSprite.height;
+        const fracStart = half === 'right' ? 0.44 : 0;
+        const fracSpan = half === 'full' ? 1 : 0.56;
+        ctx.save();
+        ctx.translate(cx, cy);
+        if (mirror) {
+          ctx.scale(-1, 1);
+        }
+        // Subtle vertical shear aligns the sprite's log baseline cleanly to the 2:1 isometric tile slope
+        ctx.transform(1, 0.085, 0, 1, 0, 0);
+        ctx.translate(-cx, -cy);
+        ctx.drawImage(
+          isoSprite.canvas,
+          sw * fracStart,
+          0,
+          sw * fracSpan,
+          sh,
+          isoLeft + isoW * fracStart,
+          isoTop,
+          isoW * fracSpan,
+          isoH,
+        );
+        ctx.restore();
+      };
+
+      const drawHorizSlice = (half: 'full' | 'left' | 'right') => {
+        const sw = horizSprite.width;
+        const sh = horizSprite.height;
+        const fracStart = half === 'right' ? 0.46 : 0;
+        const fracSpan = half === 'full' ? 1 : 0.54;
+        ctx.drawImage(
+          horizSprite.canvas,
+          sw * fracStart,
+          0,
+          sw * fracSpan,
+          sh,
+          horizLeft + horizW * fracStart,
+          horizTop,
+          horizW * fracSpan,
+          logH,
+        );
+      };
+
+      const drawVertHalf = (which: 'nw' | 'se', fromBastion = false) => {
+        if (which === 'se' && fromBastion) {
+          // Anchor the emerging SE vertical wall cleanly at the bastion's front face
+          // so it never slices over the upper bastion's parapet crown.
+          const sw = vertSprite.width;
+          const sh = vertSprite.height;
+          const srcY = sh * 0.24;
+          const srcH = sh * 0.76;
+          const drawH = logH + 10.5 * z;
+          const baseY = cy + 17.5 * z;
+          ctx.drawImage(
+            vertSprite.canvas,
+            0,
+            srcY,
+            sw,
+            srcH,
+            cx - vertW / 2,
+            baseY - drawH,
+            vertW,
+            drawH,
+          );
+          return;
+        }
+        const baseY = which === 'nw' ? cy + 1.5 * z : cy + 17.5 * z;
+        ctx.drawImage(
+          vertSprite.canvas,
+          cx - vertW / 2,
+          baseY - vertSegH,
+          vertW,
+          vertSegH,
+        );
+      };
+
+      if (isStraightPair && connW && connE) {
+        drawIsoSlice(false, 'full');
+      } else if (isStraightPair && connN && connS) {
+        drawIsoSlice(true, 'full');
+      } else if (isStraightPair && connSW && connNE) {
+        drawHorizSlice('full');
+      } else if (isStraightPair && connNW && connSE) {
+        drawVertHalf('nw');
+        drawVertHalf('se');
+      } else {
+        // Back half-segments (strict back-to-front isometric depth order)
+        if (connNW) drawVertHalf('nw');
+        if (connN) drawIsoSlice(true, 'left');
+        if (connW) drawIsoSlice(false, 'left');
+        if (connNE) drawHorizSlice('right');
+        if (connSW) drawHorizSlice('left');
+
+        // Sturdy Adjarian corner/junction/endpoint log bastion post
+        if (isCornerOrJunction) {
+          const postH = logH * 1.24;
+          const postAspect = postSprite.width / Math.max(1, postSprite.height);
+          const postW = postH * postAspect;
+          ctx.drawImage(
+            postSprite.canvas,
+            cx - postW / 2,
+            cy + 8.0 * z - postH,
+            postW,
+            postH,
+          );
+        }
+
+        // Front half-segments (rendered in front of corner bastion)
+        if (connE) drawIsoSlice(false, 'right');
+        if (connS) drawIsoSlice(true, 'right');
+        if (connSE) drawVertHalf('se', isCornerOrJunction);
+      }
+
+      ctx.restore();
+      return {
+        flagX: cx,
+        flagY: cy - logH - 6 * z,
+        topBarY: cy - logH - 12 * z,
+      };
+    }
+  }
 
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  const drawSegment = (x1: number, y1: number, x2: number, y2: number) => {
+  const drawSegment = (x1: number, y1: number, x2: number, y2: number, isDiag: boolean) => {
+    const segLen = Math.hypot(x2 - x1, y2 - y1);
+    if (segLen < 0.5) return;
+
+    // Ground cast shadow under wall segment
+    ctx.strokeStyle = 'rgba(18, 22, 12, 0.28)';
+    ctx.lineWidth = Math.max(2, (isStone ? 8.5 : 5.5) * z);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x1 + 2.5 * z, y1 + 2.2 * z);
+    ctx.lineTo(x2 + 2.5 * z, y2 + 2.2 * z);
+    ctx.stroke();
+
     if (isStone) {
-      const halfThick = 5.2 * z;
-      // Stone curtain wall slab
-      ctx.fillStyle = Math.abs(x2 - x1) > 0 && (x2 - x1) * (y2 - y1) >= 0 ? '#9D9384' : '#C6BDB0';
-      ctx.strokeStyle = '#2E2820';
-      ctx.lineWidth = Math.max(0.8, 1.0 * z);
+      const halfThick = 5.0 * z;
+      // Warm sunlit vs shaded river-stone face according to screen-space slope
+      const sunlit = x2 - x1 >= 0 ? y2 - y1 <= 0 : y2 - y1 >= 0;
+      const bodyFill = sunlit ? '#C4B9A6' : '#9B907E';
+      const courseStroke = sunlit ? 'rgba(92, 82, 68, 0.42)' : 'rgba(54, 47, 38, 0.48)';
+
+      ctx.fillStyle = bodyFill;
+      ctx.strokeStyle = '#2E271E';
+      ctx.lineWidth = Math.max(0.85, 1.05 * z);
       ctx.beginPath();
-      ctx.moveTo(x1, y1 + halfThick * 0.45);
-      ctx.lineTo(x2, y2 + halfThick * 0.45);
+      ctx.moveTo(x1, y1 + halfThick * 0.48);
+      ctx.lineTo(x2, y2 + halfThick * 0.48);
       ctx.lineTo(x2, y2 - wallH);
       ctx.lineTo(x1, y1 - wallH);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      // Top parapet cap & merlons
-      ctx.fillStyle = '#DED6C7';
+      // Horizontal ashlar stone masonry courses
+      ctx.strokeStyle = courseStroke;
+      ctx.lineWidth = Math.max(0.6, 0.8 * z);
+      for (const frac of [0.33, 0.66]) {
+        ctx.beginPath();
+        ctx.moveTo(x1, y1 - wallH * frac);
+        ctx.lineTo(x2, y2 - wallH * frac);
+        ctx.stroke();
+      }
+
+      // Top parapet walk & carved stone coping
+      ctx.fillStyle = '#E2D9C9';
+      ctx.strokeStyle = '#332C22';
+      ctx.lineWidth = Math.max(0.8, 0.95 * z);
       ctx.beginPath();
       ctx.moveTo(x1, y1 - wallH);
       ctx.lineTo(x2, y2 - wallH);
-      ctx.lineTo(x2, y2 - wallH - 3.5 * z);
-      ctx.lineTo(x1, y1 - wallH - 3.5 * z);
+      ctx.lineTo(x2, y2 - wallH - 3.6 * z);
+      ctx.lineTo(x1, y1 - wallH - 3.6 * z);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-    } else {
-      // Wooden palisade row of 4 sharpened timber stakes + horizontal crossbeam
-      const stakes = 4;
-      for (let i = 0; i <= stakes; i++) {
-        const t = i / stakes;
-        const sx = x1 + (x2 - x1) * t;
-        const sy = y1 + (y2 - y1) * t;
-        ctx.fillStyle = i % 2 === 0 ? '#8B5A2B' : '#734720';
-        ctx.strokeStyle = '#3B210E';
-        ctx.lineWidth = Math.max(0.75, 0.9 * z);
+
+      // Crenellation merlons along the top
+      const merlons = isDiag && segLen > 24 * z ? 3 : 2;
+      for (let i = 0; i < merlons; i++) {
+        const t0 = (i + 0.14) / merlons;
+        const t1 = (i + 0.66) / merlons;
+        const mx0 = x1 + (x2 - x1) * t0;
+        const my0 = y1 + (y2 - y1) * t0;
+        const mx1 = x1 + (x2 - x1) * t1;
+        const my1 = y1 + (y2 - y1) * t1;
+        ctx.fillStyle = sunlit ? '#D9CFC0' : '#B5AA98';
         ctx.beginPath();
-        ctx.moveTo(sx - 2.3 * z, sy);
-        ctx.lineTo(sx - 2.3 * z, sy - wallH + 3.5 * z);
-        ctx.lineTo(sx, sy - wallH - 2 * z);
-        ctx.lineTo(sx + 2.3 * z, sy - wallH + 3.5 * z);
-        ctx.lineTo(sx + 2.3 * z, sy);
+        ctx.moveTo(mx0, my0 - wallH - 3.2 * z);
+        ctx.lineTo(mx1, my1 - wallH - 3.2 * z);
+        ctx.lineTo(mx1, my1 - wallH - 6.8 * z);
+        ctx.lineTo(mx0, my0 - wallH - 6.8 * z);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
       }
-      ctx.strokeStyle = '#A66D38';
-      ctx.lineWidth = Math.max(1.2, 2.0 * z);
-      ctx.beginPath();
-      ctx.moveTo(x1, y1 - wallH * 0.55);
-      ctx.lineTo(x2, y2 - wallH * 0.55);
-      ctx.stroke();
+    } else {
+      // Adjarian sharpened chestnut palisade: dense stakes sorted back-to-front + double lashed crossbeams
+      const stakes = Math.max(4, Math.min(7, Math.round(segLen / Math.max(4, 6.2 * z))));
+      // Order stakes from higher screen Y (back) to lower screen Y (front)
+      const reverseStakes = y2 < y1;
+      for (let step = 0; step <= stakes; step++) {
+        const i = reverseStakes ? stakes - step : step;
+        const t = i / stakes;
+        const sx = x1 + (x2 - x1) * t;
+        const sy = y1 + (y2 - y1) * t;
+        const hJitter = ((i * 7 + ex * 3 + ey * 5) % 3 - 1) * 1.1 * z;
+        const sh = wallH + hJitter;
+        const sw = 2.45 * z;
+
+        // Left sunlit half & right shaded half of timber log
+        ctx.fillStyle = i % 2 === 0 ? '#915E30' : '#7B4D24';
+        ctx.strokeStyle = '#361E0C';
+        ctx.lineWidth = Math.max(0.7, 0.85 * z);
+        ctx.beginPath();
+        ctx.moveTo(sx - sw, sy + 1 * z);
+        ctx.lineTo(sx - sw, sy - sh + 4.2 * z);
+        ctx.lineTo(sx, sy - sh - 2.2 * z);
+        ctx.lineTo(sx + sw, sy - sh + 4.2 * z);
+        ctx.lineTo(sx + sw, sy + 1 * z);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Sunlit sharpened bevel highlight on tip
+        ctx.fillStyle = '#C9955A';
+        ctx.beginPath();
+        ctx.moveTo(sx - sw * 0.72, sy - sh + 4.0 * z);
+        ctx.lineTo(sx, sy - sh - 1.9 * z);
+        ctx.lineTo(sx + sw * 0.25, sy - sh + 3.6 * z);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Double horizontal lashed timber rails
+      for (const railFrac of [0.32, 0.64]) {
+        ctx.strokeStyle = '#4A2B12';
+        ctx.lineWidth = Math.max(1.8, 2.8 * z);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1 - wallH * railFrac);
+        ctx.lineTo(x2, y2 - wallH * railFrac);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#B2773D';
+        ctx.lineWidth = Math.max(1.0, 1.5 * z);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1 - wallH * railFrac - 0.5 * z);
+        ctx.lineTo(x2, y2 - wallH * railFrac - 0.5 * z);
+        ctx.stroke();
+      }
     }
   };
-
-  // Render back edges first (N, W), then center post, then front edges (E, S)
-  const backDirs = dirs.slice(0, 2);
-  const frontDirs = dirs.slice(2, 4);
 
   for (const d of backDirs) {
     if (!d.active) continue;
     const edgePt = gridToScreen(ex + d.dx, ey + d.dy, camera, canvasWidth, canvasHeight);
-    drawSegment(cx, cy, edgePt.sx, edgePt.sy);
+    drawSegment(cx, cy, edgePt.sx, edgePt.sy, d.isDiag);
   }
 
-  // Central corner/post anchor (always drawn; if isolated 1x1, draw full tile span post)
-  const hasAnyConn = connN || connE || connS || connW;
+  // Central pier / reinforced corner bastion (larger & detailed on corners, endpoints, and T/X junctions)
   if (isStone) {
-    const pw = hasAnyConn ? 7.5 * z : 11 * z;
-    const ph = wallH + 2 * z;
-    ctx.fillStyle = '#C9C0B1';
-    ctx.strokeStyle = '#2E2820';
-    ctx.lineWidth = Math.max(0.9, 1.0 * z);
-    ctx.fillRect(cx - pw, cy - ph, pw, ph + 2 * z);
-    ctx.strokeRect(cx - pw, cy - ph, pw, ph + 2 * z);
-    ctx.fillStyle = '#92887A';
-    ctx.fillRect(cx, cy - ph, pw, ph + 2 * z);
-    ctx.strokeRect(cx, cy - ph, pw, ph + 2 * z);
-    ctx.fillStyle = '#E5DDD0';
-    ctx.fillRect(cx - pw * 1.05, cy - ph - 3.5 * z, pw * 2.1, 4 * z);
-    ctx.strokeRect(cx - pw * 1.05, cy - ph - 3.5 * z, pw * 2.1, 4 * z);
-    // Diplomatic color stripe
+    const pw = isCornerOrJunction ? 8.8 * z : 6.4 * z;
+    const ph = wallH + (isCornerOrJunction ? 4.2 * z : 2.0 * z);
+    // Corner ground shadow
+    ctx.fillStyle = 'rgba(18, 22, 12, 0.30)';
+    ctx.beginPath();
+    ctx.ellipse(cx + 3 * z, cy + 3 * z, pw * 1.25, pw * 0.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#CEC5B5';
+    ctx.strokeStyle = '#2E271E';
+    ctx.lineWidth = Math.max(0.9, 1.05 * z);
+    ctx.fillRect(cx - pw, cy - ph, pw, ph + 2.5 * z);
+    ctx.strokeRect(cx - pw, cy - ph, pw, ph + 2.5 * z);
+
+    ctx.fillStyle = '#978C7B';
+    ctx.fillRect(cx, cy - ph, pw, ph + 2.5 * z);
+    ctx.strokeRect(cx, cy - ph, pw, ph + 2.5 * z);
+
+    // Stepped stone corner cap + warm Adjarian terracotta accent on corners
+    ctx.fillStyle = isCornerOrJunction ? '#A84B2A' : '#E5DDD0';
+    ctx.fillRect(cx - pw * 1.1, cy - ph - 3.8 * z, pw * 2.2, 4.2 * z);
+    ctx.strokeRect(cx - pw * 1.1, cy - ph - 3.8 * z, pw * 2.2, 4.2 * z);
+
+    // Diplomatic color shield stripe
     ctx.fillStyle = dipColor;
-    ctx.fillRect(cx - 2.5 * z, cy - ph + 3 * z, 5 * z, 3 * z);
+    ctx.fillRect(cx - 2.6 * z, cy - ph + 3.2 * z, 5.2 * z, 3.2 * z);
   } else {
-    if (!hasAnyConn) {
+    if (activeCount === 0) {
       // Isolated palisade segment looks like a short stockade barrier
-      const pL = gridToScreen(ex - 0.35, ey + 0.35, camera, canvasWidth, canvasHeight);
-      const pR = gridToScreen(ex + 0.35, ey - 0.35, camera, canvasWidth, canvasHeight);
-      drawSegment(pL.sx, pL.sy, pR.sx, pR.sy);
-    } else {
-      ctx.fillStyle = '#6D411E';
-      ctx.strokeStyle = '#3B210E';
-      ctx.lineWidth = Math.max(0.9, 1.0 * z);
-      ctx.fillRect(cx - 3.6 * z, cy - wallH - 3 * z, 7.2 * z, wallH + 4 * z);
-      ctx.strokeRect(cx - 3.6 * z, cy - wallH - 3 * z, 7.2 * z, wallH + 4 * z);
+      const pL = gridToScreen(ex - 0.38, ey + 0.38, camera, canvasWidth, canvasHeight);
+      const pR = gridToScreen(ex + 0.38, ey - 0.38, camera, canvasWidth, canvasHeight);
+      drawSegment(pL.sx, pL.sy, pR.sx, pR.sy, true);
+    } else if (isCornerOrJunction) {
+      // Reinforced corner timber post with pointed cap & rope lashing
+      const pw = 4.4 * z;
+      const ph = wallH + 4.0 * z;
+      ctx.fillStyle = '#6E411C';
+      ctx.strokeStyle = '#321B0A';
+      ctx.lineWidth = Math.max(0.9, 1.05 * z);
+      ctx.beginPath();
+      ctx.moveTo(cx - pw, cy + 1.5 * z);
+      ctx.lineTo(cx - pw, cy - ph + 3.5 * z);
+      ctx.lineTo(cx, cy - ph - 2.5 * z);
+      ctx.lineTo(cx + pw, cy - ph + 3.5 * z);
+      ctx.lineTo(cx + pw, cy + 1.5 * z);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Iron / rope lashing band + diplomatic marker
+      ctx.fillStyle = '#C8A878';
+      ctx.fillRect(cx - pw, cy - wallH * 0.66, pw * 2, 2.2 * z);
       ctx.fillStyle = dipColor;
-      ctx.fillRect(cx - 2 * z, cy - wallH, 4 * z, 3 * z);
+      ctx.fillRect(cx - 2.3 * z, cy - wallH * 0.85, 4.6 * z, 3.0 * z);
+    } else {
+      ctx.fillStyle = '#734520';
+      ctx.strokeStyle = '#361E0C';
+      ctx.lineWidth = Math.max(0.85, 0.95 * z);
+      ctx.fillRect(cx - 3.0 * z, cy - wallH - 1.5 * z, 6.0 * z, wallH + 2.5 * z);
+      ctx.strokeRect(cx - 3.0 * z, cy - wallH - 1.5 * z, 6.0 * z, wallH + 2.5 * z);
     }
   }
 
   for (const d of frontDirs) {
     if (!d.active) continue;
     const edgePt = gridToScreen(ex + d.dx, ey + d.dy, camera, canvasWidth, canvasHeight);
-    drawSegment(cx, cy, edgePt.sx, edgePt.sy);
+    drawSegment(cx, cy, edgePt.sx, edgePt.sy, d.isDiag);
   }
 
   ctx.restore();
@@ -2997,6 +3643,7 @@ function drawProceduralCannon(
   dipColor: string,
   dir8: SpriteDirection8,
   cooldown: number,
+  variant: string = 'cannon',
 ): void {
   const dirAngleMap: Record<SpriteDirection8, number> = {
     e: 0,
@@ -3010,16 +3657,20 @@ function drawProceduralCannon(
   };
   const angle = dirAngleMap[dir8] ?? 0;
   const recoil = cooldown > 1.8 ? -2.8 * s : 0;
+  const isOrgan = variant === 'multi_barrel_organ';
+  const isBombard = variant === 'siege_bombard';
+  const scaleMult = isBombard ? 1.24 : 1.0;
 
   ctx.save();
   ctx.translate(cx, uy - 2.5 * s);
+  ctx.scale(scaleMult, scaleMult);
 
   // Stacked cannonballs near rear wheel
-  ctx.fillStyle = '#334155';
+  ctx.fillStyle = isBombard ? '#1E293B' : '#334155';
   ctx.beginPath();
-  ctx.arc(-7 * s, 3 * s, 1.7 * s, 0, Math.PI * 2);
-  ctx.arc(-4.2 * s, 3 * s, 1.7 * s, 0, Math.PI * 2);
-  ctx.arc(-5.6 * s, 0.8 * s, 1.7 * s, 0, Math.PI * 2);
+  ctx.arc(-7 * s, 3 * s, (isBombard ? 2.1 : 1.7) * s, 0, Math.PI * 2);
+  ctx.arc(-4.2 * s, 3 * s, (isBombard ? 2.1 : 1.7) * s, 0, Math.PI * 2);
+  ctx.arc(-5.6 * s, 0.8 * s, (isBombard ? 2.1 : 1.7) * s, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.rotate(angle * 0.45);
@@ -3028,44 +3679,79 @@ function drawProceduralCannon(
   ctx.translate(recoil, 0);
 
   // Oak gun carriage trail
-  ctx.fillStyle = '#7C4A21';
+  ctx.fillStyle = isBombard ? '#5C3416' : '#7C4A21';
   ctx.strokeStyle = '#3B210E';
   ctx.lineWidth = Math.max(0.8, 1.0 * s);
   ctx.beginPath();
   ctx.moveTo(-11 * s, 3.2 * s);
-  ctx.lineTo(4 * s, -2 * s);
-  ctx.lineTo(5 * s, 1.2 * s);
-  ctx.lineTo(-9.5 * s, 4.5 * s);
+  ctx.lineTo(4.5 * s, -2 * s);
+  ctx.lineTo(5.5 * s, 1.6 * s);
+  ctx.lineTo(-9.5 * s, 4.8 * s);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Heavy cast-bronze cannon barrel
-  const grad = ctx.createLinearGradient(0, -6 * s, 0, 1 * s);
-  grad.addColorStop(0, '#FCE79C');
-  grad.addColorStop(0.5, '#C89B3C');
-  grad.addColorStop(1, '#785318');
-  ctx.fillStyle = grad;
-  ctx.strokeStyle = '#4A310B';
-  ctx.beginPath();
-  ctx.moveTo(-4 * s, -5.2 * s);
-  ctx.lineTo(13 * s, -4.4 * s);
-  ctx.lineTo(13 * s, -1.0 * s);
-  ctx.lineTo(-4 * s, -0.4 * s);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  if (isOrgan) {
+    // 4-barrel Ribauldequin multi-barrel bronze volley gun
+    for (let i = 0; i < 4; i++) {
+      const yOff = (-6.2 + i * 1.9) * s;
+      ctx.fillStyle = i % 2 === 0 ? '#EAB308' : '#CA8A04';
+      ctx.strokeStyle = '#4A310B';
+      ctx.lineWidth = Math.max(0.6, 0.8 * s);
+      ctx.fillRect(-3.5 * s, yOff, 15.5 * s, 1.5 * s);
+      ctx.strokeRect(-3.5 * s, yOff, 15.5 * s, 1.5 * s);
+    }
+    ctx.fillStyle = '#7C4A21';
+    ctx.fillRect(3 * s, -6.8 * s, 2.5 * s, 8.2 * s);
+  } else if (isBombard) {
+    // Colossal dark-iron Siege Bombard barrel with iron reinforcing hoops
+    const grad = ctx.createLinearGradient(0, -8 * s, 0, 1.5 * s);
+    grad.addColorStop(0, '#94A3B8');
+    grad.addColorStop(0.45, '#334155');
+    grad.addColorStop(1, '#0F172A');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#020617';
+    ctx.beginPath();
+    ctx.moveTo(-5.5 * s, -7.2 * s);
+    ctx.lineTo(13.5 * s, -6.4 * s);
+    ctx.lineTo(13.5 * s, -0.4 * s);
+    ctx.lineTo(-5.5 * s, 0.4 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Reinforcing iron bands
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fillRect(-1.5 * s, -7.2 * s, 1.8 * s, 7.6 * s);
+    ctx.fillRect(4.5 * s, -6.9 * s, 1.8 * s, 7.0 * s);
+    ctx.fillRect(11.2 * s, -6.8 * s, 2.6 * s, 6.8 * s);
+  } else {
+    // Heavy cast-bronze cannon barrel
+    const grad = ctx.createLinearGradient(0, -6 * s, 0, 1 * s);
+    grad.addColorStop(0, '#FCE79C');
+    grad.addColorStop(0.5, '#C89B3C');
+    grad.addColorStop(1, '#785318');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#4A310B';
+    ctx.beginPath();
+    ctx.moveTo(-4 * s, -5.2 * s);
+    ctx.lineTo(13 * s, -4.4 * s);
+    ctx.lineTo(13 * s, -1.0 * s);
+    ctx.lineTo(-4 * s, -0.4 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
 
-  // Muzzle swell ring & cascabel knob
-  ctx.fillStyle = '#EAB308';
-  ctx.fillRect(11.5 * s, -5.0 * s, 2.3 * s, 4.6 * s);
-  ctx.beginPath();
-  ctx.arc(-5.2 * s, -2.8 * s, 1.5 * s, 0, Math.PI * 2);
-  ctx.fill();
+    // Muzzle swell ring & cascabel knob
+    ctx.fillStyle = '#EAB308';
+    ctx.fillRect(11.5 * s, -5.0 * s, 2.3 * s, 4.6 * s);
+    ctx.beginPath();
+    ctx.arc(-5.2 * s, -2.8 * s, 1.5 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // Spoked oak wheel with iron rim & diplomatic hubcap
   ctx.fillStyle = '#1C1610';
-  ctx.strokeStyle = '#A66D38';
+  ctx.strokeStyle = isBombard ? '#94A3B8' : '#A66D38';
   ctx.lineWidth = Math.max(1.2, 1.8 * s);
   ctx.beginPath();
   ctx.arc(1.5 * s, 0.8 * s, 5.2 * s, 0, Math.PI * 2);
@@ -3084,4 +3770,185 @@ function drawProceduralCannon(
   ctx.fill();
 
   ctx.restore();
+}
+
+function renderLineBlueprint(
+  ctx: CanvasRenderingContext2D,
+  camera: CameraState,
+  width: number,
+  height: number,
+  z: number,
+  nowSec: number,
+  hoverTile: { x: number; y: number } | null,
+  preview: {
+    mode: 'road' | 'wall';
+    targetId: string;
+    startTile: { x: number; y: number } | null;
+    endTile?: { x: number; y: number } | null;
+    plan: LineBlueprintPlan | null;
+    label: string;
+  },
+): void {
+  const halfW = (ISO_TILE_W * z) / 2;
+  const halfH = (ISO_TILE_H * z) / 2;
+
+  const drawDiamond = (
+    gx: number,
+    gy: number,
+    fill: string,
+    stroke: string,
+    glyph?: '✓' | '✕' | 'A' | 'B',
+    hatched?: boolean,
+  ) => {
+    const p = gridToScreen(gx, gy, camera, width, height);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(p.sx, p.sy - halfH);
+    ctx.lineTo(p.sx + halfW, p.sy);
+    ctx.lineTo(p.sx, p.sy + halfH);
+    ctx.lineTo(p.sx - halfW, p.sy);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (hatched) {
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(254, 202, 202, 0.45)';
+      ctx.lineWidth = Math.max(1, 1.3 * z);
+      for (let d = -halfW; d <= halfW; d += Math.max(5, 7 * z)) {
+        ctx.beginPath();
+        ctx.moveTo(p.sx + d - halfH, p.sy - halfH);
+        ctx.lineTo(p.sx + d + halfH, p.sy + halfH);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(p.sx, p.sy - halfH);
+      ctx.lineTo(p.sx + halfW, p.sy);
+      ctx.lineTo(p.sx, p.sy + halfH);
+      ctx.lineTo(p.sx - halfW, p.sy);
+      ctx.closePath();
+    }
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = Math.max(1.4, 2.0 * z);
+    ctx.stroke();
+
+    if (glyph && z >= 0.45) {
+      ctx.font = `700 ${Math.max(9, Math.round(11 * z))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle =
+        glyph === '✕'
+          ? '#FEE2E2'
+          : glyph === 'A' || glyph === 'B'
+            ? '#FEF3C7'
+            : '#DCFCE7';
+      ctx.fillText(glyph, p.sx, p.sy);
+    }
+    ctx.restore();
+  };
+
+  // Phase 1: waiting for Start tile (1st click)
+  if (!preview.startTile) {
+    if (hoverTile) {
+      const pulse = 0.28 + Math.sin(nowSec * 6) * 0.08;
+      drawDiamond(
+        hoverTile.x,
+        hoverTile.y,
+        `rgba(245, 198, 72, ${pulse.toFixed(2)})`,
+        '#F5C648',
+        'A',
+      );
+    }
+    return;
+  }
+
+  // Phase 2: Start tile pinned -> render A* path with GREEN affordable prefix & RED unaffordable tail
+  const plan = preview.plan;
+  if (!plan || plan.tiles.length === 0) {
+    drawDiamond(
+      preview.startTile.x,
+      preview.startTile.y,
+      'rgba(239, 68, 68, 0.35)',
+      '#EF4444',
+      '✕',
+      true,
+    );
+    return;
+  }
+
+  for (const step of plan.tiles) {
+    if (step.alreadySatisfied) {
+      drawDiamond(
+        step.x,
+        step.y,
+        'rgba(148, 163, 184, 0.22)',
+        'rgba(203, 213, 225, 0.65)',
+      );
+    } else if (step.affordable) {
+      drawDiamond(
+        step.x,
+        step.y,
+        preview.mode === 'wall'
+          ? 'rgba(34, 197, 94, 0.42)'
+          : 'rgba(34, 197, 94, 0.34)',
+        '#4ADE80',
+        '✓',
+      );
+    } else {
+      drawDiamond(
+        step.x,
+        step.y,
+        'rgba(239, 68, 68, 0.38)',
+        '#F87171',
+        '✕',
+        true,
+      );
+    }
+  }
+
+  // Connecting tactical dashed centerline along A* path
+  if (plan.tiles.length >= 2) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
+    ctx.lineWidth = Math.max(1.5, 2.2 * z);
+    ctx.setLineDash([6 * z, 4 * z]);
+    ctx.lineDashOffset = -nowSec * 18 * z;
+    ctx.beginPath();
+    plan.tiles.forEach((pt, idx) => {
+      const sp = gridToScreen(pt.x, pt.y, camera, width, height);
+      if (idx === 0) ctx.moveTo(sp.sx, sp.sy);
+      else ctx.lineTo(sp.sx, sp.sy);
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Emphasize Start (A) and End (B) pins
+  const startPt = plan.tiles[0];
+  const endPt = plan.tiles[plan.tiles.length - 1];
+  const drawPin = (gx: number, gy: number, letter: string, bg: string) => {
+    const p = gridToScreen(gx, gy, camera, width, height);
+    ctx.save();
+    ctx.fillStyle = bg;
+    ctx.strokeStyle = '#181410';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(p.sx, p.sy - halfH * 0.75, Math.max(8, 9 * z), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#181410';
+    ctx.font = `800 ${Math.max(9, Math.round(10 * z))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(letter, p.sx, p.sy - halfH * 0.75 + 0.5);
+    ctx.restore();
+  };
+  drawPin(startPt.x, startPt.y, 'A', '#F5C648');
+  if (preview.endTile || endPt.x !== startPt.x || endPt.y !== startPt.y) {
+    drawPin(
+      endPt.x,
+      endPt.y,
+      'B',
+      preview.endTile ? (endPt.affordable ? '#22C55E' : '#EF4444') : endPt.affordable ? '#86EFAC' : '#FCA5A5',
+    );
+  }
 }

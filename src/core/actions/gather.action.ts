@@ -156,10 +156,18 @@ export const researchedGatherTechCalculator: CalculatorModule<
       'gather_speed_percent',
       ctx.params,
     );
-    if (ctx.source === 'farm') {
+    const resId = resolveGatherResourceId(ctx);
+    if (ctx.source === 'farm' || resId === 'food') {
       pct += getTechBonusTotal(
         ctx.researchedTechs,
         'farm_gather_percent',
+        ctx.params,
+      );
+    }
+    if (resId === 'stone') {
+      pct += getTechBonusTotal(
+        ctx.researchedTechs,
+        'stone_gather_percent',
         ctx.params,
       );
     }

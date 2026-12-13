@@ -16,6 +16,7 @@ import {
   Lock,
 } from 'lucide-react';
 import {
+  BridgeMaterial,
   BuildingUpgradeLevelParam,
   GameParameters,
   PermanentMapElement,
@@ -33,6 +34,7 @@ import {
 } from '../core/types.ts';
 import { EntityRegistry } from '../core/registry/entityRegistry.ts';
 import {
+  DEFAULT_BRIDGE_CONSTRUCTION,
   DEFAULT_ROAD_CONSTRUCTION,
   TECH_EFFECT_LABELS,
   UPGRADE_EFFECT_LABELS,
@@ -847,7 +849,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
           : step.sub === 'terrain'
             ? 'რელიეფი და კლასტერები'
             : step.sub === 'roads'
-              ? 'გზების მშენებლობა'
+              ? 'გზები და ხიდები'
               : 'საბადოები და ფერმა';
       case 'resources_list':
         return 'რესურსები';
@@ -1111,8 +1113,8 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
         },
         {
           sub: 'roads',
-          title: 'გზების მშენებლობა (ფასი და დრო)',
-          subtitle: 'გრუნტი, ქვაფენილი და სამეფო გზის რესურსები',
+          title: 'გზები და ხიდები (ფასი, დრო, HP)',
+          subtitle: 'სოფლის, ფილაქნის, სამეფო გზები და ხის/ქვის ხიდები',
         },
       ];
       return (
@@ -2536,42 +2538,42 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   currentMobileStep.sub === 'roads'
                     ? 'block'
                     : 'hidden md:block'
-                } md:border-t md:border-[#DAC8A8]/12 md:pt-5 space-y-4`}
+                } md:border-t md:border-[#DAC8A8]/12 md:pt-5 space-y-6`}
               >
-                <div>
-                  <div className="text-xs font-semibold text-[#C89B3C]">
-                    გზების მშენებლობა (ფასები და დრო)
+                <div className="space-y-4">
+                  <div>
+                    <div className="text-xs font-semibold text-[#C89B3C]">
+                      გზების მშენებლობა (3 დონე · ფასი, დრო, HP, სიჩქარე)
+                    </div>
+                    <div className="text-[11px] text-[#8E8270] mt-0.5">
+                      განსაზღვრავს გლეხების მიერ სოფლის, ფილაქნის და სამეფო გზის აშენების ღირებულებას, გამძლეობასა და სიჩქარის ბონუსს.
+                    </div>
                   </div>
-                  <div className="text-[11px] text-[#8E8270] mt-0.5">
-                    განსაზღვრავს გლეხების მიერ გრუნტის, ქვაფენილის და სამეფო გზის აშენების ღირებულებასა და ხანგრძლივობას.
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-1 gap-4">
-                  {(
-                    [
-                      { id: 'road_dirt', title: '1. გრუნტის გზა' },
-                      { id: 'road_cobble', title: '2. ქვაფენილი' },
-                      { id: 'road_royal', title: '3. სამეფო შარაგზა' },
-                    ] as Array<{ id: RoadTerrainType; title: string }>
-                  ).map(({ id, title }) => {
-                    const rc =
-                      draft.roadConstruction?.[id] ??
-                      DEFAULT_ROAD_CONSTRUCTION[id];
-                    return (
-                      <div
-                        key={id}
-                        className="p-3 rounded border border-[#DAC8A8]/12 bg-[#16130F] space-y-2.5"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-[#F2E9D8]">
+                  <div className="grid grid-cols-1 gap-4">
+                    {(
+                      [
+                        { id: 'road_dirt', title: '1. სოფლის (გრუნტის) გზა' },
+                        { id: 'road_cobble', title: '2. ფილაქნის გზა' },
+                        { id: 'road_royal', title: '3. სამეფო შარაგზა' },
+                      ] as Array<{ id: RoadTerrainType; title: string }>
+                    ).map(({ id, title }) => {
+                      const rc =
+                        draft.roadConstruction?.[id] ??
+                        DEFAULT_ROAD_CONSTRUCTION[id];
+                      return (
+                        <div
+                          key={id}
+                          className="p-3 rounded border border-[#DAC8A8]/12 bg-[#16130F] space-y-2.5"
+                        >
+                          <div className="text-xs font-semibold text-[#F2E9D8]">
                             {title}
-                          </span>
-                          <div className="w-40">
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                             <NumberField
                               label="მშენებლობის დრო (წმ)"
                               value={rc.buildTimeSec}
-                              min={1}
+                              min={0.5}
                               max={120}
                               step={0.5}
                               onChange={(v) =>
@@ -2586,15 +2588,10 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                 })
                               }
                             />
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
-                          {RESOURCE_IDS.map((rid) => (
                             <NumberField
-                              key={rid}
-                              label={draft.resources[rid].name}
-                              value={rc.cost[rid] ?? 0}
-                              min={0}
+                              label="გამძლეობა (HP)"
+                              value={rc.hp ?? DEFAULT_ROAD_CONSTRUCTION[id].hp ?? 150}
+                              min={50}
                               max={5000}
                               onChange={(v) =>
                                 updateDraft((d) => {
@@ -2603,16 +2600,195 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                     JSON.parse(
                                       JSON.stringify(DEFAULT_ROAD_CONSTRUCTION),
                                     );
-                                  rcMap[id].cost[rid] = v;
+                                  rcMap[id].hp = v;
                                   d.roadConstruction = rcMap;
                                 })
                               }
                             />
-                          ))}
+                            <NumberField
+                              label="სიჩქარის ბონუსი (%)"
+                              value={
+                                rc.speedBonusPercent ??
+                                draft.terrain[id]?.speedModifierPercent ??
+                                DEFAULT_ROAD_CONSTRUCTION[id].speedBonusPercent ??
+                                25
+                              }
+                              min={0}
+                              max={300}
+                              onChange={(v) =>
+                                updateDraft((d) => {
+                                  const rcMap =
+                                    d.roadConstruction ??
+                                    JSON.parse(
+                                      JSON.stringify(DEFAULT_ROAD_CONSTRUCTION),
+                                    );
+                                  rcMap[id].speedBonusPercent = v;
+                                  d.roadConstruction = rcMap;
+                                  if (d.terrain[id]) {
+                                    d.terrain[id].speedModifierPercent = v;
+                                  }
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+                            {RESOURCE_IDS.map((rid) => (
+                              <NumberField
+                                key={rid}
+                                label={draft.resources[rid].name}
+                                value={rc.cost[rid] ?? 0}
+                                min={0}
+                                max={5000}
+                                onChange={(v) =>
+                                  updateDraft((d) => {
+                                    const rcMap =
+                                      d.roadConstruction ??
+                                      JSON.parse(
+                                        JSON.stringify(DEFAULT_ROAD_CONSTRUCTION),
+                                      );
+                                    rcMap[id].cost[rid] = v;
+                                    d.roadConstruction = rcMap;
+                                  })
+                                }
+                              />
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Bridges (Wood & Stone) */}
+                <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-4">
+                  <div>
+                    <div className="text-xs font-semibold text-[#C89B3C]">
+                      ხიდების მშენებლობა (ხის და ქვის ხიდი · უჯრაზე)
+                    </div>
+                    <div className="text-[11px] text-[#8E8270] mt-0.5">
+                      ხის ხიდი აფერხებს მძიმე არტილერიას, ხოლო ქვის ხიდი იძლევა სიჩქარის ბონუსს და ატარებს მძიმე ქვემეხებს.
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4">
+                    {(
+                      [
+                        { id: 'wood', title: '1. ხის ხიდი' },
+                        { id: 'stone', title: '2. ქვის თაღოვანი ხიდი' },
+                      ] as Array<{ id: BridgeMaterial; title: string }>
+                    ).map(({ id, title }) => {
+                      const bc =
+                        draft.bridgeConstruction?.[id] ??
+                        DEFAULT_BRIDGE_CONSTRUCTION[id];
+                      return (
+                        <div
+                          key={id}
+                          className="p-3 rounded border border-[#DAC8A8]/12 bg-[#16130F] space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-[#F2E9D8]">
+                              {title}
+                            </span>
+                            <label className="inline-flex items-center gap-2 min-h-[44px] md:min-h-0 text-xs text-[#D6C9B4] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(bc.blocksHeavyArtillery)}
+                                onChange={(e) =>
+                                  updateDraft((d) => {
+                                    const bcMap =
+                                      d.bridgeConstruction ??
+                                      JSON.parse(
+                                        JSON.stringify(DEFAULT_BRIDGE_CONSTRUCTION),
+                                      );
+                                    bcMap[id].blocksHeavyArtillery = e.target.checked;
+                                    d.bridgeConstruction = bcMap;
+                                  })
+                                }
+                                className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                              />
+                              <span>მძიმე არტილერიას ბლოკავს</span>
+                            </label>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <NumberField
+                              label="დრო უჯრაზე (წმ)"
+                              value={bc.buildTimePerTileSec}
+                              min={0.5}
+                              max={120}
+                              step={0.5}
+                              onChange={(v) =>
+                                updateDraft((d) => {
+                                  const bcMap =
+                                    d.bridgeConstruction ??
+                                    JSON.parse(
+                                      JSON.stringify(DEFAULT_BRIDGE_CONSTRUCTION),
+                                    );
+                                  bcMap[id].buildTimePerTileSec = v;
+                                  d.bridgeConstruction = bcMap;
+                                })
+                              }
+                            />
+                            <NumberField
+                              label="გამძლეობა უჯრაზე (HP)"
+                              value={bc.hpPerTile}
+                              min={50}
+                              max={5000}
+                              onChange={(v) =>
+                                updateDraft((d) => {
+                                  const bcMap =
+                                    d.bridgeConstruction ??
+                                    JSON.parse(
+                                      JSON.stringify(DEFAULT_BRIDGE_CONSTRUCTION),
+                                    );
+                                  bcMap[id].hpPerTile = v;
+                                  d.bridgeConstruction = bcMap;
+                                })
+                              }
+                            />
+                            <NumberField
+                              label="სიჩქარის ბონუსი (%)"
+                              value={bc.speedBonusPercent}
+                              min={0}
+                              max={200}
+                              onChange={(v) =>
+                                updateDraft((d) => {
+                                  const bcMap =
+                                    d.bridgeConstruction ??
+                                    JSON.parse(
+                                      JSON.stringify(DEFAULT_BRIDGE_CONSTRUCTION),
+                                    );
+                                  bcMap[id].speedBonusPercent = v;
+                                  d.bridgeConstruction = bcMap;
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+                            {RESOURCE_IDS.map((rid) => (
+                              <NumberField
+                                key={rid}
+                                label={draft.resources[rid].name}
+                                value={bc.costPerTile[rid] ?? 0}
+                                min={0}
+                                max={5000}
+                                onChange={(v) =>
+                                  updateDraft((d) => {
+                                    const bcMap =
+                                      d.bridgeConstruction ??
+                                      JSON.parse(
+                                        JSON.stringify(DEFAULT_BRIDGE_CONSTRUCTION),
+                                      );
+                                    bcMap[id].costPerTile[rid] = v;
+                                    d.bridgeConstruction = bcMap;
+                                  })
+                                }
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>
@@ -3025,6 +3201,69 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           })
                         }
                       />
+                      <NumberField
+                        label="ფასის მამრავლი (+შენობაზე)"
+                        value={selectedBuilding.costMultiplierPerExisting ?? 1}
+                        min={1}
+                        max={5}
+                        step={0.05}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].costMultiplierPerExisting = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="დანგრევის დაბრუნება (0–1)"
+                        value={
+                          selectedBuilding.demolishRefundRatio ??
+                          draft.modifiers.demolishRefundRatio ??
+                          0.5
+                        }
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.buildings[selectedBuildingId].demolishRefundRatio = v;
+                          })
+                        }
+                      />
+                      {(selectedBuildingId === 'farm' ||
+                        selectedBuilding.maxWorkers != null) && (
+                        <NumberField
+                          label="მაქს. მუშები შენობაზე"
+                          value={selectedBuilding.maxWorkers ?? 6}
+                          min={1}
+                          max={30}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].maxWorkers = v;
+                            })
+                          }
+                        />
+                      )}
+                      <label className="block space-y-1">
+                        <span className="block text-[11px] text-[#B8AA92] truncate">
+                          განლაგების რეჟიმი
+                        </span>
+                        <select
+                          value={selectedBuilding.placementMode ?? 'single'}
+                          onChange={(e) => {
+                            const nextMode = e.target.value as
+                              | 'single'
+                              | 'drag_line_tile';
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].placementMode =
+                                nextMode;
+                            });
+                          }}
+                          className="w-full min-h-[44px] md:min-h-0 px-3 md:px-2.5 py-2 md:py-1.5 rounded bg-[#14120F] border border-[#DAC8A8]/18 text-sm md:text-xs text-[#F2E9D8] focus:outline-none focus:border-[#C89B3C]"
+                        >
+                          <option value="single">ერთჯერადი</option>
+                          <option value="drag_line_tile">ხაზოვანი A* (ღობე/კედელი)</option>
+                        </select>
+                      </label>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-4 pt-1">
@@ -4100,21 +4339,170 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           })
                         }
                       />
-                    </div>
-
-                    <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-xs text-[#D6C9B4] cursor-pointer pt-1">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(selectedUnit.canBuild)}
-                        onChange={(e) =>
+                      <NumberField
+                        label="ბონუსი მხედრობაზე (+შეტევა)"
+                        value={selectedUnit.vsCavalryAttackAdd ?? 0}
+                        min={0}
+                        max={200}
+                        onChange={(v) =>
                           updateDraft((d) => {
-                            d.units[selectedUnitId].canBuild = e.target.checked;
+                            d.units[selectedUnitId].vsCavalryAttackAdd = v;
                           })
                         }
-                        className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
                       />
-                      <span>შეუძლია მშენებლობა და რესურსების მოპოვება (მუშა/გლეხი)</span>
-                    </label>
+                      <NumberField
+                        label="მაღლობის მამრავლი (×)"
+                        value={selectedUnit.highGroundDamageMult ?? 1}
+                        min={1}
+                        max={5}
+                        step={0.05}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].highGroundDamageMult = v;
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="აბჯარგამტანობა (0–1)"
+                        value={selectedUnit.armorPiercing ?? 0}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            d.units[selectedUnitId].armorPiercing = v;
+                          })
+                        }
+                      />
+                    </div>
+
+                    {/* Upkeep & Artillery Ammo */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#DAC8A8]/10">
+                      <NumberField
+                        label="შენახვა: საკვები/წმ"
+                        value={selectedUnit.upkeepPerSec?.food ?? 0}
+                        min={0}
+                        max={50}
+                        step={0.05}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            const u = d.units[selectedUnitId];
+                            u.upkeepPerSec = { ...(u.upkeepPerSec ?? {}), food: v };
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="შენახვა: ოქრო/წმ"
+                        value={selectedUnit.upkeepPerSec?.gold ?? 0}
+                        min={0}
+                        max={50}
+                        step={0.05}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            const u = d.units[selectedUnitId];
+                            u.upkeepPerSec = { ...(u.upkeepPerSec ?? {}), gold: v };
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="ტყვია-წამალი: რკინა/გასროლა"
+                        value={selectedUnit.ammoCostPerShot?.iron ?? 0}
+                        min={0}
+                        max={200}
+                        step={1}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            const u = d.units[selectedUnitId];
+                            u.ammoCostPerShot = { ...(u.ammoCostPerShot ?? {}), iron: v };
+                          })
+                        }
+                      />
+                      <NumberField
+                        label="ტყვია-წამალი: ნახშირი/გასროლა"
+                        value={selectedUnit.ammoCostPerShot?.coal ?? 0}
+                        min={0}
+                        max={200}
+                        step={1}
+                        onChange={(v) =>
+                          updateDraft((d) => {
+                            const u = d.units[selectedUnitId];
+                            u.ammoCostPerShot = { ...(u.ammoCostPerShot ?? {}), coal: v };
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1">
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-xs text-[#D6C9B4] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedUnit.canBuild)}
+                          onChange={(e) =>
+                            updateDraft((d) => {
+                              d.units[selectedUnitId].canBuild = e.target.checked;
+                            })
+                          }
+                          className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                        />
+                        <span>მშენებლობა / მოპოვება (გლეხი)</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-xs text-[#D6C9B4] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedUnit.fireWhileMoving)}
+                          onChange={(e) =>
+                            updateDraft((d) => {
+                              d.units[selectedUnitId].fireWhileMoving = e.target.checked;
+                            })
+                          }
+                          className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                        />
+                        <span>სროლა მოძრაობისას</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-xs text-[#D6C9B4] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedUnit.capturableWhenUnguarded)}
+                          onChange={(e) =>
+                            updateDraft((d) => {
+                              d.units[selectedUnitId].capturableWhenUnguarded = e.target.checked;
+                            })
+                          }
+                          className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                        />
+                        <span>დატყვევებადი დაუცველობისას</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-xs text-[#D6C9B4] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedUnit.isHeavyArtillery)}
+                          onChange={(e) =>
+                            updateDraft((d) => {
+                              d.units[selectedUnitId].isHeavyArtillery = e.target.checked;
+                            })
+                          }
+                          className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                        />
+                        <span>მძიმე არტილერია (ხის ხიდზე დაბლოკილი)</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] md:min-h-0 text-xs text-[#D6C9B4] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedUnit.isMounted)}
+                          onChange={(e) =>
+                            updateDraft((d) => {
+                              d.units[selectedUnitId].isMounted = e.target.checked;
+                            })
+                          }
+                          className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                        />
+                        <span>ცხენოსანი / მხედრობა</span>
+                      </label>
+                    </div>
                   </div>
 
                   <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
@@ -4178,6 +4566,27 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         );
                       })}
                     </div>
+                  </div>
+
+                  <div className="border-t border-[#DAC8A8]/12 pt-5 space-y-3">
+                    <div>
+                      <div className="text-xs font-semibold text-[#C89B3C]">
+                        წვრთნის დამატებითი მოთხოვნები (პირობები)
+                      </div>
+                      <div className="text-[11px] text-[#8E8270]">
+                        აუცილებელი შენობა (დონით) ან გამოკვლეული ტექნოლოგია ამ იუნიტის გასახსნელად.
+                      </div>
+                    </div>
+                    <PrerequisiteEditor
+                      rules={selectedUnit.requirements ?? []}
+                      buildings={draft.buildings}
+                      technologies={draft.technologies ?? {}}
+                      onChange={(nextRules) =>
+                        updateDraft((d) => {
+                          d.units[selectedUnitId].requirements = nextRules;
+                        })
+                      }
+                    />
                   </div>
                 </div>
               ) : null}
@@ -4569,6 +4978,65 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                   onChange={(v) =>
                     updateDraft((d) => {
                       d.modifiers.gatherVillageBonusPercent = v;
+                    })
+                  }
+                />
+                <NumberField
+                  label="დანგრევის დაბრუნების წილი (0–1)"
+                  value={draft.modifiers.demolishRefundRatio ?? 0.5}
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  onChange={(v) =>
+                    updateDraft((d) => {
+                      d.modifiers.demolishRefundRatio = v;
+                    })
+                  }
+                />
+                <NumberField
+                  label="შიმშილით HP კლება (HP/წმ)"
+                  value={draft.modifiers.starvationHpLossPerSec ?? 5}
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  onChange={(v) =>
+                    updateDraft((d) => {
+                      d.modifiers.starvationHpLossPerSec = v;
+                    })
+                  }
+                />
+                <NumberField
+                  label="გაკოტრების შეტევის ჯარიმა (0–1)"
+                  value={draft.modifiers.bankruptcyAttackPenalty ?? 0.5}
+                  min={0}
+                  max={0.95}
+                  step={0.05}
+                  onChange={(v) =>
+                    updateDraft((d) => {
+                      d.modifiers.bankruptcyAttackPenalty = v;
+                    })
+                  }
+                />
+                <NumberField
+                  label="ბაზრის საბაზო საკომისიო (%)"
+                  value={draft.modifiers.marketBaseFeePercent ?? 20}
+                  min={0}
+                  max={80}
+                  onChange={(v) =>
+                    updateDraft((d) => {
+                      d.modifiers.marketBaseFeePercent = v;
+                    })
+                  }
+                />
+                <NumberField
+                  label="ბაზრის ფასის ძვრა (100 ერთეულზე)"
+                  value={draft.modifiers.marketPriceShiftPer100 ?? 0.05}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  onChange={(v) =>
+                    updateDraft((d) => {
+                      d.modifiers.marketPriceShiftPer100 = v;
                     })
                   }
                 />

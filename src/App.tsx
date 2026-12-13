@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Anchor, ArrowUpCircle, Check, Lock, Trash2, Wrench, X } from 'lucide-react';
+import { Anchor, ArrowUpCircle, Check, Lock, RotateCw, Route, Trash2, Wrench, X } from 'lucide-react';
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -61,6 +61,7 @@ import type {
   CouncilEvaluationResult,
   EntityInstance,
   GameParameters,
+  GateOrientation,
   GlobalSectorDef,
   GlobalSectorRecord,
   PermanentMapElement,
@@ -75,9 +76,11 @@ import type {
 } from './core/types.ts';
 import {
   canAfford,
+  checkPrerequisites,
   formatResourceCost,
   getBuildingFootprint,
   getDefaultParameters,
+  getRoadBuildConfig,
   resolveDiplomaticRelation,
   sanitizeParameters,
   UNIFIED_MINE_BUILD_ID,
@@ -97,6 +100,10 @@ import {
   isValidBridgeBankTerrain,
   planBridgeBlueprint,
 } from './core/map/bridges.ts';
+import {
+  type LineBlueprintPlan,
+  planLineBlueprint,
+} from './core/map/lineBlueprint.ts';
 import { pickBridgeAtGrid } from './game/bridgeRenderer.ts';
 import {
   DEFAULT_REGION_ID,
@@ -283,6 +290,13 @@ export default function App() {
   const [pendingBuildModuleId, setPendingBuildModuleId] = useState<string | null>(
     null,
   );
+  const [pendingBuildTile, setPendingBuildTile] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const [pendingGateOrientation, setPendingGateOrientation] = useState<
+    GateOrientation | 'auto'
+  >('auto');
   const [pendingRoadAction, setPendingRoadAction] = useState<
     'build_or_upgrade' | 'delete' | null
   >(null);
@@ -297,6 +311,22 @@ export default function App() {
     bankB: null,
     material: 'wood',
   });
+  const [linePlacement, setLinePlacement] = useState<{
+    active: boolean;
+    mode: 'road' | 'wall';
+    targetId: string;
+    startTile: { x: number; y: number } | null;
+    endTile: { x: number; y: number } | null;
+  }>({
+    active: false,
+    mode: 'road',
+    targetId: 'road_dirt',
+    startTile: null,
+    endTile: null,
+  });
+  const [lineBlueprintPlan, setLineBlueprintPlan] = useState<LineBlueprintPlan | null>(
+    null,
+  );
   const [selectedBridgeId, setSelectedBridgeId] = useState<string | null>(null);
   const [confirmDemolishBridgeId, setConfirmDemolishBridgeId] = useState<string | null>(null);
   const [pendingRallyBuildingId, setPendingRallyBuildingId] = useState<
@@ -2035,11 +2065,41 @@ export default function App() {
       return;
     }
 
-    // 2. PLAY MODE: Pending Building Placement
+    // 2.0 PLAY MODE: 3-Step Start (A) -> End (B) -> Confirm (დასტური) Line Blueprint (Roads & Walls)
+    if (linePlacement.active) {
+      const rx = Math.round(gx);
+      const ry = Math.round(gy);
+      tacticalAudio.play('click');
+      if (!linePlacement.startTile) {
+        setLinePlacement((prev) => ({
+          ...prev,
+          startTile: { x: rx, y: ry },
+          endTile: null,
+        }));
+        return;
+      }
+      // Tap/click 2+ pins or moves End (B) so user can inspect green/red path & confirm on mobile or desktop
+      setLinePlacement((prev) => ({
+        ...prev,
+        endTile: { x: rx, y: ry },
+      }));
+      return;
+    }
+
+    // 2. PLAY MODE: Universal Pin -> Move / Rotate -> Confirm Building Placement (ALL buildings)
     if (pendingBuildModuleId) {
+      const rx = Math.round(gx);
+      const ry = Math.round(gy);
+      const isGatePending = Boolean(
+        snapshot.parameters.buildings[pendingBuildModuleId]?.isGate,
+      );
+      const requestedOrient =
+        isGatePending && pendingGateOrientation !== 'auto'
+          ? pendingGateOrientation
+          : undefined;
       const check = validateBuildingPlacementShared({
-        gx,
-        gy,
+        gx: rx,
+        gy: ry,
         buildingModuleId: pendingBuildModuleId,
         mapWidth: snapshot.mapWidth,
         mapHeight: snapshot.mapHeight,
@@ -2049,35 +2109,13 @@ export default function App() {
         mapSeed: snapshot.mapSeed,
         regionId: snapshot.regionId,
         sectorId: snapshot.sectorId,
+        orientation: requestedOrient,
+        ownerUid: user.uid,
       });
-      if (!check.ok) {
-        showToast(check.error ?? 'აქ მშენებლობა შეუძლებელია.', 'error');
-        return;
-      }
-
-      const workerIds = selectedEntities
-        .filter(
-          (e) =>
-            e.ownerUid === user.uid &&
-            e.entityType === 'unit' &&
-            snapshot.parameters.units[e.moduleId]?.canBuild,
-        )
-        .map((e) => e.id);
-
-      const finalModuleId =
-        pendingBuildModuleId === UNIFIED_MINE_BUILD_ID
-          ? check.resolvedModuleId ?? UNIFIED_MINE_BUILD_ID
-          : pendingBuildModuleId;
-
-      sendCommand({
-        type: 'command:build',
-        workerIds,
-        buildingModuleId: finalModuleId,
-        gridX: check.snappedGx ?? gx,
-        gridY: check.snappedGy ?? gy,
-      });
-      tacticalAudio.play('build');
-      setPendingBuildModuleId(null);
+      const pinX = check.snappedGx ?? rx;
+      const pinY = check.snappedGy ?? ry;
+      setPendingBuildTile({ x: pinX, y: pinY });
+      tacticalAudio.play('click');
       return;
     }
 
@@ -2120,7 +2158,10 @@ export default function App() {
       const isBlockedByBuilding = (tx: number, ty: number) =>
         Object.values(snapshot.entities).some((ent) => {
           if (ent.entityType !== 'building') return false;
-          const fp = getBuildingFootprint(snapshot.parameters.buildings[ent.moduleId]);
+          const fp = getBuildingFootprint(
+            snapshot.parameters.buildings[ent.moduleId],
+            ent.orientation,
+          );
           return (
             Math.abs(tx - ent.x) <= fp.w * 0.5 + 0.15 &&
             Math.abs(ty - ent.y) <= fp.h * 0.5 + 0.15
@@ -2192,6 +2233,9 @@ export default function App() {
         farmEntityId: clickedFarmId,
       });
       tacticalAudio.play('click');
+      setSelectedIds((prev) =>
+        prev.has(pendingRallyBuildingId) ? prev : new Set([pendingRallyBuildingId]),
+      );
       setPendingRallyBuildingId(null);
       return;
     }
@@ -2258,8 +2302,27 @@ export default function App() {
   ) => {
     if (!user || mode === 'editor') return;
 
+    if (linePlacement.active) {
+      if (linePlacement.endTile) {
+        setLinePlacement((prev) => ({ ...prev, endTile: null }));
+      } else if (linePlacement.startTile) {
+        setLinePlacement((prev) => ({ ...prev, startTile: null, endTile: null }));
+        setLineBlueprintPlan(null);
+      } else {
+        setLinePlacement((prev) => ({ ...prev, active: false, startTile: null, endTile: null }));
+        setLineBlueprintPlan(null);
+        setPendingBuildModuleId(null);
+        setPendingRoadAction(null);
+      }
+      return;
+    }
     if (pendingBuildModuleId) {
-      setPendingBuildModuleId(null);
+      if (pendingBuildTile) {
+        setPendingBuildTile(null);
+      } else {
+        setPendingBuildModuleId(null);
+        setPendingGateOrientation('auto');
+      }
       return;
     }
     if (pendingRoadAction) {
@@ -2660,13 +2723,23 @@ export default function App() {
             return;
           }
           if (
+            linePlacement.active ||
             pendingBuildModuleId ||
             pendingRoadAction ||
             bridgePlacement.active ||
             pendingRallyBuildingId ||
             pendingPatrolMode
           ) {
+            setLinePlacement((prev) => ({
+              ...prev,
+              active: false,
+              startTile: null,
+              endTile: null,
+            }));
+            setLineBlueprintPlan(null);
             setPendingBuildModuleId(null);
+            setPendingBuildTile(null);
+            setPendingGateOrientation('auto');
             setPendingRoadAction(null);
             setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
             setPendingRallyBuildingId(null);
@@ -2717,6 +2790,146 @@ export default function App() {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (
+        pendingBuildModuleId &&
+        Boolean(snapshotRef.current.parameters.buildings[pendingBuildModuleId]?.isGate) &&
+        (e.code === 'KeyR' || e.key === 'r' || e.key === 'R' || e.key === 'რ')
+      ) {
+        e.preventDefault();
+        setPendingGateOrientation((prev) => (prev === 'ns' ? 'ew' : 'ns'));
+        tacticalAudio.play('click');
+        return;
+      }
+
+      if (
+        pendingBuildModuleId &&
+        !linePlacement.active &&
+        pendingBuildTile &&
+        e.key === 'Enter'
+      ) {
+        e.preventDefault();
+        const curSnap = snapshotRef.current;
+        const isGatePending = Boolean(
+          curSnap.parameters.buildings[pendingBuildModuleId]?.isGate,
+        );
+        const requestedOrient =
+          isGatePending && pendingGateOrientation !== 'auto'
+            ? pendingGateOrientation
+            : undefined;
+        const check = validateBuildingPlacementShared({
+          gx: pendingBuildTile.x,
+          gy: pendingBuildTile.y,
+          buildingModuleId: pendingBuildModuleId,
+          mapWidth: curSnap.mapWidth,
+          mapHeight: curSnap.mapHeight,
+          terrainOverrides: curSnap.terrainOverrides,
+          entities: curSnap.entities,
+          params: curSnap.parameters,
+          mapSeed: curSnap.mapSeed,
+          regionId: curSnap.regionId,
+          sectorId: curSnap.sectorId,
+          orientation: requestedOrient,
+          ownerUid: user.uid,
+        });
+        if (!check.ok) {
+          showToast(check.error ?? 'აქ მშენებლობა შეუძლებელია.', 'error');
+          return;
+        }
+        const workerIds = selectedEntities
+          .filter(
+            (ent) =>
+              ent.ownerUid === user.uid &&
+              ent.entityType === 'unit' &&
+              curSnap.parameters.units[ent.moduleId]?.canBuild,
+          )
+          .map((ent) => ent.id);
+        const finalModuleId =
+          pendingBuildModuleId === UNIFIED_MINE_BUILD_ID
+            ? check.resolvedModuleId ?? UNIFIED_MINE_BUILD_ID
+            : pendingBuildModuleId;
+        sendCommand({
+          type: 'command:build',
+          workerIds,
+          buildingModuleId: finalModuleId,
+          gridX: check.snappedGx ?? pendingBuildTile.x,
+          gridY: check.snappedGy ?? pendingBuildTile.y,
+          orientation: curSnap.parameters.buildings[finalModuleId]?.isGate
+            ? check.resolvedOrientation ?? requestedOrient
+            : undefined,
+        });
+        tacticalAudio.play('build');
+        setPendingBuildModuleId(null);
+        setPendingBuildTile(null);
+        setPendingGateOrientation('auto');
+        return;
+      }
+
+      if (
+        linePlacement.active &&
+        linePlacement.startTile &&
+        linePlacement.endTile &&
+        e.key === 'Enter'
+      ) {
+        e.preventDefault();
+        const curSnap = snapshotRef.current;
+        const curPlayerNow = curSnap.players[user.uid];
+        if (!curPlayerNow) return;
+        const plan = planLineBlueprint({
+          kind: linePlacement.mode,
+          targetId: linePlacement.targetId,
+          startX: linePlacement.startTile.x,
+          startY: linePlacement.startTile.y,
+          endX: linePlacement.endTile.x,
+          endY: linePlacement.endTile.y,
+          wallet: curPlayerNow.resources,
+          mapWidth: curSnap.mapWidth,
+          mapHeight: curSnap.mapHeight,
+          terrainOverrides: curSnap.terrainOverrides,
+          entities: curSnap.entities,
+          roadBuilds: curSnap.roadBuilds,
+          params: curSnap.parameters,
+          mapSeed: curSnap.mapSeed,
+          regionId: curSnap.regionId,
+          sectorId: curSnap.sectorId,
+        });
+        if (plan.error || plan.affordableTiles.length === 0) {
+          showToast(
+            plan.error || 'ამ ხაზზე ასაშენებელი ხელმისაწვდომი უჯრა არ არის ან რესურსი არ ჰყოფნის.',
+            'error',
+          );
+          return;
+        }
+        const workerIds = selectedEntities
+          .filter(
+            (ent) =>
+              ent.ownerUid === user.uid &&
+              ent.entityType === 'unit' &&
+              curSnap.parameters.units[ent.moduleId]?.canBuild,
+          )
+          .map((ent) => ent.id);
+        if (linePlacement.mode === 'road') {
+          sendCommand({
+            type: 'command:build_road_line',
+            targetTerrain: linePlacement.targetId as 'road_dirt' | 'road_cobble' | 'road_royal',
+            tiles: plan.affordableTiles,
+            workerIds,
+          });
+        } else {
+          sendCommand({
+            type: 'command:build_line',
+            buildingModuleId: linePlacement.targetId as 'palisade' | 'stone_wall',
+            tiles: plan.affordableTiles,
+            workerIds,
+          });
+        }
+        tacticalAudio.play('build');
+        setLinePlacement((prev) => ({ ...prev, active: false, startTile: null, endTile: null }));
+        setLineBlueprintPlan(null);
+        setPendingBuildModuleId(null);
+        setPendingRoadAction(null);
+        return;
+      }
+
+      if (
         e.code === 'KeyF' ||
         e.key === 'f' ||
         e.key === 'F' ||
@@ -2764,16 +2977,23 @@ export default function App() {
     identityModalOpen,
     gameMenuOpen,
     pendingBuildModuleId,
+    pendingBuildTile,
+    pendingGateOrientation,
     pendingRoadAction,
+    linePlacement,
     bridgePlacement.active,
     pendingRallyBuildingId,
     pendingPatrolMode,
-    selectedEntities.length,
+    selectedEntities,
     handleFocusSelection,
     handleSelectIdleMyWorkers,
     sendCommand,
     showToast,
   ]);
+
+  useEffect(() => {
+    setPendingBuildTile(null);
+  }, [pendingBuildModuleId]);
 
   return (
     <ErrorBoundary>
@@ -2923,8 +3143,12 @@ export default function App() {
                 }}
                 editorMode={mode === 'editor' && admin && mapEditorEnabled}
                 pendingBuildModuleId={mode === 'play' ? pendingBuildModuleId : null}
+                pendingBuildTile={mode === 'play' ? pendingBuildTile : null}
+                pendingGateOrientation={pendingGateOrientation}
                 pendingRoadAction={mode === 'play' ? pendingRoadAction : null}
                 bridgePlacement={mode === 'play' ? bridgePlacement : null}
+                linePlacement={mode === 'play' ? linePlacement : null}
+                onLinePlanChange={setLineBlueprintPlan}
                 selectedBridgeId={mode === 'play' ? selectedBridgeId : null}
                 pendingRallyBuildingId={
                   mode === 'play' ? pendingRallyBuildingId : null
@@ -3033,7 +3257,10 @@ export default function App() {
                   const isBlockedByBuilding = (tx: number, ty: number) =>
                     Object.values(snapshot.entities).some((ent) => {
                       if (ent.entityType !== 'building') return false;
-                      const fp = getBuildingFootprint(snapshot.parameters.buildings[ent.moduleId]);
+                      const fp = getBuildingFootprint(
+                        snapshot.parameters.buildings[ent.moduleId],
+                        ent.orientation,
+                      );
                       return (
                         Math.abs(tx - ent.x) <= fp.w * 0.5 + 0.15 &&
                         Math.abs(ty - ent.y) <= fp.h * 0.5 + 0.15
@@ -3182,6 +3409,439 @@ export default function App() {
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>დადასტურება</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+              {/* Universal Building Placement Confirmation Bar (Pin -> Move / Rotate -> Confirm for ALL buildings) */}
+              {mode === 'play' &&
+                user &&
+                currentPlayer &&
+                pendingBuildModuleId &&
+                !linePlacement.active &&
+                (() => {
+                  const isGateBuild = Boolean(
+                    snapshot.parameters.buildings[pendingBuildModuleId]?.isGate,
+                  );
+                  const isUnifiedMine = pendingBuildModuleId === UNIFIED_MINE_BUILD_ID;
+                  const requestedOrient =
+                    isGateBuild && pendingGateOrientation !== 'auto'
+                      ? pendingGateOrientation
+                      : undefined;
+                  const pinCheck = pendingBuildTile
+                    ? validateBuildingPlacementShared({
+                        gx: pendingBuildTile.x,
+                        gy: pendingBuildTile.y,
+                        buildingModuleId: pendingBuildModuleId,
+                        mapWidth: snapshot.mapWidth,
+                        mapHeight: snapshot.mapHeight,
+                        terrainOverrides: snapshot.terrainOverrides,
+                        entities: snapshot.entities,
+                        params: snapshot.parameters,
+                        mapSeed: snapshot.mapSeed,
+                        regionId: snapshot.regionId,
+                        sectorId: snapshot.sectorId,
+                        orientation: requestedOrient,
+                        ownerUid: user.uid,
+                      })
+                    : null;
+                  const resolvedId = pinCheck?.resolvedModuleId ?? pendingBuildModuleId;
+                  const bParam =
+                    resolvedId !== UNIFIED_MINE_BUILD_ID
+                      ? snapshot.parameters.buildings[resolvedId]
+                      : undefined;
+                  const gateSpan = bParam?.footprintW ?? 3;
+                  const title = isGateBuild
+                    ? `${bParam?.name ?? 'კარიბჭე'} (${gateSpan}×1 / 1×${gateSpan})`
+                    : isUnifiedMine && !bParam
+                      ? 'მაღარო (ნახშირი / რკინა / ოქრო)'
+                      : bParam?.name ?? resolvedId;
+                  const activeOrient =
+                    pinCheck?.resolvedOrientation ??
+                    (pendingGateOrientation === 'auto' ? 'ew' : pendingGateOrientation);
+                  const canConfirmBuild = Boolean(pendingBuildTile && pinCheck?.ok);
+                  const reqT = bParam?.requiredTerrain
+                    ? snapshot.parameters.terrain[bParam.requiredTerrain]?.name
+                    : null;
+                  const replacedWallCount = pinCheck?.replacedWallIds?.length ?? 0;
+
+                  const confirmNow = () => {
+                    if (!pendingBuildTile || !pinCheck?.ok) {
+                      showToast(
+                        pinCheck?.error ?? 'ჯერ მონიშნეთ დასაშვები ადგილი რუკაზე.',
+                        'error',
+                      );
+                      return;
+                    }
+                    const workerIds = selectedEntities
+                      .filter(
+                        (ent) =>
+                          ent.ownerUid === user.uid &&
+                          ent.entityType === 'unit' &&
+                          snapshot.parameters.units[ent.moduleId]?.canBuild,
+                      )
+                      .map((ent) => ent.id);
+                    const finalModuleId = isUnifiedMine
+                      ? pinCheck.resolvedModuleId ?? UNIFIED_MINE_BUILD_ID
+                      : pendingBuildModuleId;
+                    sendCommand({
+                      type: 'command:build',
+                      workerIds,
+                      buildingModuleId: finalModuleId,
+                      gridX: pinCheck.snappedGx ?? pendingBuildTile.x,
+                      gridY: pinCheck.snappedGy ?? pendingBuildTile.y,
+                      orientation: snapshot.parameters.buildings[finalModuleId]?.isGate
+                        ? pinCheck.resolvedOrientation ?? requestedOrient
+                        : undefined,
+                    });
+                    tacticalAudio.play('build');
+                    setPendingBuildModuleId(null);
+                    setPendingBuildTile(null);
+                    setPendingGateOrientation('auto');
+                  };
+
+                  return (
+                    <div className="pointer-events-auto absolute bottom-[174px] sm:bottom-[184px] left-1/2 -translate-x-1/2 z-30 w-[min(95vw,600px)] bg-[#1F1A14]/96 border border-[#C89B3C]/80 rounded shadow-2xl px-3.5 py-2.5 text-[#F2E9D8]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-[#F5D36C] flex items-center gap-1.5 flex-wrap">
+                            <span className="truncate">{title}</span>
+                            {isGateBuild && (
+                              <span className="text-[11px] font-semibold text-[#C8B99F]">
+                                ·{' '}
+                                {pendingGateOrientation === 'auto'
+                                  ? `ავტო (${activeOrient === 'ns' ? `1×${gateSpan}` : `${gateSpan}×1`})`
+                                  : pendingGateOrientation === 'ew'
+                                    ? `${gateSpan}×1 (აღმ–დას)`
+                                    : `1×${gateSpan} (ჩრდ–სამხ)`}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] mt-0.5 truncate">
+                            {!pendingBuildTile ? (
+                              <span className="text-[#C8B99F]">
+                                {isUnifiedMine
+                                  ? 'დააწკაპუნეთ 4-უჯრიან საბადოზე პოზიციის ასარჩევად'
+                                  : reqT
+                                    ? `დააწკაპუნეთ ${reqT}-ზე პოზიციის ასარჩევად`
+                                    : 'დააწკაპუნეთ რუკაზე პოზიციის ასარჩევად'}
+                              </span>
+                            ) : pinCheck?.ok ? (
+                              <span className="text-[#86EFAC]">
+                                {replacedWallCount > 0
+                                  ? `მზადაა · ჩაანაცვლებს ${replacedWallCount} ღობეს (+50% რესურსი)`
+                                  : 'მზადაა ასაშენებლად · გადასაადგილებლად შეეხეთ სხვა უჯრას'}
+                              </span>
+                            ) : (
+                              <span className="text-[#FCA5A5]">
+                                {pinCheck?.error ?? 'აქ მშენებლობა შეუძლებელია.'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isGateBuild && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPendingGateOrientation((prev) =>
+                                  prev === 'ns' ? 'ew' : 'ns',
+                                );
+                                tacticalAudio.play('click');
+                              }}
+                              className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded text-xs font-semibold bg-[#7A5730] hover:bg-[#936A3A] border border-[#D4A64A]/80 text-[#FFF8E7] flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                              <span>შებრუნება (R)</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={!canConfirmBuild}
+                            onClick={confirmNow}
+                            className={`min-h-[44px] sm:min-h-[36px] px-3.5 py-1.5 rounded text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 border ${
+                              canConfirmBuild
+                                ? 'bg-[#1E6B38] hover:bg-[#248244] border-[#4ADE80]/80 text-white cursor-pointer'
+                                : 'bg-[#2A221B] border-[#6B543D]/60 text-[#8F806C] cursor-not-allowed'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                            <span>დასტური</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingBuildModuleId(null);
+                              setPendingBuildTile(null);
+                              setPendingGateOrientation('auto');
+                              tacticalAudio.play('click');
+                            }}
+                            className="min-h-[44px] sm:min-h-[36px] px-2.5 py-1.5 rounded text-xs font-semibold bg-[#2E261E] hover:bg-[#3F3327] border border-[#7A5730]/80 text-[#E6DAC3] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5 shrink-0" />
+                            <span>გაუქმება</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+              {mode === 'play' &&
+                user &&
+                currentPlayer &&
+                linePlacement.active &&
+                (() => {
+                  const roadTiers: Array<'road_dirt' | 'road_cobble' | 'road_royal'> = [
+                    'road_dirt',
+                    'road_cobble',
+                    'road_royal',
+                  ];
+                  const activeTitle =
+                    linePlacement.mode === 'road'
+                      ? snapshot.parameters.terrain[
+                          linePlacement.targetId as 'road_dirt' | 'road_cobble' | 'road_royal'
+                        ]?.name ?? linePlacement.targetId
+                      : snapshot.parameters.buildings[linePlacement.targetId]?.shortName ??
+                        linePlacement.targetId;
+                  const affordableCount = lineBlueprintPlan?.affordableTiles.length ?? 0;
+                  const unaffordableCount = lineBlueprintPlan?.unaffordableTiles.length ?? 0;
+                  const costItems = lineBlueprintPlan
+                    ? formatResourceCost(lineBlueprintPlan.affordableCost, snapshot.parameters)
+                    : [];
+                  const costLabel = costItems
+                    .map((c) => `${c.amount} ${c.name}`)
+                    .join(' · ');
+                  const canConfirmLine = Boolean(
+                    linePlacement.startTile &&
+                      linePlacement.endTile &&
+                      lineBlueprintPlan &&
+                      !lineBlueprintPlan.error &&
+                      affordableCount > 0,
+                  );
+
+                  const stepPrompt = !linePlacement.startTile
+                    ? '1. აირჩიეთ საწყისი (A)'
+                    : !linePlacement.endTile
+                      ? '2. აირჩიეთ ბოლო წერტილი (B)'
+                      : '3. დაადასტურეთ ან გადააადგილეთ (B)';
+
+                  const commitLineBlueprint = () => {
+                    if (!linePlacement.startTile || !linePlacement.endTile) return;
+                    const plan = planLineBlueprint({
+                      kind: linePlacement.mode,
+                      targetId: linePlacement.targetId,
+                      startX: linePlacement.startTile.x,
+                      startY: linePlacement.startTile.y,
+                      endX: linePlacement.endTile.x,
+                      endY: linePlacement.endTile.y,
+                      wallet: currentPlayer.resources,
+                      mapWidth: snapshot.mapWidth,
+                      mapHeight: snapshot.mapHeight,
+                      terrainOverrides: snapshot.terrainOverrides,
+                      entities: snapshot.entities,
+                      roadBuilds: snapshot.roadBuilds,
+                      params: snapshot.parameters,
+                      mapSeed: snapshot.mapSeed,
+                      regionId: snapshot.regionId,
+                      sectorId: snapshot.sectorId,
+                    });
+                    if (plan.error || plan.affordableTiles.length === 0) {
+                      showToast(
+                        plan.error ||
+                          'ამ ხაზზე ასაშენებელი ხელმისაწვდომი უჯრა არ არის ან რესურსი არ ჰყოფნის.',
+                        'error',
+                      );
+                      return;
+                    }
+                    const workerIds = selectedEntities
+                      .filter(
+                        (e) =>
+                          e.ownerUid === user.uid &&
+                          e.entityType === 'unit' &&
+                          snapshot.parameters.units[e.moduleId]?.canBuild,
+                      )
+                      .map((e) => e.id);
+                    if (linePlacement.mode === 'road') {
+                      sendCommand({
+                        type: 'command:build_road_line',
+                        targetTerrain: linePlacement.targetId as
+                          | 'road_dirt'
+                          | 'road_cobble'
+                          | 'road_royal',
+                        tiles: plan.affordableTiles,
+                        workerIds,
+                      });
+                    } else {
+                      sendCommand({
+                        type: 'command:build_line',
+                        buildingModuleId: linePlacement.targetId as 'palisade' | 'stone_wall',
+                        tiles: plan.affordableTiles,
+                        workerIds,
+                      });
+                    }
+                    tacticalAudio.play('build');
+                    setLinePlacement((prev) => ({
+                      ...prev,
+                      active: false,
+                      startTile: null,
+                      endTile: null,
+                    }));
+                    setLineBlueprintPlan(null);
+                    setPendingBuildModuleId(null);
+                    setPendingRoadAction(null);
+                  };
+
+                  return (
+                    <div className="pointer-events-auto absolute bottom-[174px] sm:bottom-[184px] left-1/2 -translate-x-1/2 z-30 w-[min(96vw,640px)] bg-[#1F1A14]/96 border border-[#C89B3C]/80 rounded shadow-2xl px-3.5 py-2.5 text-[#F2E9D8]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#6B4A27]/60">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Route className="w-4 h-4 text-[#F5C648] shrink-0" />
+                          <span className="text-xs font-bold truncate">
+                            {activeTitle} ·{' '}
+                            <span className="text-[#E6DAC3] font-medium">
+                              {stepPrompt}
+                            </span>
+                          </span>
+                        </div>
+
+                        {linePlacement.mode === 'road' && (
+                          <div className="flex items-center border border-[#7A5730]/80 rounded overflow-hidden text-[11px] font-semibold">
+                            {roadTiers.map((tierId) => {
+                              const cfg = getRoadBuildConfig(snapshot.parameters, tierId);
+                              const prereq =
+                                cfg.prerequisites && cfg.prerequisites.length > 0
+                                  ? checkPrerequisites({
+                                      rules: cfg.prerequisites,
+                                      ownerUid: user.uid,
+                                      allEntities: snapshot.entities,
+                                      researchedTechs: currentPlayer.researchedTechs ?? [],
+                                      params: snapshot.parameters,
+                                    })
+                                  : { ok: true, missingLabels: [] as string[] };
+                              const isSelected = linePlacement.targetId === tierId;
+                              const tierLabel =
+                                tierId === 'road_dirt'
+                                  ? 'სოფლის'
+                                  : tierId === 'road_cobble'
+                                    ? 'ფილაქნის'
+                                    : 'სამეფო';
+                              return (
+                                <button
+                                  key={tierId}
+                                  type="button"
+                                  disabled={!prereq.ok}
+                                  title={
+                                    prereq.ok
+                                      ? `${snapshot.parameters.terrain[tierId]?.name ?? tierLabel}`
+                                      : `საჭიროა: ${prereq.missingLabels.join(', ')}`
+                                  }
+                                  onClick={() => {
+                                    if (!prereq.ok) return;
+                                    setLinePlacement((prev) => ({ ...prev, targetId: tierId }));
+                                  }}
+                                  className={`min-h-[36px] px-2.5 py-1 flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                                    !prereq.ok
+                                      ? 'bg-[#17130F] text-[#8E816D] cursor-not-allowed'
+                                      : isSelected
+                                        ? 'bg-[#7A5730] text-[#FFF8E7] cursor-pointer'
+                                        : 'bg-[#191510] text-[#C8B99F] hover:text-white cursor-pointer'
+                                  }`}
+                                >
+                                  {!prereq.ok && <Lock className="w-3 h-3 shrink-0" />}
+                                  <span>{tierLabel}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5 text-xs font-numeric tabular-nums">
+                          {linePlacement.startTile && lineBlueprintPlan ? (
+                            <>
+                              <span className="text-[#4ADE80] font-bold">
+                                ✓ აშენდება: {affordableCount}
+                              </span>
+                              {unaffordableCount > 0 && (
+                                <span className="text-[#F87171] font-bold">
+                                  ✕ არ ჰყოფნის: {unaffordableCount}
+                                </span>
+                              )}
+                              {lineBlueprintPlan.reroutedAroundObstacle && (
+                                <span className="text-[#FCD34D] text-[11px] font-semibold">
+                                  ↻ შემოვლითი
+                                </span>
+                              )}
+                              {costLabel && (
+                                <span className="text-[#F6D365] font-semibold">
+                                  · {costLabel}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-[#C8B99F]">
+                              მწვანე = ჰყოფნის · წითელი = არ ჰყოფნის · 8 მიმართულება და კუთხეები
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {linePlacement.startTile && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLinePlacement((prev) => ({
+                                  ...prev,
+                                  startTile: null,
+                                  endTile: null,
+                                }));
+                                setLineBlueprintPlan(null);
+                                tacticalAudio.play('click');
+                              }}
+                              className="min-h-[44px] sm:min-h-[36px] px-2.5 py-1.5 rounded text-xs font-semibold bg-[#2A221A] hover:bg-[#3A2F24] border border-[#7A5730]/70 text-[#E6DAC3] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                              <span>თავიდან</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={!canConfirmLine}
+                            onClick={commitLineBlueprint}
+                            className={`min-h-[44px] sm:min-h-[36px] px-3.5 py-1.5 rounded text-xs font-bold border flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                              canConfirmLine
+                                ? 'bg-[#15803D] hover:bg-[#16A34A] border-[#4ADE80]/80 text-white cursor-pointer shadow-md'
+                                : 'bg-[#1D241E] border-[#374151]/70 text-[#86918A] cursor-not-allowed'
+                            }`}
+                          >
+                            <Check className="w-4 h-4 shrink-0" />
+                            <span>დასტური</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLinePlacement((prev) => ({
+                                ...prev,
+                                active: false,
+                                startTile: null,
+                                endTile: null,
+                              }));
+                              setLineBlueprintPlan(null);
+                              setPendingBuildModuleId(null);
+                              setPendingRoadAction(null);
+                            }}
+                            className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded text-xs font-semibold bg-[#2E261E] hover:bg-[#3F3327] border border-[#7A5730]/80 text-[#E6DAC3] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5 shrink-0" />
+                            <span>გაუქმება</span>
                           </button>
                         </div>
                       </div>
@@ -3441,19 +4101,84 @@ export default function App() {
                     setSelectedBridgeId(null);
                     setPendingRallyBuildingId(null);
                     setPendingPatrolMode(false);
-                    setPendingBuildModuleId(bId);
+                    setPendingGateOrientation('auto');
+                    if (bId === 'palisade' || bId === 'stone_wall') {
+                      const alreadySame =
+                        linePlacement.active &&
+                        linePlacement.mode === 'wall' &&
+                        linePlacement.targetId === bId;
+                      if (alreadySame) {
+                        setLinePlacement((prev) => ({
+                          ...prev,
+                          active: false,
+                          startTile: null,
+                          endTile: null,
+                        }));
+                        setLineBlueprintPlan(null);
+                        setPendingBuildModuleId(null);
+                      } else {
+                        setLinePlacement({
+                          active: true,
+                          mode: 'wall',
+                          targetId: bId,
+                          startTile: null,
+                          endTile: null,
+                        });
+                        setLineBlueprintPlan(null);
+                        setPendingBuildModuleId(bId);
+                      }
+                    } else {
+                      setLinePlacement((prev) => ({
+                        ...prev,
+                        active: false,
+                        startTile: null,
+                        endTile: null,
+                      }));
+                      setLineBlueprintPlan(null);
+                      setPendingBuildTile(null);
+                      setPendingGateOrientation('auto');
+                      setPendingBuildModuleId(bId);
+                    }
                   }}
                   onStartRoadAction={(action) => {
                     setPendingBuildModuleId(null);
+                    setPendingGateOrientation('auto');
                     setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
                     setSelectedBridgeId(null);
                     setPendingRallyBuildingId(null);
                     setPendingPatrolMode(false);
-                    setPendingRoadAction(action);
+                    if (action === 'build_or_upgrade') {
+                      setLinePlacement({
+                        active: true,
+                        mode: 'road',
+                        targetId: 'road_dirt',
+                        startTile: null,
+                        endTile: null,
+                      });
+                      setLineBlueprintPlan(null);
+                      setPendingRoadAction('build_or_upgrade');
+                    } else {
+                      setLinePlacement((prev) => ({
+                        ...prev,
+                        active: false,
+                        startTile: null,
+                        endTile: null,
+                      }));
+                      setLineBlueprintPlan(null);
+                      setPendingRoadAction(action);
+                    }
                   }}
                   onToggleBridgeBuildMode={() => {
                     setPendingBuildModuleId(null);
+                    setPendingGateOrientation('auto');
                     setPendingRoadAction(null);
+                    setLinePlacement((prev) => ({
+                      ...prev,
+                      active: false,
+                      startTile: null,
+                      endTile: null,
+                    }));
+                    setLineBlueprintPlan(null);
                     setPendingRallyBuildingId(null);
                     setPendingPatrolMode(false);
                     setSelectedBridgeId(null);
@@ -3466,14 +4191,30 @@ export default function App() {
                   }}
                   onStartRallyPlacement={(bEntityId) => {
                     setPendingBuildModuleId(null);
+                    setPendingGateOrientation('auto');
                     setPendingRoadAction(null);
+                    setLinePlacement((prev) => ({
+                      ...prev,
+                      active: false,
+                      startTile: null,
+                      endTile: null,
+                    }));
+                    setLineBlueprintPlan(null);
                     setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
                     setPendingPatrolMode(false);
                     setPendingRallyBuildingId(bEntityId);
                   }}
                   onStartPatrolPlacement={(active) => {
                     setPendingBuildModuleId(null);
+                    setPendingGateOrientation('auto');
                     setPendingRoadAction(null);
+                    setLinePlacement((prev) => ({
+                      ...prev,
+                      active: false,
+                      startTile: null,
+                      endTile: null,
+                    }));
+                    setLineBlueprintPlan(null);
                     setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
                     setPendingRallyBuildingId(null);
                     setPendingPatrolMode(active);
@@ -3526,6 +4267,16 @@ export default function App() {
                       buildingEntityId,
                     });
                     tacticalAudio.play('build');
+                  }}
+                  onToggleFarmAutoReseed={(buildingEntityId) => {
+                    const currentEnabled =
+                      snapshot.entities[buildingEntityId]?.autoReseed !== false;
+                    sendCommand({
+                      type: 'command:toggle_farm_auto_reseed',
+                      buildingEntityId,
+                      enabled: !currentEnabled,
+                    });
+                    tacticalAudio.play('click');
                   }}
                   onResearchTech={(buildingEntityId, techId) => {
                     sendCommand({

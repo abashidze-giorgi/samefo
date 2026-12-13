@@ -63,6 +63,10 @@ export const researchedTechDefenseBonusCalculator: CalculatorModule<
     if (ctx.entity.entityType !== 'unit' || current <= 0) {
       return { value: current, delta: 0, skipIfZero: true };
     }
+    const uParams = EntityRegistry.getUnit(ctx.entity.moduleId)?.getParams(ctx.params);
+    if (uParams?.branch === 'artillery') {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
     const pct = getTechBonusTotal(
       ctx.researchedTechs,
       'defense_percent',

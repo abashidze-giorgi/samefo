@@ -14,17 +14,23 @@ import { cavalryBarracksModule } from './buildings/cavalryBarracks.module.ts';
 import { academyModule } from './buildings/academy.module.ts';
 import { artilleryFoundryModule } from './buildings/artilleryFoundry.module.ts';
 import { palisadeModule } from './buildings/palisade.module.ts';
+import { woodGateModule } from './buildings/woodGate.module.ts';
 import { stoneWallModule } from './buildings/stoneWall.module.ts';
 import { gateModule } from './buildings/gate.module.ts';
 import { watchtowerModule } from './buildings/watchtower.module.ts';
 import { workerModule } from './units/worker.module.ts';
 import { swordsmanModule } from './units/swordsman.module.ts';
 import { spearmanModule } from './units/spearman.module.ts';
+import { monaspaInfantryModule } from './units/monaspaInfantry.module.ts';
 import { archerModule } from './units/archer.module.ts';
 import { crossbowmanModule } from './units/crossbowman.module.ts';
+import { kipchakHorseArcherModule } from './units/kipchakHorseArcher.module.ts';
 import { cavalryModule } from './units/cavalry.module.ts';
 import { heavyCavalryModule } from './units/heavyCavalry.module.ts';
+import { monaspaCavalryModule } from './units/monaspaCavalry.module.ts';
 import { cannonModule } from './units/cannon.module.ts';
+import { multiBarrelOrganModule } from './units/multiBarrelOrgan.module.ts';
+import { siegeBombardModule } from './units/siegeBombard.module.ts';
 import { registerAttackCalculators } from '../actions/attack.action.ts';
 import { registerDefenseCalculators } from '../actions/defense.action.ts';
 import { registerSpeedCalculators } from '../actions/speed.action.ts';
@@ -39,7 +45,7 @@ export function registerAllModules(): void {
   if (initialized) return;
   initialized = true;
 
-  // 1. Register 14 Building Modules (sorted by development tier)
+  // 1. Register 18 Building Modules (sorted by development tier)
   EntityRegistry.registerBuilding(samamasakhlisoModule);
   EntityRegistry.registerBuilding(houseModule);
   EntityRegistry.registerBuilding(warehouseModule);
@@ -55,19 +61,25 @@ export function registerAllModules(): void {
   EntityRegistry.registerBuilding(academyModule);
   EntityRegistry.registerBuilding(artilleryFoundryModule);
   EntityRegistry.registerBuilding(palisadeModule);
+  EntityRegistry.registerBuilding(woodGateModule);
   EntityRegistry.registerBuilding(stoneWallModule);
   EntityRegistry.registerBuilding(gateModule);
   EntityRegistry.registerBuilding(watchtowerModule);
 
-  // 2. Register 8 Unit Modules (Worker + 4 Military Branches)
+  // 2. Register 13 Unit Modules (Worker + 4 Military Branches)
   EntityRegistry.registerUnit(workerModule);
   EntityRegistry.registerUnit(swordsmanModule);
   EntityRegistry.registerUnit(spearmanModule);
+  EntityRegistry.registerUnit(monaspaInfantryModule);
   EntityRegistry.registerUnit(archerModule);
   EntityRegistry.registerUnit(crossbowmanModule);
+  EntityRegistry.registerUnit(kipchakHorseArcherModule);
   EntityRegistry.registerUnit(cavalryModule);
   EntityRegistry.registerUnit(heavyCavalryModule);
+  EntityRegistry.registerUnit(monaspaCavalryModule);
   EntityRegistry.registerUnit(cannonModule);
+  EntityRegistry.registerUnit(multiBarrelOrganModule);
+  EntityRegistry.registerUnit(siegeBombardModule);
 
   // 3. Register Action Calculator Modules
   registerAttackCalculators();

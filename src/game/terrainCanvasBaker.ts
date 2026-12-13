@@ -520,36 +520,122 @@ function bakeTerrainChunk(
       const localU = gx - tileGx; // -0.5..0.5
       const localV = gy - tileGy; // -0.5..0.5
 
-      // Smoothly warped continuous road field so village roads curve organically with feathered earthen edges
-      const roadWarpX = (sampleValueNoise2D(gx, gy, 1.3, 613) - 0.5) * 0.28;
-      const roadWarpY = (sampleValueNoise2D(gx, gy, 1.3, 743) - 0.5) * 0.28;
-      const rwx = gx + roadWarpX;
-      const rwy = gy + roadWarpY;
-      const rx0 = Math.floor(rwx);
-      const ry0 = Math.floor(rwy);
-      const rfx = smoothstep(rwx - rx0);
-      const rfy = smoothstep(rwy - ry0);
+      // 8-directional continuous road field (vertical, horizontal, diagonals & rounded corners)
+      // Fast 3x3 neighborhood check skips 95%+ of map pixels with zero segment math
+      const cC = tileCode;
+      const cN = sampleCode(tileGx, tileGy - 1);
+      const cS = sampleCode(tileGx, tileGy + 1);
+      const cW = sampleCode(tileGx - 1, tileGy);
+      const cE = sampleCode(tileGx + 1, tileGy);
+      const cNW = sampleCode(tileGx - 1, tileGy - 1);
+      const cNE = sampleCode(tileGx + 1, tileGy - 1);
+      const cSW = sampleCode(tileGx - 1, tileGy + 1);
+      const cSE = sampleCode(tileGx + 1, tileGy + 1);
 
-      const rc00 = sampleCode(rx0, ry0);
-      const rc10 = sampleCode(rx0 + 1, ry0);
-      const rc01 = sampleCode(rx0, ry0 + 1);
-      const rc11 = sampleCode(rx0 + 1, ry0 + 1);
+      const isRoadCode = (c: number) => c === 7 || c === 8 || c === 9 || c === 11;
 
       let wRoadDirt = 0;
       let wRoadCobble = 0;
       let wRoadRoyal = 0;
-      const addRoad = (code: number, w: number) => {
-        if (code === 7) wRoadDirt += w;
-        else if (code === 8) wRoadCobble += w;
-        else if (code === 9) wRoadRoyal += w;
-        // Bridge tiles gently pull the road apron flush up to the abutment bank with zero grass seam
-        else if (code === 11) wRoadDirt += w * 0.92;
-      };
-      addRoad(rc00, (1 - rfx) * (1 - rfy));
-      addRoad(rc10, rfx * (1 - rfy));
-      addRoad(rc01, (1 - rfx) * rfy);
-      addRoad(rc11, rfx * rfy);
-      const wRoadTotal = wRoadDirt + wRoadCobble + wRoadRoyal;
+
+      if (
+        isRoadCode(cC) ||
+        isRoadCode(cN) ||
+        isRoadCode(cS) ||
+        isRoadCode(cW) ||
+        isRoadCode(cE) ||
+        isRoadCode(cNW) ||
+        isRoadCode(cNE) ||
+        isRoadCode(cSW) ||
+        isRoadCode(cSE)
+      ) {
+        const roadWarpX = (sampleValueNoise2D(gx, gy, 1.45, 613) - 0.5) * 0.16;
+        const roadWarpY = (sampleValueNoise2D(gx, gy, 1.45, 743) - 0.5) * 0.16;
+        const px = localU + roadWarpX;
+        const py = localV + roadWarpY;
+
+        const addCapsuleWeight = (code: number, w: number) => {
+          if (w <= 0) return;
+          if (code === 7) {
+            if (w > wRoadDirt) wRoadDirt = w;
+          } else if (code === 8) {
+            if (w > wRoadCobble) wRoadCobble = w;
+          } else if (code === 9) {
+            if (w > wRoadRoyal) wRoadRoyal = w;
+          } else if (code === 11) {
+            const bw = w * 0.92;
+            if (bw > wRoadDirt) wRoadDirt = bw;
+          }
+        };
+
+        const evalDisc = (cx: number, cy: number, code: number, radius: number) => {
+          if (!isRoadCode(code)) return;
+          const d = Math.hypot(px - cx, py - cy);
+          if (d < radius) {
+            const w = smoothstep((radius - d) / (radius * 0.42));
+            addCapsuleWeight(code, w);
+          }
+        };
+
+        const evalSeg = (
+          ax: number,
+          ay: number,
+          codeA: number,
+          bx: number,
+          by: number,
+          codeB: number,
+          radius: number,
+        ) => {
+          if (!isRoadCode(codeA) || !isRoadCode(codeB)) return;
+          const abx = bx - ax;
+          const aby = by - ay;
+          const lenSq = abx * abx + aby * aby;
+          const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+          const qx = ax + abx * t;
+          const qy = ay + aby * t;
+          const d = Math.hypot(px - qx, py - qy);
+          if (d < radius) {
+            const w = smoothstep((radius - d) / (radius * 0.42));
+            // Pick dominant tier along the segment so upgrades blend smoothly at tile boundaries
+            const segCode = t < 0.5 ? codeA : codeB;
+            addCapsuleWeight(segCode, w);
+          }
+        };
+
+        const nodeR = 0.54;
+        const segR = 0.52;
+
+        // Corner/endpoint rounded discs for center & active neighbors
+        evalDisc(0, 0, cC, nodeR);
+        evalDisc(0, -1, cN, nodeR);
+        evalDisc(0, 1, cS, nodeR);
+        evalDisc(-1, 0, cW, nodeR);
+        evalDisc(1, 0, cE, nodeR);
+        evalDisc(-1, -1, cNW, nodeR);
+        evalDisc(1, -1, cNE, nodeR);
+        evalDisc(-1, 1, cSW, nodeR);
+        evalDisc(1, 1, cSE, nodeR);
+
+        // All 8 directional segments radiating from center tile C
+        if (isRoadCode(cC)) {
+          evalSeg(0, 0, cC, 0, -1, cN, segR);
+          evalSeg(0, 0, cC, 0, 1, cS, segR);
+          evalSeg(0, 0, cC, -1, 0, cW, segR);
+          evalSeg(0, 0, cC, 1, 0, cE, segR);
+          evalSeg(0, 0, cC, -1, -1, cNW, segR);
+          evalSeg(0, 0, cC, 1, -1, cNE, segR);
+          evalSeg(0, 0, cC, -1, 1, cSW, segR);
+          evalSeg(0, 0, cC, 1, 1, cSE, segR);
+        }
+
+        // Cross-corner diagonal segments passing adjacent to tile C (eliminates all diagonal pinching!)
+        evalSeg(0, -1, cN, 1, 0, cE, segR);
+        evalSeg(1, 0, cE, 0, 1, cS, segR);
+        evalSeg(0, 1, cS, -1, 0, cW, segR);
+        evalSeg(-1, 0, cW, 0, -1, cN, segR);
+      }
+
+      const wRoadTotal = Math.max(wRoadDirt, wRoadCobble, wRoadRoyal);
 
       // Smooth organic domain-warped river field (treats river=10 and bridge=11 as continuous water beneath bridges)
       const isWaterTile = (c: number) => c === 10 || c === 11;

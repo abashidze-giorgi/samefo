@@ -16,6 +16,7 @@ export interface AttackContext {
   defenderTerrain?: TerrainType;
   attackerResearchedTechs?: string[];
   defenderResearchedTechs?: string[];
+  attackerIsBankrupt?: boolean;
   /** @deprecated Passive Smithy stacks disabled in v4; bonuses come from researched technologies. */
   attackerSmithyCount?: number;
   /** @deprecated Passive Smithy stacks disabled in v4; bonuses come from researched technologies. */
@@ -41,6 +42,34 @@ export const baseAttackCalculator: CalculatorModule<AttackContext, number> = {
   },
 };
 
+export const vsCavalryBonusCalculator: CalculatorModule<AttackContext, number> = {
+  id: 'attack_vs_cavalry_bonus',
+  label: 'კავალერიის წინააღმდეგ უპირატესობა',
+  order: 15,
+  compute: (ctx, current) => {
+    if (!ctx.defender || ctx.defender.entityType !== 'unit' || current <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const attackerParams = EntityRegistry.getUnit(ctx.attacker.moduleId)?.getParams(ctx.params);
+    const bonus = Number(attackerParams?.vsCavalryAttackAdd ?? 0);
+    if (bonus <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const defenderParams = EntityRegistry.getUnit(ctx.defender.moduleId)?.getParams(ctx.params);
+    const isDefenderCavalry =
+      defenderParams?.branch === 'cavalry' || Boolean(defenderParams?.isMounted);
+    if (!isDefenderCavalry) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    return {
+      value: current + bonus,
+      delta: bonus,
+      reason: `შუბის დარტყმა კავალერიაზე (+${bonus})`,
+      skipIfZero: true,
+    };
+  },
+};
+
 export const researchedTechAttackBonusCalculator: CalculatorModule<
   AttackContext,
   number
@@ -57,10 +86,15 @@ export const researchedTechAttackBonusCalculator: CalculatorModule<
       ctx.params,
     );
     let pct = getTechBonusTotal(techs, 'attack_percent', ctx.params);
+    if (uParams?.branch === 'infantry' || uParams?.branch === 'cavalry') {
+      pct += getTechBonusTotal(techs, 'melee_cavalry_attack_percent', ctx.params);
+    }
     if (uParams?.branch === 'infantry') {
       pct += getTechBonusTotal(techs, 'infantry_attack_percent', ctx.params);
     } else if (uParams?.branch === 'ranged') {
       pct += getTechBonusTotal(techs, 'ranged_attack_percent', ctx.params);
+    } else if (uParams?.branch === 'artillery') {
+      pct += getTechBonusTotal(techs, 'artillery_attack_percent', ctx.params);
     }
     if (pct <= 0) {
       return { value: current, delta: 0, skipIfZero: true };
@@ -81,6 +115,21 @@ export const terrainAttackBonusCalculator: CalculatorModule<AttackContext, numbe
   order: 30,
   compute: (ctx, current) => {
     const terrain = ctx.params.terrain[ctx.attackerTerrain];
+    const uParams = EntityRegistry.getUnit(ctx.attacker.moduleId)?.getParams(ctx.params);
+    // Archers get explicit highGroundDamageMult (1.25x = +25%) on hills instead of standard terrain %
+    if (
+      ctx.attackerTerrain === 'hill' &&
+      uParams?.highGroundDamageMult &&
+      uParams.highGroundDamageMult > 1
+    ) {
+      const after = current * uParams.highGroundDamageMult;
+      return {
+        value: after,
+        delta: after - current,
+        reason: `მაღლობიდან სროლა (×${uParams.highGroundDamageMult.toFixed(2)})`,
+        skipIfZero: true,
+      };
+    }
     const pct = terrain?.attackModifierPercent ?? 0;
     const delta = (current * pct) / 100;
     return {
@@ -120,6 +169,30 @@ export const siegeBuildingMultiplierCalculator: CalculatorModule<
   },
 };
 
+export const bankruptcyPenaltyCalculator: CalculatorModule<AttackContext, number> = {
+  id: 'attack_bankruptcy_penalty',
+  label: 'ხაზინის გაკოტრების პენალტი',
+  order: 38,
+  compute: (ctx, current) => {
+    if (!ctx.attackerIsBankrupt || current <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const uParams = EntityRegistry.getUnit(ctx.attacker.moduleId)?.getParams(ctx.params);
+    const hasGoldUpkeep = Number(uParams?.upkeepPerSec?.gold ?? 0) > 0;
+    if (!hasGoldUpkeep) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const penalty = Math.max(0.1, Math.min(0.9, Number(ctx.params.modifiers.bankruptcyAttackPenalty ?? 0.5)));
+    const after = current * (1 - penalty);
+    return {
+      value: after,
+      delta: after - current,
+      reason: `ოქროს დეფიციტი (-${Math.round(penalty * 100)}% შეტევა)`,
+      skipIfZero: true,
+    };
+  },
+};
+
 export const defenseMitigationCalculator: CalculatorModule<AttackContext, number> = {
   id: 'attack_defense_mitigation',
   label: 'მტრის დაცვის შემცირება',
@@ -128,14 +201,38 @@ export const defenseMitigationCalculator: CalculatorModule<AttackContext, number
     if (!ctx.defender) {
       return { value: current, delta: 0, skipIfZero: true };
     }
+    const attackerParams = EntityRegistry.getUnit(ctx.attacker.moduleId)?.getParams(ctx.params);
+    const defenderParams =
+      ctx.defender.entityType === 'unit'
+        ? EntityRegistry.getUnit(ctx.defender.moduleId)?.getParams(ctx.params)
+        : undefined;
     const defRes = calculateDefense({
       entity: ctx.defender,
       terrain: ctx.defenderTerrain ?? 'plain',
       researchedTechs: ctx.defenderResearchedTechs ?? [],
       params: ctx.params,
     });
+    let effectiveDef = defRes.value;
+    // Heavy Shields tech: +5 ranged defense bonus for infantry vs ranged attackers
+    if (
+      attackerParams?.branch === 'ranged' &&
+      defenderParams?.branch === 'infantry' &&
+      ctx.defenderResearchedTechs?.length
+    ) {
+      effectiveDef += getTechBonusTotal(
+        ctx.defenderResearchedTechs,
+        'infantry_ranged_defense_flat',
+        ctx.params,
+      );
+    }
+    // Crossbowman armor piercing (e.g. 0.5 ignores 50% of defender armor)
+    const pierce = Math.max(0, Math.min(0.95, Number(attackerParams?.armorPiercing ?? 0)));
+    if (pierce > 0) {
+      effectiveDef = effectiveDef * (1 - pierce);
+    }
+
     const rawPct =
-      defRes.value * ctx.params.modifiers.defenseMitigationPercentPerPoint;
+      effectiveDef * ctx.params.modifiers.defenseMitigationPercentPerPoint;
     const cappedPct = Math.min(
       ctx.params.modifiers.maxDefenseMitigationPercent,
       Math.max(0, rawPct),
@@ -145,16 +242,21 @@ export const defenseMitigationCalculator: CalculatorModule<AttackContext, number
     return {
       value: after,
       delta: after - current,
-      reason: `დაცვა ${defRes.value.toFixed(1)} (-${cappedPct.toFixed(0)}%)`,
+      reason:
+        pierce > 0
+          ? `დაცვა ${effectiveDef.toFixed(1)} (გამჭოლი -${Math.round(pierce * 100)}%, -${cappedPct.toFixed(0)}%)`
+          : `დაცვა ${effectiveDef.toFixed(1)} (-${cappedPct.toFixed(0)}%)`,
     };
   },
 };
 
 export function registerAttackCalculators(): void {
   attackPipeline.register(baseAttackCalculator);
+  attackPipeline.register(vsCavalryBonusCalculator);
   attackPipeline.register(researchedTechAttackBonusCalculator);
   attackPipeline.register(terrainAttackBonusCalculator);
   attackPipeline.register(siegeBuildingMultiplierCalculator);
+  attackPipeline.register(bankruptcyPenaltyCalculator);
   attackPipeline.register(defenseMitigationCalculator);
 }
 

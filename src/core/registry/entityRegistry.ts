@@ -21,6 +21,7 @@ export interface BuildingModuleDefinition {
     | 'artillery_foundry'
     | 'palisade'
     | 'stone_wall'
+    | 'wood_gate'
     | 'gate'
     | 'watchtower'
     | 'generic';
@@ -35,11 +36,16 @@ export interface UnitModuleDefinition {
     | 'worker'
     | 'swordsman'
     | 'spearman'
+    | 'monaspa_infantry'
     | 'archer'
     | 'crossbowman'
+    | 'kipchak_horse_archer'
     | 'cavalry'
     | 'heavy_cavalry'
+    | 'monaspa_cavalry'
     | 'cannon'
+    | 'multi_barrel_organ'
+    | 'siege_bombard'
     | 'generic';
   getParams: (params: GameParameters) => UnitParam;
 }

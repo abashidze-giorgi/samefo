@@ -76,11 +76,9 @@ export function computeBridgeBuildCost(
   const c = createEmptyResources();
   if (material === 'stone') {
     c.wood = 15 * secs * widthTier;
-    c.stone = 40 * secs * widthTier;
-    c.gold = 12 * secs * widthTier;
+    c.stone = 55 * secs * widthTier;
   } else {
-    c.wood = 25 * secs * widthTier;
-    c.stone = 10 * secs * widthTier;
+    c.wood = 35 * secs * widthTier;
   }
   return c;
 }
@@ -92,12 +90,10 @@ export function computeBridgeWidenCost(
   const secs = Math.max(MIN_BRIDGE_SECTIONS, Math.round(sectionCount));
   const c = createEmptyResources();
   if (material === 'stone') {
-    c.wood = 10 * secs;
-    c.stone = 32 * secs;
-    c.gold = 10 * secs;
+    c.wood = 15 * secs;
+    c.stone = 55 * secs;
   } else {
-    c.wood = 20 * secs;
-    c.stone = 10 * secs;
+    c.wood = 35 * secs;
   }
   return c;
 }
@@ -108,9 +104,8 @@ export function computeBridgeStoneUpgradeCost(
 ): ResourceBundle {
   const secs = Math.max(MIN_BRIDGE_SECTIONS, Math.round(sectionCount));
   const c = createEmptyResources();
-  c.wood = 10 * secs;
-  c.stone = 30 * secs * widthTier;
-  c.gold = 12 * secs * widthTier;
+  c.wood = 15 * secs * widthTier;
+  c.stone = 55 * secs * widthTier;
   return c;
 }
 
@@ -121,9 +116,9 @@ export function computeBridgeMaxHp(
 ): number {
   const secs = Math.max(MIN_BRIDGE_SECTIONS, Math.round(sectionCount));
   if (material === 'stone') {
-    return Math.round((620 + secs * 95) * (1 + (widthTier - 1) * 0.4));
+    return Math.round(1400 * secs * (1 + (widthTier - 1) * 0.4));
   }
-  return Math.round((260 + secs * 45) * (1 + (widthTier - 1) * 0.35));
+  return Math.round(400 * secs * (1 + (widthTier - 1) * 0.35));
 }
 
 export function computeBridgeBuildTimeSec(
@@ -131,7 +126,7 @@ export function computeBridgeBuildTimeSec(
   material: BridgeMaterial,
 ): number {
   const secs = Math.max(MIN_BRIDGE_SECTIONS, Math.round(sectionCount));
-  return Math.round((material === 'stone' ? 5.5 : 3.2) * secs);
+  return Math.round((material === 'stone' ? 5.5 : 3.5) * secs);
 }
 
 /** Lane offsets around the primary centerline for 1, 2, or 3 parallel bridge lanes */
@@ -761,6 +756,7 @@ export function isBridgeStepAllowed(
   toX: number,
   toY: number,
   index: BridgeCollisionIndex,
+  options?: { isHeavyArtillery?: boolean; woodenBlocksHeavyArtillery?: boolean },
 ): boolean {
   const fk = tileKey(fromX, fromY);
   const tk = tileKey(toX, toY);
@@ -769,6 +765,17 @@ export function isBridgeStepAllowed(
 
   // Unfinished bridge decks are strictly impassable
   if (toBridge && !toBridge.completed) return false;
+
+  // Heavy artillery cannot cross wooden bridges (JSON: blocks_heavy_artillery: true)
+  const blockWooden = options?.woodenBlocksHeavyArtillery ?? true;
+  if (
+    options?.isHeavyArtillery &&
+    blockWooden &&
+    toBridge &&
+    toBridge.material === 'wood'
+  ) {
+    return false;
+  }
 
   if (!fromBridge && !toBridge) {
     // Prevent diagonal corner-cutting across an adjacent bridge's railing

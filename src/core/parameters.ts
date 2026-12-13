@@ -1,10 +1,13 @@
 import { RAW_GAME_PARAMETERS as rawParameters } from './defaultParametersData.ts';
 import {
+  type BridgeMaterial,
+  type BridgeTierConfig,
   type BuildingParam,
   type BuildingUpgradeLevelParam,
   type DiplomaticRelation,
   type EntityInstance,
   type GameParameters,
+  type GateOrientation,
   type GlobalRegionId,
   type MapClusterRange,
   type MapDepositRange,
@@ -21,6 +24,7 @@ import {
   type TerrainType,
   type UnitBranch,
   type UnitCombatStance,
+  type UnitParam,
   type UpgradeEffectKind,
   type UpgradeLevelEffect,
 } from './types.ts';
@@ -71,15 +75,61 @@ export function createStartingResources(params: GameParameters): ResourceBundle 
 }
 
 export const ROAD_BUILD_COSTS: Record<RoadTerrainType, ResourceBundle> = {
-  road_dirt: { food: 0, wood: 5, stone: 10, iron: 0, gold: 0, coal: 0 },
-  road_cobble: { food: 0, wood: 10, stone: 20, iron: 0, gold: 0, coal: 0 },
-  road_royal: { food: 0, wood: 0, stone: 35, iron: 0, gold: 15, coal: 0 },
+  road_dirt: { food: 0, wood: 2, stone: 2, iron: 0, gold: 0, coal: 0 },
+  road_cobble: { food: 0, wood: 0, stone: 8, iron: 0, gold: 0, coal: 0 },
+  road_royal: { food: 0, wood: 0, stone: 14, iron: 0, gold: 3, coal: 0 },
 };
 
 export const DEFAULT_ROAD_CONSTRUCTION: Record<RoadTerrainType, RoadBuildTierConfig> = {
-  road_dirt: { cost: { ...ROAD_BUILD_COSTS.road_dirt }, buildTimeSec: 4 },
-  road_cobble: { cost: { ...ROAD_BUILD_COSTS.road_cobble }, buildTimeSec: 7 },
-  road_royal: { cost: { ...ROAD_BUILD_COSTS.road_royal }, buildTimeSec: 10 },
+  road_dirt: {
+    cost: { ...ROAD_BUILD_COSTS.road_dirt },
+    buildTimeSec: 1,
+    speedBonusPercent: 25,
+    hp: 150,
+    prerequisites: [{ kind: 'building', buildingId: 'samamasakhliso', minLevel: 1 }],
+    canUpgradeTo: 'road_cobble',
+  },
+  road_cobble: {
+    cost: { ...ROAD_BUILD_COSTS.road_cobble },
+    buildTimeSec: 2,
+    speedBonusPercent: 50,
+    hp: 350,
+    prerequisites: [{ kind: 'building', buildingId: 'smithy', minLevel: 1 }],
+    canUpgradeTo: 'road_royal',
+  },
+  road_royal: {
+    cost: { ...ROAD_BUILD_COSTS.road_royal },
+    buildTimeSec: 3,
+    speedBonusPercent: 80,
+    hp: 600,
+    prerequisites: [
+      { kind: 'building', buildingId: 'academy', minLevel: 1 },
+      { kind: 'tech', techId: 'tech_royal_roads' },
+    ],
+    canUpgradeTo: null,
+  },
+};
+
+export const DEFAULT_BRIDGE_CONSTRUCTION: Record<BridgeMaterial, BridgeTierConfig> = {
+  wood: {
+    costPerTile: { food: 0, wood: 35, stone: 0, iron: 0, gold: 0, coal: 0 },
+    buildTimePerTileSec: 3.5,
+    speedBonusPercent: 15,
+    hpPerTile: 400,
+    blocksHeavyArtillery: true,
+    prerequisites: [{ kind: 'building', buildingId: 'samamasakhliso', minLevel: 1 }],
+  },
+  stone: {
+    costPerTile: { food: 0, wood: 15, stone: 55, iron: 0, gold: 0, coal: 0 },
+    buildTimePerTileSec: 5.5,
+    speedBonusPercent: 45,
+    hpPerTile: 1400,
+    blocksHeavyArtillery: false,
+    prerequisites: [
+      { kind: 'building', buildingId: 'academy', minLevel: 1 },
+      { kind: 'tech', techId: 'tech_stone_bridges' },
+    ],
+  },
 };
 
 export function getRoadBuildConfig(
@@ -92,6 +142,10 @@ export function getRoadBuildConfig(
     return {
       cost: { ...fallback.cost },
       buildTimeSec: fallback.buildTimeSec,
+      speedBonusPercent: fallback.speedBonusPercent,
+      hp: fallback.hp,
+      prerequisites: [...(fallback.prerequisites ?? [])],
+      canUpgradeTo: fallback.canUpgradeTo,
     };
   }
   const cost = createEmptyResources();
@@ -100,8 +154,55 @@ export function getRoadBuildConfig(
   }
   return {
     cost,
-    buildTimeSec: Math.max(1, Number(cfg.buildTimeSec ?? fallback.buildTimeSec)),
+    buildTimeSec: Math.max(0.5, Number(cfg.buildTimeSec ?? fallback.buildTimeSec)),
+    speedBonusPercent: Number(cfg.speedBonusPercent ?? fallback.speedBonusPercent ?? 25),
+    hp: Math.max(50, Math.round(cfg.hp ?? fallback.hp ?? 150)),
+    prerequisites: Array.isArray(cfg.prerequisites) ? cfg.prerequisites : [...(fallback.prerequisites ?? [])],
+    canUpgradeTo: cfg.canUpgradeTo !== undefined ? cfg.canUpgradeTo : fallback.canUpgradeTo,
   };
+}
+
+export function getBridgeTierConfig(
+  params: Pick<GameParameters, 'bridgeConstruction'> | undefined,
+  material: BridgeMaterial,
+): BridgeTierConfig {
+  const fallback = DEFAULT_BRIDGE_CONSTRUCTION[material];
+  const cfg = params?.bridgeConstruction?.[material];
+  if (!cfg) {
+    return {
+      ...fallback,
+      costPerTile: { ...fallback.costPerTile },
+      prerequisites: [...(fallback.prerequisites ?? [])],
+    };
+  }
+  const costPerTile = createEmptyResources();
+  for (const rid of RESOURCE_IDS) {
+    costPerTile[rid] = Math.max(0, Math.round(cfg.costPerTile?.[rid] ?? fallback.costPerTile[rid] ?? 0));
+  }
+  return {
+    costPerTile,
+    buildTimePerTileSec: Math.max(0.5, Number(cfg.buildTimePerTileSec ?? fallback.buildTimePerTileSec)),
+    speedBonusPercent: Number(cfg.speedBonusPercent ?? fallback.speedBonusPercent),
+    hpPerTile: Math.max(100, Math.round(cfg.hpPerTile ?? fallback.hpPerTile)),
+    blocksHeavyArtillery: Boolean(cfg.blocksHeavyArtillery ?? fallback.blocksHeavyArtillery),
+    prerequisites: Array.isArray(cfg.prerequisites) ? cfg.prerequisites : [...(fallback.prerequisites ?? [])],
+  };
+}
+
+export function computeDemolishRefund(
+  cost: Partial<ResourceBundle> | undefined,
+  refundRatio = 0.5,
+): ResourceBundle {
+  const ratio = Math.max(0, Math.min(1, Number.isFinite(refundRatio) ? refundRatio : 0.5));
+  const out = createEmptyResources();
+  if (!cost || ratio <= 0) return out;
+  for (const rid of RESOURCE_IDS) {
+    const val = Number(cost[rid] ?? 0);
+    if (val > 0) {
+      out[rid] = Math.floor(val * ratio);
+    }
+  }
+  return out;
 }
 
 export function canAfford(
@@ -196,9 +297,17 @@ export function calculateMarketTradeQuote(args: {
   buyResourceId: ResourceId;
   sellAmount: number;
   marketRates?: Partial<Record<ResourceId, number>> | null;
+  baseFeePercent?: number;
+  priceShiftPer100?: number;
 }): MarketTradeQuote {
   const { sellResourceId, buyResourceId } = args;
   const sellAmount = Math.max(10, Math.min(1000, Math.round(args.sellAmount)));
+  const feePct = Math.max(0, Math.min(60, Number(args.baseFeePercent ?? 20)));
+  const feeFactor = Math.max(0.2, 1 - feePct / 100);
+  const shiftPer100 = Math.max(0.005, Math.min(0.25, Number(args.priceShiftPer100 ?? 0.05)));
+  const stepDownFactor = Math.max(0.8, 1 - shiftPer100 / 10);
+  const stepUpFactor = 1 + shiftPer100 / 10;
+
   const baseRates = createDefaultMarketRates();
   const currentRates: Record<ResourceId, number> = {
     ...baseRates,
@@ -239,18 +348,18 @@ export function calculateMarketTradeQuote(args: {
     const sRate = nextRates[sellResourceId];
     const bRate = nextRates[buyResourceId];
 
-    const stepValue = step * sellBase * sRate * MARKET_FEE_FACTOR;
+    const stepValue = step * sellBase * sRate * feeFactor;
     const stepBought = stepValue / Math.max(0.05, buyBase * bRate);
     totalReceivedRaw += stepBought;
 
     const scale = step / 10;
     nextRates[sellResourceId] = Math.max(
       MARKET_MIN_RATE,
-      Number((sRate * Math.pow(0.9935, scale)).toFixed(4)),
+      Number((sRate * Math.pow(stepDownFactor, scale)).toFixed(4)),
     );
     nextRates[buyResourceId] = Math.min(
       MARKET_MAX_RATE,
-      Number((bRate * Math.pow(1.0075, scale)).toFixed(4)),
+      Number((bRate * Math.pow(stepUpFactor, scale)).toFixed(4)),
     );
 
     remaining -= step;
@@ -284,6 +393,10 @@ export const UPGRADE_EFFECT_LABELS: Record<
   production_percent: { label: 'წარმოება / მოპოვება', suffix: '%' },
   train_speed_percent: { label: 'წვრთნის აჩქარება', suffix: '%' },
   resource_reserve_flat: { label: 'რესურსის მარაგი (+)', suffix: '' },
+  dropoff_bonus_percent: { label: 'ჩაბარებული რესურსის ბონუსი', suffix: '%' },
+  tower_attack_flat: { label: 'კოშკის შეტევა (+)', suffix: '' },
+  tower_range_flat: { label: 'კოშკის რადიუსი (+)', suffix: '' },
+  tower_cannonballs: { label: 'ზარბაზნის ბირთვების სროლა', suffix: '' },
 };
 
 export const TECH_EFFECT_LABELS: Record<
@@ -291,17 +404,27 @@ export const TECH_EFFECT_LABELS: Record<
   { label: string; suffix: string }
 > = {
   attack_percent: { label: 'საერთო შეტევა', suffix: '%' },
-  defense_percent: { label: 'საერთო დაცვა', suffix: '%' },
+  melee_cavalry_attack_percent: { label: 'ხელჩართული და კავალერიის შეტევა', suffix: '%' },
+  defense_percent: { label: 'ბიოლოგიური ჯარის დაცვა', suffix: '%' },
   infantry_attack_percent: { label: 'ქვეითების შეტევა', suffix: '%' },
+  infantry_ranged_defense_flat: { label: 'ქვეითების დაცვა ისრებისგან (+)', suffix: '' },
   ranged_attack_percent: { label: 'მსროლელების შეტევა', suffix: '%' },
+  ranged_range_flat: { label: 'მსროლელების სროლის მანძილი (+)', suffix: '' },
   cavalry_speed_percent: { label: 'კავალერიის სიჩქარე', suffix: '%' },
-  gather_speed_percent: { label: 'გლეხების მოპოვება', suffix: '%' },
-  farm_gather_percent: { label: 'ფერმის მოსავალი', suffix: '%' },
+  cavalry_hp_percent: { label: 'კავალერიის სიცოცხლე (HP)', suffix: '%' },
+  gather_speed_percent: { label: 'გლეხების ყველა მოპოვება', suffix: '%' },
+  stone_gather_percent: { label: 'ქვის მოპოვების სიჩქარე', suffix: '%' },
+  farm_gather_percent: { label: 'საჭმლის მოპოვება (ფერმა)', suffix: '%' },
   mine_output_percent: { label: 'მაღაროების მოპოვება', suffix: '%' },
-  carry_capacity_flat: { label: 'ტვირთამწეობა', suffix: '' },
-  build_speed_percent: { label: 'მშენებლობის სიჩქარე', suffix: '%' },
+  carry_capacity_flat: { label: 'ტვირთამწეობა (+)', suffix: '' },
+  build_speed_percent: { label: 'მშენებლობის და შეკეთების სიჩქარე', suffix: '%' },
   building_hp_percent: { label: 'შენობების გამძლეობა', suffix: '%' },
   stone_bridges: { label: 'ქვის ხიდების გახსნა', suffix: '' },
+  royal_roads: { label: 'სამეფო გზის გახსნა', suffix: '' },
+  artillery_attack_percent: { label: 'არტილერიის შეტევა', suffix: '%' },
+  artillery_reload_percent: { label: 'არტილერიის გადატენის აჩქარება (-)', suffix: '%' },
+  artillery_close_aoe_percent: { label: 'არტილერიის ახლო AoE გაშლა', suffix: '%' },
+  gold_upkeep_reduction_percent: { label: 'ოქროს შენახვის ხარჯის შემცირება (-)', suffix: '%' },
 };
 
 export function synthesizeLegacyUpgradeLevels(
@@ -547,15 +670,21 @@ export function checkPrerequisites(args: {
 
 export function getBuildingFootprint(
   bParams: BuildingParam | undefined,
+  orientation?: GateOrientation,
 ): { w: number; h: number } {
-  return {
-    w: Math.max(1, Math.round(bParams?.footprintW ?? 2)),
-    h: Math.max(1, Math.round(bParams?.footprintH ?? 2)),
-  };
+  const baseW = Math.max(1, Math.round(bParams?.footprintW ?? 2));
+  const baseH = Math.max(1, Math.round(bParams?.footprintH ?? 2));
+  if (bParams?.isGate && orientation === 'ns') {
+    return { w: baseH, h: baseW };
+  }
+  return { w: baseW, h: baseH };
 }
 
-export function getBuildingRadius(bParams: BuildingParam | undefined): number {
-  const { w, h } = getBuildingFootprint(bParams);
+export function getBuildingRadius(
+  bParams: BuildingParam | undefined,
+  orientation?: GateOrientation,
+): number {
+  const { w, h } = getBuildingFootprint(bParams, orientation);
   return Math.max(w, h) * 0.55;
 }
 
@@ -574,6 +703,126 @@ export function getFootprintCells(
     }
   }
   return cells;
+}
+
+/**
+ * Automatically chooses gate orientation ('ew' along gx, 'ns' along gy)
+ * for any gate width (3×1 wooden gate OR 4×1 stone gate) by inspecting
+ * walls underneath the footprint AND walls at both outer attachment ends.
+ */
+export function resolveAutoGateOrientation(
+  gx: number,
+  gy: number,
+  entities: Record<string, EntityInstance>,
+  params: GameParameters,
+  footprintW = 3,
+): GateOrientation {
+  const wallSet = new Set<string>();
+  for (const ent of Object.values(entities)) {
+    if (ent.entityType !== 'building') continue;
+    const bp = params.buildings[ent.moduleId];
+    if (!bp?.allowAdjacentWall) continue;
+    const fp = getBuildingFootprint(bp, ent.orientation);
+    for (const c of getFootprintCells(Math.round(ent.x), Math.round(ent.y), fp.w, fp.h)) {
+      wallSet.add(`${c.x},${c.y}`);
+    }
+  }
+
+  const span = Math.max(2, Math.round(footprintW));
+  const ewMinX = gx - Math.floor((span - 1) / 2);
+  const ewMaxX = ewMinX + span - 1;
+  const nsMinY = gy - Math.floor((span - 1) / 2);
+  const nsMaxY = nsMinY + span - 1;
+
+  let ewScore = 0;
+  let nsScore = 0;
+
+  // Walls directly along the gate span strongly indicate the exact wall run
+  for (let x = ewMinX; x <= ewMaxX; x++) {
+    if (x !== gx && wallSet.has(`${x},${gy}`)) ewScore += 4;
+  }
+  for (let y = nsMinY; y <= nsMaxY; y++) {
+    if (y !== gy && wallSet.has(`${gx},${y}`)) nsScore += 4;
+  }
+
+  // Outer attachment ends
+  if (wallSet.has(`${ewMinX - 1},${gy}`)) ewScore += 3;
+  if (wallSet.has(`${ewMaxX + 1},${gy}`)) ewScore += 3;
+  if (wallSet.has(`${ewMinX - 1},${gy - 1}`) || wallSet.has(`${ewMinX - 1},${gy + 1}`)) ewScore += 1;
+  if (wallSet.has(`${ewMaxX + 1},${gy - 1}`) || wallSet.has(`${ewMaxX + 1},${gy + 1}`)) ewScore += 1;
+
+  if (wallSet.has(`${gx},${nsMinY - 1}`)) nsScore += 3;
+  if (wallSet.has(`${gx},${nsMaxY + 1}`)) nsScore += 3;
+  if (wallSet.has(`${gx - 1},${nsMinY - 1}`) || wallSet.has(`${gx + 1},${nsMinY - 1}`)) nsScore += 1;
+  if (wallSet.has(`${gx - 1},${nsMaxY + 1}`) || wallSet.has(`${gx + 1},${nsMaxY + 1}`)) nsScore += 1;
+
+  return nsScore > ewScore ? 'ns' : 'ew';
+}
+
+/**
+ * Returns a gate's footprint tiles, center archway tiles (1 lane for 3×1 wood gate,
+ * 2 parallel lanes for 4×1 stone gate), outer solid pier tiles, and the corresponding
+ * entrance road tiles on BOTH sides of the archway.
+ */
+export function getGateEntranceRoadCells(
+  gx: number,
+  gy: number,
+  orientation: GateOrientation = 'ew',
+  footprintW = 3,
+  footprintH = 1,
+): {
+  footprint: Array<{ x: number; y: number }>;
+  archTile: { x: number; y: number };
+  archTiles: Array<{ x: number; y: number }>;
+  pierTiles: Array<{ x: number; y: number }>;
+  entrances: Array<{ x: number; y: number }>;
+} {
+  const w = orientation === 'ns' ? footprintH : footprintW;
+  const h = orientation === 'ns' ? footprintW : footprintH;
+  const minX = gx - Math.floor((w - 1) / 2);
+  const maxX = minX + w - 1;
+  const minY = gy - Math.floor((h - 1) / 2);
+  const maxY = minY + h - 1;
+
+  const footprint = getFootprintCells(gx, gy, w, h);
+  const archTiles: Array<{ x: number; y: number }> = [];
+  const pierTiles: Array<{ x: number; y: number }> = [];
+
+  if (orientation === 'ns') {
+    for (const c of footprint) {
+      if (h >= 3 && (c.y === minY || c.y === maxY)) {
+        pierTiles.push(c);
+      } else {
+        archTiles.push(c);
+      }
+    }
+  } else {
+    for (const c of footprint) {
+      if (w >= 3 && (c.x === minX || c.x === maxX)) {
+        pierTiles.push(c);
+      } else {
+        archTiles.push(c);
+      }
+    }
+  }
+
+  const archTile =
+    archTiles[0] ?? { x: Math.floor((minX + maxX) / 2), y: Math.floor((minY + maxY) / 2) };
+
+  const entrances: Array<{ x: number; y: number }> = [];
+  if (orientation === 'ns') {
+    for (const ac of archTiles) {
+      entrances.push({ x: minX - 1, y: ac.y });
+      entrances.push({ x: maxX + 1, y: ac.y });
+    }
+  } else {
+    for (const ac of archTiles) {
+      entrances.push({ x: ac.x, y: minY - 1 });
+      entrances.push({ x: ac.x, y: maxY + 1 });
+    }
+  }
+
+  return { footprint, archTile, archTiles, pierTiles, entrances };
 }
 
 export const UNIFIED_MINE_BUILD_ID = 'mine' as const;
@@ -723,12 +972,16 @@ export function validateBuildingPlacementShared(args: {
   mapSeed?: number;
   regionId?: GlobalRegionId;
   sectorId?: string;
+  orientation?: GateOrientation;
+  ownerUid?: string;
 }): {
   ok: boolean;
   error?: string;
   resolvedModuleId?: string;
   snappedGx?: number;
   snappedGy?: number;
+  resolvedOrientation?: GateOrientation;
+  replacedWallIds?: string[];
 } {
   const {
     mapWidth,
@@ -784,7 +1037,11 @@ export function validateBuildingPlacementShared(args: {
   const bParams = params.buildings[buildingModuleId];
   if (!bParams) return { ok: false, error: 'უცნობი შენობა.' };
 
-  const { w, h } = getBuildingFootprint(bParams);
+  const resolvedOrientation: GateOrientation | undefined = bParams.isGate
+    ? args.orientation ??
+      resolveAutoGateOrientation(gx, gy, entities, params, bParams.footprintW)
+    : undefined;
+  const { w, h } = getBuildingFootprint(bParams, resolvedOrientation);
   const cells = getFootprintCells(gx, gy, w, h);
   const requiredTerrain = bParams.requiredTerrain ?? null;
 
@@ -845,7 +1102,9 @@ export function validateBuildingPlacementShared(args: {
           error: `${terrainName}-ზე მხოლოდ მაღარო იდგმება.`,
         };
       }
-      if (!params.terrain[terrain]?.buildable) {
+      const isRoadTile =
+        terrain === 'road_dirt' || terrain === 'road_cobble' || terrain === 'road_royal';
+      if (!params.terrain[terrain]?.buildable && !(bParams.isFortification && isRoadTile)) {
         return {
           ok: false,
           error: `ამ ადგილას (${terrainName}) მშენებლობა შეუძლებელია.`,
@@ -870,11 +1129,12 @@ export function validateBuildingPlacementShared(args: {
   const maxX = minX + w - 1;
   const minY = gy - Math.floor((h - 1) / 2);
   const maxY = minY + h - 1;
+  const replacedWallIds: string[] = [];
 
   for (const other of Object.values(entities)) {
     if (other.entityType !== 'building') continue;
     const otherParams = params.buildings[other.moduleId];
-    const otherFp = getBuildingFootprint(otherParams);
+    const otherFp = getBuildingFootprint(otherParams, other.orientation);
     const ox0 = Math.round(other.x) - Math.floor((otherFp.w - 1) / 2);
     const ox1 = ox0 + otherFp.w - 1;
     const oy0 = Math.round(other.y) - Math.floor((otherFp.h - 1) / 2);
@@ -883,6 +1143,14 @@ export function validateBuildingPlacementShared(args: {
     const overlapsDirectly =
       minX <= ox1 && maxX >= ox0 && minY <= oy1 && maxY >= oy0;
     if (overlapsDirectly) {
+      const canReplaceWallWithGate =
+        bParams.isGate &&
+        (other.moduleId === 'palisade' || other.moduleId === 'stone_wall') &&
+        (!args.ownerUid || other.ownerUid === args.ownerUid);
+      if (canReplaceWallWithGate) {
+        replacedWallIds.push(other.id);
+        continue;
+      }
       return {
         ok: false,
         error: 'ეს ადგილი უკვე დაკავებულია სხვა შენობით.',
@@ -912,6 +1180,8 @@ export function validateBuildingPlacementShared(args: {
     resolvedModuleId: buildingModuleId,
     snappedGx: gx,
     snappedGy: gy,
+    resolvedOrientation,
+    replacedWallIds,
   };
 }
 
@@ -929,6 +1199,78 @@ export function getTechBonusTotal(
     }
   }
   return total;
+}
+
+export function getUnitEffectiveMaxHp(
+  uParams: UnitParam | undefined,
+  researchedTechs: string[] | undefined,
+  params: GameParameters,
+): number {
+  if (!uParams) return 100;
+  let hp = uParams.maxHp;
+  if (uParams.branch === 'cavalry' || uParams.isMounted) {
+    const pct = getTechBonusTotal(researchedTechs, 'cavalry_hp_percent', params);
+    if (pct > 0) hp = Math.round(hp * (1 + pct / 100));
+  }
+  return Math.max(1, hp);
+}
+
+export function getUnitEffectiveRange(
+  uParams: UnitParam | undefined,
+  researchedTechs: string[] | undefined,
+  params: GameParameters,
+): number {
+  if (!uParams) return 1;
+  let range = uParams.attackRange;
+  if (uParams.branch === 'ranged') {
+    range += getTechBonusTotal(researchedTechs, 'ranged_range_flat', params);
+  }
+  return Math.max(0.5, Number(range.toFixed(2)));
+}
+
+export function getUnitEffectiveReloadSec(
+  uParams: UnitParam | undefined,
+  researchedTechs: string[] | undefined,
+  params: GameParameters,
+): number {
+  if (!uParams) return 1.2;
+  let cd = uParams.attackCooldownSec;
+  if (uParams.branch === 'artillery') {
+    const reductionPct = Math.min(
+      75,
+      getTechBonusTotal(researchedTechs, 'artillery_reload_percent', params),
+    );
+    if (reductionPct > 0) {
+      cd = cd * (1 - reductionPct / 100);
+    }
+  }
+  return Math.max(0.35, Number(cd.toFixed(2)));
+}
+
+export function getPlayerUpkeepPerSec(
+  ownerUid: string,
+  entities: Record<string, EntityInstance>,
+  researchedTechs: string[] | undefined,
+  params: GameParameters,
+): { food: number; gold: number } {
+  let food = 0;
+  let gold = 0;
+  const goldReductionPct = Math.min(
+    80,
+    getTechBonusTotal(researchedTechs, 'gold_upkeep_reduction_percent', params),
+  );
+  const goldMult = Math.max(0.2, 1 - goldReductionPct / 100);
+  for (const entity of Object.values(entities)) {
+    if (entity.entityType !== 'unit' || entity.ownerUid !== ownerUid) continue;
+    const uParams = params.units?.[entity.moduleId];
+    if (!uParams?.upkeepPerSec) continue;
+    food += Number(uParams.upkeepPerSec.food ?? 0);
+    gold += Number(uParams.upkeepPerSec.gold ?? 0) * goldMult;
+  }
+  return {
+    food: Number(food.toFixed(3)),
+    gold: Number(gold.toFixed(3)),
+  };
 }
 
 export function resolveDiplomaticRelation(
@@ -1039,6 +1381,10 @@ export function sanitizeParameters(
   const isLegacyPreV17 = incomingVersion < 17;
   const isLegacyPreV18 = incomingVersion < 18;
   const isLegacyPreV19 = incomingVersion < 19;
+  const isLegacyPreV20 = incomingVersion < 20;
+  const isLegacyPreV21 = incomingVersion < 21;
+  const isLegacyPreV22 = incomingVersion < 22;
+  const isLegacyPreV23 = incomingVersion < 23;
   const legacyDim128 =
     isLegacyPreV17 &&
     candidate.general?.mapWidth === 128 &&
@@ -1046,6 +1392,7 @@ export function sanitizeParameters(
 
   const baseGen = base.mapGeneration ?? DEFAULT_MAP_GENERATION;
   const incGen = isLegacyPreV18 ? baseGen : candidate.mapGeneration;
+  const incFarmEco = isLegacyPreV20 ? baseGen.farmEconomy : incGen?.farmEconomy;
 
   const woodMin = clampInt(incGen?.tileReserves?.woodMin, 20, 5000, baseGen.tileReserves.woodMin);
   const woodMax = clampInt(
@@ -1197,31 +1544,31 @@ export function sanitizeParameters(
       },
       farmEconomy: {
         initialFoodReserve: clampInt(
-          incGen?.farmEconomy?.initialFoodReserve,
+          incFarmEco?.initialFoodReserve,
           50,
           20000,
           baseGen.farmEconomy.initialFoodReserve,
         ),
         reseedWoodCost: clampInt(
-          incGen?.farmEconomy?.reseedWoodCost,
+          incFarmEco?.reseedWoodCost,
           0,
           2000,
           baseGen.farmEconomy.reseedWoodCost,
         ),
         sowTimeSec: clampNumber(
-          incGen?.farmEconomy?.sowTimeSec,
+          incFarmEco?.sowTimeSec,
           0.5,
           300,
-          baseGen.farmEconomy?.sowTimeSec ?? 30,
+          baseGen.farmEconomy?.sowTimeSec ?? 12,
         ),
         reseedTimeSec: clampNumber(
-          incGen?.farmEconomy?.reseedTimeSec,
+          incFarmEco?.reseedTimeSec,
           0.5,
           300,
-          baseGen.farmEconomy.reseedTimeSec,
+          baseGen.farmEconomy?.reseedTimeSec ?? 15,
         ),
         farmRetryIntervalSec: clampNumber(
-          incGen?.farmEconomy?.farmRetryIntervalSec,
+          incFarmEco?.farmRetryIntervalSec,
           1,
           60,
           baseGen.farmEconomy?.farmRetryIntervalSec ?? 5,
@@ -1230,40 +1577,50 @@ export function sanitizeParameters(
     },
     limits: {
       maxTotalBuildingsPerPlayer: clampInt(
-        candidate.limits?.maxTotalBuildingsPerPlayer,
+        isLegacyPreV20 ? base.limits.maxTotalBuildingsPerPlayer : candidate.limits?.maxTotalBuildingsPerPlayer,
         5,
         500,
         base.limits.maxTotalBuildingsPerPlayer,
       ),
       maxTotalUnitsPerPlayer: clampInt(
-        candidate.limits?.maxTotalUnitsPerPlayer,
+        isLegacyPreV20 ? base.limits.maxTotalUnitsPerPlayer : candidate.limits?.maxTotalUnitsPerPlayer,
         5,
         500,
         base.limits.maxTotalUnitsPerPlayer,
       ),
       maxBuildingCounts: {
         ...base.limits.maxBuildingCounts,
-        ...(isLegacyPreV18 ? {} : candidate.limits?.maxBuildingCounts ?? {}),
+        ...(isLegacyPreV20 ? {} : candidate.limits?.maxBuildingCounts ?? {}),
       },
       maxUnitCounts: {
         ...base.limits.maxUnitCounts,
-        ...(isLegacyPreV18 ? {} : candidate.limits?.maxUnitCounts ?? {}),
+        ...(isLegacyPreV20 ? {} : candidate.limits?.maxUnitCounts ?? {}),
       },
     },
     resources: { ...base.resources },
     terrain: { ...base.terrain },
     roadConstruction: {
       road_dirt: {
+        ...DEFAULT_ROAD_CONSTRUCTION.road_dirt,
         cost: { ...DEFAULT_ROAD_CONSTRUCTION.road_dirt.cost },
-        buildTimeSec: DEFAULT_ROAD_CONSTRUCTION.road_dirt.buildTimeSec,
       },
       road_cobble: {
+        ...DEFAULT_ROAD_CONSTRUCTION.road_cobble,
         cost: { ...DEFAULT_ROAD_CONSTRUCTION.road_cobble.cost },
-        buildTimeSec: DEFAULT_ROAD_CONSTRUCTION.road_cobble.buildTimeSec,
       },
       road_royal: {
+        ...DEFAULT_ROAD_CONSTRUCTION.road_royal,
         cost: { ...DEFAULT_ROAD_CONSTRUCTION.road_royal.cost },
-        buildTimeSec: DEFAULT_ROAD_CONSTRUCTION.road_royal.buildTimeSec,
+      },
+    },
+    bridgeConstruction: {
+      wood: {
+        ...DEFAULT_BRIDGE_CONSTRUCTION.wood,
+        costPerTile: { ...DEFAULT_BRIDGE_CONSTRUCTION.wood.costPerTile },
+      },
+      stone: {
+        ...DEFAULT_BRIDGE_CONSTRUCTION.stone,
+        costPerTile: { ...DEFAULT_BRIDGE_CONSTRUCTION.stone.costPerTile },
       },
     },
     buildings: { ...base.buildings },
@@ -1271,7 +1628,7 @@ export function sanitizeParameters(
     technologies: { ...base.technologies },
     modifiers: {
       ...base.modifiers,
-      ...(isLegacyPreV18 ? {} : candidate.modifiers ?? {}),
+      ...(isLegacyPreV20 ? {} : candidate.modifiers ?? {}),
     },
     factions: {
       ...base.factions,
@@ -1280,7 +1637,7 @@ export function sanitizeParameters(
   };
 
   for (const rTier of ['road_dirt', 'road_cobble', 'road_royal'] as const) {
-    const incomingTier = candidate.roadConstruction?.[rTier];
+    const incomingTier = isLegacyPreV20 ? undefined : candidate.roadConstruction?.[rTier];
     const fbTier = base.roadConstruction?.[rTier] ?? DEFAULT_ROAD_CONSTRUCTION[rTier];
     const sanitizedCost = createEmptyResources();
     for (const rid of RESOURCE_IDS) {
@@ -1295,10 +1652,61 @@ export function sanitizeParameters(
       cost: sanitizedCost,
       buildTimeSec: clampNumber(
         incomingTier?.buildTimeSec,
-        1,
+        0.5,
         120,
         fbTier.buildTimeSec,
       ),
+      speedBonusPercent: clampNumber(
+        incomingTier?.speedBonusPercent,
+        0,
+        300,
+        fbTier.speedBonusPercent ?? 25,
+      ),
+      hp: clampInt(incomingTier?.hp, 50, 10000, fbTier.hp ?? 150),
+      prerequisites: Array.isArray(incomingTier?.prerequisites)
+        ? incomingTier.prerequisites
+        : [...(fbTier.prerequisites ?? [])],
+      canUpgradeTo:
+        incomingTier?.canUpgradeTo !== undefined
+          ? incomingTier.canUpgradeTo
+          : fbTier.canUpgradeTo ?? null,
+    };
+  }
+
+  for (const mat of ['wood', 'stone'] as const) {
+    const incomingBridge = isLegacyPreV20 ? undefined : candidate.bridgeConstruction?.[mat];
+    const fbBridge = base.bridgeConstruction?.[mat] ?? DEFAULT_BRIDGE_CONSTRUCTION[mat];
+    const sanitizedCost = createEmptyResources();
+    for (const rid of RESOURCE_IDS) {
+      sanitizedCost[rid] = clampInt(
+        incomingBridge?.costPerTile?.[rid],
+        0,
+        100000,
+        fbBridge.costPerTile[rid] ?? 0,
+      );
+    }
+    merged.bridgeConstruction![mat] = {
+      costPerTile: sanitizedCost,
+      buildTimePerTileSec: clampNumber(
+        incomingBridge?.buildTimePerTileSec,
+        0.5,
+        120,
+        fbBridge.buildTimePerTileSec,
+      ),
+      speedBonusPercent: clampNumber(
+        incomingBridge?.speedBonusPercent,
+        0,
+        300,
+        fbBridge.speedBonusPercent,
+      ),
+      hpPerTile: clampInt(incomingBridge?.hpPerTile, 100, 10000, fbBridge.hpPerTile),
+      blocksHeavyArtillery:
+        typeof incomingBridge?.blocksHeavyArtillery === 'boolean'
+          ? incomingBridge.blocksHeavyArtillery
+          : fbBridge.blocksHeavyArtillery,
+      prerequisites: Array.isArray(incomingBridge?.prerequisites)
+        ? incomingBridge.prerequisites
+        : [...(fbBridge.prerequisites ?? [])],
     };
   }
 
@@ -1314,7 +1722,7 @@ export function sanitizeParameters(
   }
 
   for (const resId of RESOURCE_IDS) {
-    if (candidate.resources?.[resId]) {
+    if (!isLegacyPreV20 && candidate.resources?.[resId]) {
       merged.resources[resId] = {
         ...base.resources[resId],
         ...candidate.resources[resId],
@@ -1393,20 +1801,34 @@ export function sanitizeParameters(
     'production_percent',
     'train_speed_percent',
     'resource_reserve_flat',
+    'dropoff_bonus_percent',
+    'tower_attack_flat',
+    'tower_range_flat',
+    'tower_cannonballs',
   ];
   const validTechEffectKinds: readonly TechnologyEffectKind[] = [
     'attack_percent',
+    'melee_cavalry_attack_percent',
     'defense_percent',
     'infantry_attack_percent',
+    'infantry_ranged_defense_flat',
     'ranged_attack_percent',
+    'ranged_range_flat',
     'cavalry_speed_percent',
+    'cavalry_hp_percent',
     'gather_speed_percent',
+    'stone_gather_percent',
     'farm_gather_percent',
     'mine_output_percent',
     'carry_capacity_flat',
     'build_speed_percent',
     'building_hp_percent',
     'stone_bridges',
+    'royal_roads',
+    'artillery_attack_percent',
+    'artillery_reload_percent',
+    'artillery_close_aoe_percent',
+    'gold_upkeep_reduction_percent',
   ];
 
   const sanitizePrerequisiteRules = (rawRules: unknown): PrerequisiteRule[] => {
@@ -1432,7 +1854,7 @@ export function sanitizeParameters(
   };
 
   for (const bKey of Object.keys(base.buildings)) {
-    const incomingB = isLegacyPreV18 ? undefined : candidate.buildings?.[bKey];
+    const incomingB = isLegacyPreV20 ? undefined : candidate.buildings?.[bKey];
     if (incomingB) {
       const sanitizedUpgradeLevels: BuildingUpgradeLevelParam[] | undefined = Array.isArray(
         incomingB.upgradeLevels,
@@ -1600,6 +2022,31 @@ export function sanitizeParameters(
       if (isLegacyPreV14 && (bKey === 'coal_mine' || bKey === 'iron_mine' || bKey === 'gold_mine')) {
         merged.buildings[bKey].cost = { ...base.buildings[bKey].cost };
       }
+      if (isLegacyPreV21 && (bKey === 'watchtower' || bKey === 'gate')) {
+        merged.buildings[bKey].footprintW = base.buildings[bKey].footprintW;
+        merged.buildings[bKey].footprintH = base.buildings[bKey].footprintH;
+        merged.buildings[bKey].visualScale = base.buildings[bKey].visualScale;
+        merged.buildings[bKey].description = base.buildings[bKey].description;
+      }
+      if (isLegacyPreV22 && bKey === 'gate') {
+        merged.buildings[bKey].footprintW = base.buildings[bKey].footprintW;
+        merged.buildings[bKey].footprintH = base.buildings[bKey].footprintH;
+        merged.buildings[bKey].visualScale = base.buildings[bKey].visualScale;
+        merged.buildings[bKey].description = base.buildings[bKey].description;
+      }
+      if (isLegacyPreV23 && (bKey === 'gate' || bKey === 'wood_gate')) {
+        merged.buildings[bKey] = {
+          ...base.buildings[bKey],
+          cost: { ...base.buildings[bKey].cost },
+          upgradeBaseCost: { ...base.buildings[bKey].upgradeBaseCost },
+          productionPerCycle: { ...base.buildings[bKey].productionPerCycle },
+          requiresBuildings: [...(base.buildings[bKey].requiresBuildings ?? [])],
+          requirements: [...(base.buildings[bKey].requirements ?? [])],
+          extractsResources: [...(base.buildings[bKey].extractsResources ?? [])],
+          trainsUnits: [...(base.buildings[bKey].trainsUnits ?? [])],
+          upgradeLevels: [...(base.buildings[bKey].upgradeLevels ?? [])],
+        };
+      }
       if (bKey === 'market') {
         // Market is strictly a resource-exchange building: no levels, no passive gold, no worker drop-off
         merged.buildings[bKey].maxLevel = 1;
@@ -1612,15 +2059,8 @@ export function sanitizeParameters(
     }
   }
 
-  // Keep all 3 mine types synchronized to one unified shared construction cost
-  if (merged.buildings.coal_mine && merged.buildings.iron_mine && merged.buildings.gold_mine) {
-    const sharedMineCost = { ...merged.buildings.coal_mine.cost };
-    merged.buildings.iron_mine.cost = { ...sharedMineCost };
-    merged.buildings.gold_mine.cost = { ...sharedMineCost };
-  }
-
   for (const uKey of Object.keys(base.units)) {
-    const incomingU = isLegacyPreV18 ? undefined : candidate.units?.[uKey];
+    const incomingU = isLegacyPreV20 ? undefined : candidate.units?.[uKey];
     if (incomingU) {
       merged.units[uKey] = {
         ...base.units[uKey],
@@ -1633,6 +2073,9 @@ export function sanitizeParameters(
           10,
           base.units[uKey].requiredBuildingLevel,
         ),
+        requirements: Array.isArray(incomingU.requirements)
+          ? sanitizePrerequisiteRules(incomingU.requirements)
+          : sanitizePrerequisiteRules(base.units[uKey].requirements),
         carryCapacity: clampInt(
           incomingU.carryCapacity,
           0,
@@ -1641,7 +2084,7 @@ export function sanitizeParameters(
         ),
         splashRadius:
           incomingU.splashRadius !== undefined
-            ? clampNumber(incomingU.splashRadius, 0, 6, base.units[uKey].splashRadius ?? 0)
+            ? clampNumber(incomingU.splashRadius, 0, 8, base.units[uKey].splashRadius ?? 0)
             : base.units[uKey].splashRadius,
         buildingDamageMultiplier:
           incomingU.buildingDamageMultiplier !== undefined
@@ -1703,7 +2146,7 @@ export function sanitizeParameters(
     };
   };
 
-  if (isLegacyPreV18) {
+  if (isLegacyPreV20) {
     merged.technologies = {};
     for (const [tKey, baseTech] of Object.entries(base.technologies)) {
       merged.technologies[tKey] = {

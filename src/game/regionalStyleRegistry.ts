@@ -45,7 +45,12 @@ export interface UnitSpriteSpec {
   /** Key enclosed pure-white gaps (between legs, bowstring, basket handle) */
   keyInteriorWhite?: boolean;
   /** Optional Tier-2 visual accent overlay for upgraded classes */
-  tier2Overlay?: 'crossbow' | 'heavy_cavalry';
+  tier2Overlay?:
+    | 'crossbow'
+    | 'heavy_cavalry'
+    | 'monaspa_infantry'
+    | 'kipchak_horse_archer'
+    | 'monaspa_cavalry';
 }
 
 export interface PrincipalityArchitecturalCanon {
@@ -239,6 +244,23 @@ const BUILDING_DEFAULT_SPECS: Record<string, Omit<BuildingSpriteSpec, 'url'>> = 
     groundAnchorY: 0.87,
     keyInteriorWhite: true,
   },
+  watchtower: {
+    flagAnchorX: 0.5,
+    flagAnchorY: 0.05,
+    groundAnchorY: 0.9,
+  },
+  wood_gate: {
+    flagAnchorX: 0.48,
+    flagAnchorY: 0.08,
+    groundAnchorY: 0.99,
+    keyInteriorWhite: true,
+  },
+  gate: {
+    flagAnchorX: 0.45,
+    flagAnchorY: 0.07,
+    groundAnchorY: 0.99,
+    keyInteriorWhite: true,
+  },
 };
 
 const UNIT_DEFAULT_SPECS: Record<
@@ -289,6 +311,34 @@ const UNIT_DEFAULT_SPECS: Record<
   },
   cannon: {
     heightMultiplier: 1.38,
+    groundAnchorY: 0.9,
+    keyInteriorWhite: false,
+  },
+  monaspa_infantry: {
+    heightMultiplier: 1.2,
+    groundAnchorY: 0.94,
+    keyInteriorWhite: true,
+    tier2Overlay: 'monaspa_infantry',
+  },
+  kipchak_horse_archer: {
+    heightMultiplier: 1.62,
+    groundAnchorY: 0.93,
+    keyInteriorWhite: true,
+    tier2Overlay: 'kipchak_horse_archer',
+  },
+  monaspa_cavalry: {
+    heightMultiplier: 1.8,
+    groundAnchorY: 0.93,
+    keyInteriorWhite: true,
+    tier2Overlay: 'monaspa_cavalry',
+  },
+  multi_barrel_organ: {
+    heightMultiplier: 1.36,
+    groundAnchorY: 0.9,
+    keyInteriorWhite: false,
+  },
+  siege_bombard: {
+    heightMultiplier: 1.52,
     groundAnchorY: 0.9,
     keyInteriorWhite: false,
   },
@@ -382,8 +432,16 @@ export function getBuildingSpriteSpec(
     return null;
   }
 
+  const withGateVersion = (spec: BuildingSpriteSpec | null): BuildingSpriteSpec | null => {
+    if (!spec) return null;
+    if ((buildingModuleId === 'gate' || buildingModuleId === 'wood_gate') && !spec.url.includes('?')) {
+      return { ...spec, url: `${spec.url}?v=24` };
+    }
+    return spec;
+  };
+
   if (subState || direction) {
-    return {
+    return withGateVersion({
       ...baseDefaults,
       url: resolveElementSpritePath({
         principality: p,
@@ -393,14 +451,14 @@ export function getBuildingSpriteSpec(
         subState,
         direction,
       }),
-    };
+    });
   }
 
   const byState = style?.buildingStates[buildingModuleId];
   if (byState) {
-    return byState[state] ?? byState.active ?? null;
+    return withGateVersion(byState[state] ?? byState.active ?? null);
   }
-  return style?.buildings[buildingModuleId] ?? null;
+  return withGateVersion(style?.buildings[buildingModuleId] ?? null);
 }
 
 /**
@@ -418,7 +476,10 @@ export function getUnitSpriteSpec(
   const style = RegionalStyleRegistry[p] ?? RegionalStyleRegistry.adjara;
   const elId = resolveUnitElementId(unitModuleId, gender);
   const uDefaults = UNIT_DEFAULT_SPECS[elId];
-  if (elId === 'cannon' && !hasIndexedSpriteForElement('units', 'cannon')) {
+  if (
+    (elId === 'cannon' || elId === 'multi_barrel_organ' || elId === 'siege_bombard') &&
+    !hasIndexedSpriteForElement('units', elId)
+  ) {
     return null;
   }
 

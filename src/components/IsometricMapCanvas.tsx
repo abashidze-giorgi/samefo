@@ -3,6 +3,7 @@ import {
   BridgeGridPoint,
   BridgeMaterial,
   EntityInstance,
+  GateOrientation,
   WorldSnapshot,
 } from '../core/types.ts';
 import {
@@ -15,6 +16,7 @@ import {
 import { pickFarmAtWheatGrid } from '../game/farmWheatField.ts';
 import {
   getBuildingFootprint,
+  resolveAutoGateOrientation,
   UNIFIED_MINE_BUILD_ID,
   validateBuildingPlacementShared,
 } from '../core/parameters.ts';
@@ -35,6 +37,10 @@ import {
   planBridgeBlueprint,
 } from '../core/map/bridges.ts';
 import {
+  type LineBlueprintPlan,
+  planLineBlueprint,
+} from '../core/map/lineBlueprint.ts';
+import {
   getCachedHardwareSettings,
   isDesktopApp,
   resolveEffectiveDpr,
@@ -48,6 +54,8 @@ interface IsometricMapCanvasProps {
   onSelectEntities: (ids: string[], additive?: boolean) => void;
   editorMode: boolean;
   pendingBuildModuleId: string | null;
+  pendingBuildTile?: { x: number; y: number } | null;
+  pendingGateOrientation?: GateOrientation | 'auto';
   pendingRoadAction?: 'build_or_upgrade' | 'delete' | null;
   bridgePlacement?: {
     active: boolean;
@@ -55,6 +63,14 @@ interface IsometricMapCanvasProps {
     bankB: BridgeGridPoint | null;
     material: BridgeMaterial;
   } | null;
+  linePlacement?: {
+    active: boolean;
+    mode: 'road' | 'wall';
+    targetId: string;
+    startTile: { x: number; y: number } | null;
+    endTile: { x: number; y: number } | null;
+  } | null;
+  onLinePlanChange?: (plan: LineBlueprintPlan | null) => void;
   selectedBridgeId?: string | null;
   pendingRallyBuildingId?: string | null;
   pendingPatrolMode?: boolean;
@@ -82,8 +98,12 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   onSelectEntities,
   editorMode,
   pendingBuildModuleId,
+  pendingBuildTile = null,
+  pendingGateOrientation = 'auto',
   pendingRoadAction = null,
   bridgePlacement = null,
+  linePlacement = null,
+  onLinePlanChange,
   selectedBridgeId = null,
   pendingRallyBuildingId = null,
   pendingPatrolMode = false,
@@ -129,6 +149,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapTerrainCacheRef = useRef<{ sig: string; canvas: HTMLCanvasElement } | null>(null);
   const minimapDraggingRef = useRef(false);
+  const lastLinePlanSigRef = useRef<string>('');
   const [size, setSize] = useState({ width: 960, height: 540 });
   const minZoom = Math.max(0.2, snapshot.parameters.general.minZoom ?? 0.25);
   const maxZoom = Math.max(minZoom + 0.2, snapshot.parameters.general.maxZoom ?? 2.5);
@@ -184,6 +205,22 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     const ent = snapshot.entities[id];
     return ent && ent.ownerUid === currentUid && ent.entityType === 'unit';
   });
+
+  const hasSelectedRallyBuilding = Array.from(selectedIds).some((id) => {
+    const ent = snapshot.entities[id];
+    if (
+      !ent ||
+      ent.ownerUid !== currentUid ||
+      ent.entityType !== 'building' ||
+      !ent.completed
+    ) {
+      return false;
+    }
+    return (snapshot.parameters.buildings[ent.moduleId]?.trainsUnits.length ?? 0) > 0;
+  });
+
+  const hasSelectedOrderTarget = hasSelectedOwnedUnits || hasSelectedRallyBuilding;
+  const lastTouchEndTimeRef = useRef<number>(0);
 
   // Clear active marquee box when entering placement/editor modes
   useEffect(() => {
@@ -398,26 +435,36 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
           let placementPreview = null;
-          if (hoverTile && (pendingBuildModuleId || editorPlacementLabel)) {
+          const activePreviewTile = pendingBuildModuleId
+            ? pendingBuildTile ?? hoverTile
+            : hoverTile;
+          if (activePreviewTile && (pendingBuildModuleId || editorPlacementLabel)) {
             const isUnifiedMine = pendingBuildModuleId === UNIFIED_MINE_BUILD_ID;
             const bParams =
               pendingBuildModuleId && !isUnifiedMine
                 ? snapshot.parameters.buildings[pendingBuildModuleId]
                 : undefined;
-            const fp = pendingBuildModuleId
-              ? isUnifiedMine
-                ? { w: 2, h: 2 }
-                : getBuildingFootprint(bParams)
-              : editorPlacementFootprint ?? { w: 1, h: 1 };
+            const requestedGateOrientation: GateOrientation | undefined = bParams?.isGate
+              ? pendingGateOrientation === 'auto'
+                ? resolveAutoGateOrientation(
+                    activePreviewTile.x,
+                    activePreviewTile.y,
+                    snapshot.entities,
+                    snapshot.parameters,
+                    bParams.footprintW,
+                  )
+                : pendingGateOrientation
+              : undefined;
 
             let valid = true;
-            let previewGx = hoverTile.x;
-            let previewGy = hoverTile.y;
+            let previewGx = activePreviewTile.x;
+            let previewGy = activePreviewTile.y;
             let resolvedId = pendingBuildModuleId ?? 'editor';
+            let resolvedOrientation = requestedGateOrientation;
             if (pendingBuildModuleId) {
               const check = validateBuildingPlacementShared({
-                gx: hoverTile.x,
-                gy: hoverTile.y,
+                gx: activePreviewTile.x,
+                gy: activePreviewTile.y,
                 buildingModuleId: pendingBuildModuleId,
                 mapWidth: snapshot.mapWidth,
                 mapHeight: snapshot.mapHeight,
@@ -427,17 +474,26 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 mapSeed: snapshot.mapSeed,
                 regionId: snapshot.regionId,
                 sectorId: snapshot.sectorId,
+                orientation: requestedGateOrientation,
+                ownerUid: currentUid,
               });
               valid = check.ok;
               if (check.resolvedModuleId) resolvedId = check.resolvedModuleId;
+              if (check.resolvedOrientation) resolvedOrientation = check.resolvedOrientation;
               if (typeof check.snappedGx === 'number' && typeof check.snappedGy === 'number') {
                 previewGx = check.snappedGx;
                 previewGy = check.snappedGy;
               }
             } else if (editorPlacementFootprint && editorPlacementFootprint.w === 2 && editorPlacementFootprint.h === 2) {
-              previewGx = Math.min(hoverTile.x, Math.max(0, snapshot.mapWidth - 2));
-              previewGy = Math.min(hoverTile.y, Math.max(0, snapshot.mapHeight - 2));
+              previewGx = Math.min(activePreviewTile.x, Math.max(0, snapshot.mapWidth - 2));
+              previewGy = Math.min(activePreviewTile.y, Math.max(0, snapshot.mapHeight - 2));
             }
+
+            const fp = pendingBuildModuleId
+              ? isUnifiedMine
+                ? { w: 2, h: 2 }
+                : getBuildingFootprint(bParams, resolvedOrientation)
+              : editorPlacementFootprint ?? { w: 1, h: 1 };
 
             placementPreview = {
               moduleId: resolvedId,
@@ -448,6 +504,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
               label: editorPlacementLabel ?? resolvedId,
               gx: previewGx,
               gy: previewGy,
+              orientation: resolvedOrientation,
+              pinned: Boolean(pendingBuildModuleId && pendingBuildTile),
+              regionalStyle: snapshot.players[currentUid]?.regionalStyle ?? 'adjara',
             };
           }
 
@@ -516,7 +575,10 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             const isBlockedByBuilding = (gx: number, gy: number) =>
               Object.values(snapshot.entities).some((ent) => {
                 if (ent.entityType !== 'building') return false;
-                const fp = getBuildingFootprint(snapshot.parameters.buildings[ent.moduleId]);
+                const fp = getBuildingFootprint(
+                  snapshot.parameters.buildings[ent.moduleId],
+                  ent.orientation,
+                );
                 return (
                   Math.abs(gx - ent.x) <= fp.w * 0.5 + 0.15 &&
                   Math.abs(gy - ent.y) <= fp.h * 0.5 + 0.15
@@ -555,14 +617,74 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             };
           }
 
+          let lineBlueprintPreview: {
+            mode: 'road' | 'wall';
+            targetId: string;
+            startTile: { x: number; y: number } | null;
+            endTile: { x: number; y: number } | null;
+            plan: LineBlueprintPlan | null;
+            label: string;
+          } | null = null;
+
+          if (linePlacement?.active && !editorMode) {
+            let plan: LineBlueprintPlan | null = null;
+            const curPlayer = snapshot.players[currentUid];
+            const aimEnd = linePlacement.endTile ?? hoverTile;
+            if (linePlacement.startTile && aimEnd && curPlayer) {
+              plan = planLineBlueprint({
+                kind: linePlacement.mode,
+                targetId: linePlacement.targetId,
+                startX: linePlacement.startTile.x,
+                startY: linePlacement.startTile.y,
+                endX: aimEnd.x,
+                endY: aimEnd.y,
+                wallet: curPlayer.resources,
+                mapWidth: snapshot.mapWidth,
+                mapHeight: snapshot.mapHeight,
+                terrainOverrides: snapshot.terrainOverrides,
+                entities: snapshot.entities,
+                roadBuilds: snapshot.roadBuilds,
+                params: snapshot.parameters,
+                mapSeed: snapshot.mapSeed,
+                regionId: snapshot.regionId,
+                sectorId: snapshot.sectorId,
+              });
+            }
+            const label =
+              linePlacement.mode === 'road'
+                ? snapshot.parameters.terrain[linePlacement.targetId as keyof typeof snapshot.parameters.terrain]?.name ??
+                  linePlacement.targetId
+                : snapshot.parameters.buildings[linePlacement.targetId]?.shortName ??
+                  linePlacement.targetId;
+            lineBlueprintPreview = {
+              mode: linePlacement.mode,
+              targetId: linePlacement.targetId,
+              startTile: linePlacement.startTile,
+              endTile: linePlacement.endTile,
+              plan,
+              label,
+            };
+            const sig = plan
+              ? `${linePlacement.mode}|${linePlacement.targetId}|${linePlacement.startTile?.x},${linePlacement.startTile?.y}|${aimEnd?.x},${aimEnd?.y}|${linePlacement.endTile ? 'pin' : 'hov'}|${plan.affordableTiles.length}|${plan.unaffordableTiles.length}|${Math.floor(curPlayer?.resources.wood ?? 0)}|${Math.floor(curPlayer?.resources.stone ?? 0)}|${Math.floor(curPlayer?.resources.gold ?? 0)}`
+              : `none|${linePlacement.mode}|${linePlacement.targetId}|${linePlacement.startTile ? 's' : '0'}|${linePlacement.endTile ? 'e' : '0'}`;
+            if (onLinePlanChange && sig !== lastLinePlanSigRef.current) {
+              lastLinePlanSigRef.current = sig;
+              onLinePlanChange(plan);
+            }
+          } else if (lastLinePlanSigRef.current !== '') {
+            lastLinePlanSigRef.current = '';
+            if (onLinePlanChange) onLinePlanChange(null);
+          }
+
           renderIsometricWorld(ctx, size.width, size.height, {
             snapshot,
             camera: cameraRef.current,
             selectedIds,
             hoverTile,
-            placementPreview,
-            roadPreview,
+            placementPreview: lineBlueprintPreview ? null : placementPreview,
+            roadPreview: lineBlueprintPreview ? null : roadPreview,
             bridgeBlueprintPreview,
+            lineBlueprintPreview,
             selectedBridgeId,
             editorMode,
             currentUid,
@@ -692,8 +814,11 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     selectedIds,
     hoverTile,
     pendingBuildModuleId,
+    pendingBuildTile,
+    pendingGateOrientation,
     pendingRoadAction,
     bridgePlacement,
+    linePlacement,
     selectedBridgeId,
     pendingRallyBuildingId,
     editorPlacementLabel,
@@ -711,15 +836,21 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) {
         continue;
       }
-      const pos = gridToScreen(ent.x, ent.y, cam, size.width, size.height);
       if (ent.entityType === 'building') {
         const bParams = snapshot.parameters.buildings[ent.moduleId];
-        const fp = getBuildingFootprint(bParams);
+        const fp = getBuildingFootprint(bParams, ent.orientation);
+        const anchorX = bParams?.isGate
+          ? Math.round(ent.x) - Math.floor((fp.w - 1) / 2) + (fp.w - 1) * 0.5
+          : ent.x;
+        const anchorY = bParams?.isGate
+          ? Math.round(ent.y) - Math.floor((fp.h - 1) / 2) + (fp.h - 1) * 0.5
+          : ent.y;
+        const pos = gridToScreen(anchorX, anchorY, cam, size.width, size.height);
         const visualH = HUMAN_REF_HEIGHT_PX * cam.zoom * (bParams?.visualScale ?? 4.0);
         const rx =
           ent.moduleId === 'farm'
             ? 52 * cam.zoom
-            : Math.max(30, fp.w * 20 + 8) * cam.zoom;
+            : Math.max(30, Math.max(fp.w, fp.h) * 22 + 8) * cam.zoom;
         const ry =
           ent.moduleId === 'farm'
             ? Math.max(22, visualH * 0.42)
@@ -731,6 +862,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           return ent;
         }
       } else {
+        const pos = gridToScreen(ent.x, ent.y, cam, size.width, size.height);
         const hitRadius = 15 * cam.zoom;
         const dy = sy - (pos.sy - 7 * cam.zoom);
         const dx = sx - pos.sx;
@@ -881,6 +1013,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
   // Mouse handlers (PC: Left-drag = Marquee Box Selection; Right/Middle-drag = Map Pan; Right-click = Action)
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (Date.now() - lastTouchEndTimeRef.current < 550) return;
     const { sx, sy } = getLocalCoordsFromClient(e.clientX, e.clientY);
 
     if (e.button === 0) {
@@ -973,6 +1106,12 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (Date.now() - lastTouchEndTimeRef.current < 550) {
+      mouseRef.current.kind = 'none';
+      mouseRef.current.moved = false;
+      selectionBoxRef.current = null;
+      return;
+    }
     const m = mouseRef.current;
     const prevKind = m.kind;
     const wasMoved = m.moved;
@@ -1011,6 +1150,15 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       mouseRef.current.suppressNextContextMenu = false;
       return;
     }
+    clearLongPressTimer();
+    if (touchStateRef.current.mode !== 'none') {
+      lastTouchEndTimeRef.current = Date.now();
+      if (touchStateRef.current.longPressFired) {
+        return;
+      }
+      touchStateRef.current.longPressFired = true;
+      selectionBoxRef.current = null;
+    }
     resolveTileAction(e.clientX, e.clientY, 'right', false);
   };
 
@@ -1029,6 +1177,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    lastTouchEndTimeRef.current = Date.now();
     clearLongPressTimer();
     if (e.touches.length === 2) {
       selectionBoxRef.current = null;
@@ -1097,7 +1246,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 x2: sx,
                 y2: sy,
               };
-            } else if (hasSelectedOwnedUnits) {
+            } else if (hasSelectedOrderTarget) {
               touchStateRef.current.longPressFired = true;
               selectionBoxRef.current = null;
               resolveTileAction(cx, cy, 'right', false);
@@ -1161,6 +1310,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   };
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    lastTouchEndTimeRef.current = Date.now();
     clearLongPressTimer();
     const state = touchStateRef.current;
     const box = selectionBoxRef.current;
@@ -1172,9 +1322,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         (state.moved || Math.hypot(box.x2 - box.x1, box.y2 - box.y1) > 4)
       ) {
         selectEntitiesInBox(box, false);
-      } else if (e.changedTouches.length > 0) {
+      } else if (hasSelectedOrderTarget && e.changedTouches.length > 0) {
         const t = e.changedTouches[0];
-        resolveTileAction(t.clientX, t.clientY, 'left', false);
+        resolveTileAction(t.clientX, t.clientY, 'right', false);
       }
     } else if (
       state.mode === 'pan' &&
@@ -1230,51 +1380,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         }}
       />
 
-      {/* Pending build / rally placement banner with live placement validation feedback */}
-      {pendingBuildModuleId && !editorMode && (() => {
-        const isUnifiedMine = pendingBuildModuleId === UNIFIED_MINE_BUILD_ID;
-        const hoverCheck = hoverTile
-          ? validateBuildingPlacementShared({
-              gx: hoverTile.x,
-              gy: hoverTile.y,
-              buildingModuleId: pendingBuildModuleId,
-              mapWidth: snapshot.mapWidth,
-              mapHeight: snapshot.mapHeight,
-              terrainOverrides: snapshot.terrainOverrides,
-              entities: snapshot.entities,
-              params: snapshot.parameters,
-              mapSeed: snapshot.mapSeed,
-              regionId: snapshot.regionId,
-              sectorId: snapshot.sectorId,
-            })
-          : null;
-        const resolvedId = hoverCheck?.resolvedModuleId ?? pendingBuildModuleId;
-        const bInfo = snapshot.parameters.buildings[resolvedId];
-        const reqT = bInfo?.requiredTerrain
-          ? snapshot.parameters.terrain[bInfo.requiredTerrain]?.name
-          : null;
-        const isInvalid = hoverCheck != null && !hoverCheck.ok;
-        const message = isInvalid
-          ? hoverCheck.error ?? 'აქ მშენებლობა შეუძლებელია.'
-          : isUnifiedMine
-            ? hoverCheck?.ok && bInfo
-              ? `${bInfo.shortName} — დააწკაპუნეთ 4-უჯრიან საბადოზე დასადგმელად`
-              : 'მაღარო — მიიტანეთ 4-უჯრიან საბადოზე (ნახშირი, რკინა ან ოქრო)'
-            : reqT
-              ? `${bInfo?.shortName ?? ''} — დააყენე ${reqT}-ზე`
-              : 'შეეხე რუკას შენობის დასადგმელად';
-        return (
-          <div
-            className={`pointer-events-none absolute top-14 sm:top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border px-3.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap z-10 max-w-[92vw] truncate ${
-              isInvalid
-                ? 'border-[#EF4444] text-[#FCA5A5]'
-                : 'border-[#C89B3C] text-[#C89B3C]'
-            }`}
-          >
-            {message}
-          </div>
-        );
-      })()}
+      {/* Pending build placement banner is unified into the floating confirmation bar in App.tsx */}
       {pendingRoadAction && !pendingBuildModuleId && !pendingRallyBuildingId && !editorMode && (
         <div
           className={`pointer-events-none absolute top-14 sm:top-2.5 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border px-3.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap z-10 max-w-[92vw] truncate ${

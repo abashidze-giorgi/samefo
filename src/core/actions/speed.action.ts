@@ -45,7 +45,7 @@ export const cavalrySpeedTechCalculator: CalculatorModule<
     const uParams = EntityRegistry.getUnit(ctx.unit.moduleId)?.getParams(
       ctx.params,
     );
-    if (uParams?.branch !== 'cavalry' || current <= 0) {
+    if ((uParams?.branch !== 'cavalry' && !uParams?.isMounted) || current <= 0) {
       return { value: current, delta: 0, skipIfZero: true };
     }
     const pct = getTechBonusTotal(

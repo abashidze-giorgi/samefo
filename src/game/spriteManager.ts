@@ -39,7 +39,16 @@ export interface ProcessedUnitSprite {
   spec: UnitSpriteSpec;
 }
 
+export type PalisadeSpritePart = 'iso' | 'horiz' | 'vert' | 'post';
+
+export interface ProcessedPalisadePart {
+  canvas: HTMLCanvasElement;
+  width: number;
+  height: number;
+}
+
 const spriteCache = new Map<string, ProcessedSprite>();
+const palisadePartCache = new Map<string, ProcessedPalisadePart>();
 const unitSpriteCache = new Map<string, ProcessedUnitSprite>();
 const loadingUrls = new Set<string>();
 
@@ -90,6 +99,70 @@ export function getBuildingSprite(
     }
   }
 
+  return null;
+}
+
+const PALISADE_SPRITE_PARTS: PalisadeSpritePart[] = ['iso', 'horiz', 'vert', 'post'];
+
+function triggerPalisadePartLoad(part: PalisadeSpritePart): void {
+  const url = `/assets/sprites/adjara/buildings/palisade/${part}/sprite.jpg?v=25`;
+  const cacheKey = `palisade|${part}`;
+  if (palisadePartCache.has(cacheKey) || loadingUrls.has(cacheKey)) return;
+  loadingUrls.add(cacheKey);
+
+  void (async () => {
+    const cleanUrl = url.split('?')[0];
+    const localUrl = await readLocalAssetUrl(cleanUrl, 'image').catch(() => null);
+    const candidates = [localUrl ?? url, toGitHubRawAssetUrl(cleanUrl)].filter(
+      (u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx,
+    );
+    try {
+      let decoded: DecodableSpriteSource | null = null;
+      for (const candidate of candidates) {
+        decoded = await decodeSpriteSourceOffThread(candidate);
+        if (decoded) break;
+      }
+      if (!decoded) return;
+      try {
+        const processed = keyWhiteBackgroundAndTrim(decoded, 360, false);
+        palisadePartCache.set(cacheKey, processed);
+      } catch {
+        const fallback = drawFallbackCanvas(decoded);
+        palisadePartCache.set(cacheKey, {
+          canvas: fallback,
+          width: fallback.width,
+          height: fallback.height,
+        });
+      } finally {
+        closeIfBitmap(decoded);
+      }
+    } finally {
+      if (localUrl && localUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(localUrl);
+        } catch {
+          // ignore
+        }
+      }
+      loadingUrls.delete(cacheKey);
+    }
+  })();
+}
+
+/**
+ * Returns a cached, alpha-keyed painterly wooden palisade modular sprite part
+ * ('iso', 'horiz', 'vert', 'post') matching the Adjarian wooden gatehouse.
+ */
+export function getPalisadePartSprite(
+  part: PalisadeSpritePart,
+): ProcessedPalisadePart | null {
+  const cacheKey = `palisade|${part}`;
+  const cached = palisadePartCache.get(cacheKey);
+  if (cached) return cached;
+  // Preload all 4 modular parts together so straight, diagonal, and corner pieces appear simultaneously
+  for (const p of PALISADE_SPRITE_PARTS) {
+    triggerPalisadePartLoad(p);
+  }
   return null;
 }
 
@@ -211,9 +284,12 @@ function loadAndProcessBuildingSprite(
   fallbackUrl: string,
 ): void {
   void (async () => {
-    const localUrl = await readLocalAssetUrl(spec.url, 'image').catch(() => null);
-    const primarySrc = localUrl ?? toGitHubRawAssetUrl(spec.url);
-    const fallbackSrc = fallbackUrl ? toGitHubRawAssetUrl(fallbackUrl) : '';
+    const cleanUrl = spec.url.split('?')[0];
+    const localUrl = await readLocalAssetUrl(cleanUrl, 'image').catch(() => null);
+    const primarySrc = localUrl ?? spec.url;
+    const secondarySrc = toGitHubRawAssetUrl(cleanUrl);
+    const fallbackLocal = fallbackUrl || '';
+    const fallbackRemote = fallbackUrl ? toGitHubRawAssetUrl(fallbackUrl.split('?')[0]) : '';
 
     const cleanupObjectUrl = () => {
       if (localUrl && localUrl.startsWith('blob:')) {
@@ -226,15 +302,19 @@ function loadAndProcessBuildingSprite(
     };
 
     try {
-      let decoded = await decodeSpriteSourceOffThread(primarySrc);
-      if (!decoded && fallbackSrc && fallbackSrc !== primarySrc) {
-        decoded = await decodeSpriteSourceOffThread(fallbackSrc);
+      const candidates = [primarySrc, secondarySrc, fallbackLocal, fallbackRemote].filter(
+        (u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx,
+      );
+      let decoded: DecodableSpriteSource | null = null;
+      for (const candidate of candidates) {
+        decoded = await decodeSpriteSourceOffThread(candidate);
+        if (decoded) break;
       }
       if (!decoded) return;
       try {
         const processed = keyWhiteBackgroundAndTrim(
           decoded,
-          520,
+          640,
           Boolean(spec.keyInteriorWhite),
         );
         spriteCache.set(cacheKey, { ...processed, spec });

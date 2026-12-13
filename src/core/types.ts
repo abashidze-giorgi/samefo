@@ -17,6 +17,7 @@ export type RoadTerrainType = 'road_dirt' | 'road_cobble' | 'road_royal';
 export type RoadTier = 1 | 2 | 3;
 
 export type BridgeOrientation = 'NW_SE' | 'NE_SW' | 'E_W' | 'N_S';
+export type GateOrientation = 'ew' | 'ns';
 export type BridgeMaterial = 'wood' | 'stone';
 export type BridgeWidthTier = 1 | 2 | 3;
 
@@ -28,6 +29,19 @@ export interface BridgeGridPoint {
 export interface RoadBuildTierConfig {
   cost: ResourceBundle;
   buildTimeSec: number;
+  speedBonusPercent?: number;
+  hp?: number;
+  prerequisites?: PrerequisiteRule[];
+  canUpgradeTo?: RoadTerrainType | null;
+}
+
+export interface BridgeTierConfig {
+  costPerTile: ResourceBundle;
+  buildTimePerTileSec: number;
+  speedBonusPercent: number;
+  hpPerTile: number;
+  blocksHeavyArtillery: boolean;
+  prerequisites?: PrerequisiteRule[];
 }
 
 export interface RoadBuildOrder {
@@ -385,17 +399,27 @@ export type MineOreVisual = 'coal' | 'iron' | 'gold';
 
 export type TechnologyEffectKind =
   | 'attack_percent'
+  | 'melee_cavalry_attack_percent'
   | 'defense_percent'
   | 'infantry_attack_percent'
+  | 'infantry_ranged_defense_flat'
   | 'ranged_attack_percent'
+  | 'ranged_range_flat'
   | 'cavalry_speed_percent'
+  | 'cavalry_hp_percent'
   | 'gather_speed_percent'
+  | 'stone_gather_percent'
   | 'farm_gather_percent'
   | 'mine_output_percent'
   | 'carry_capacity_flat'
   | 'build_speed_percent'
   | 'building_hp_percent'
-  | 'stone_bridges';
+  | 'stone_bridges'
+  | 'royal_roads'
+  | 'artillery_attack_percent'
+  | 'artillery_reload_percent'
+  | 'artillery_close_aoe_percent'
+  | 'gold_upkeep_reduction_percent';
 
 export type PrerequisiteRule =
   | {
@@ -414,7 +438,11 @@ export type UpgradeEffectKind =
   | 'population_flat'
   | 'production_percent'
   | 'train_speed_percent'
-  | 'resource_reserve_flat';
+  | 'resource_reserve_flat'
+  | 'dropoff_bonus_percent'
+  | 'tower_attack_flat'
+  | 'tower_range_flat'
+  | 'tower_cannonballs';
 
 export interface UpgradeLevelEffect {
   kind: UpgradeEffectKind;
@@ -488,6 +516,12 @@ export interface BuildingParam {
   isFortification?: boolean;
   isGate?: boolean;
   allowAdjacentWall?: boolean;
+  placementMode?: 'single' | 'drag_line_tile';
+  costMultiplierPerExisting?: number;
+  demolishable?: boolean;
+  demolishRefundRatio?: number;
+  maxWorkers?: number;
+  acceptsResources?: ResourceId[];
   attackDamage?: number;
   attackRange?: number;
   attackCooldownSec?: number;
@@ -507,6 +541,7 @@ export interface UnitParam {
   description: string;
   branch: UnitBranch;
   requiredBuildingLevel: number;
+  requirements?: PrerequisiteRule[];
   maxHp: number;
   baseAttack: number;
   baseDefense: number;
@@ -519,6 +554,15 @@ export interface UnitParam {
   carryCapacity: number;
   splashRadius?: number;
   buildingDamageMultiplier?: number;
+  vsCavalryAttackAdd?: number;
+  highGroundDamageMult?: number;
+  armorPiercing?: number;
+  fireWhileMoving?: boolean;
+  capturableWhenUnguarded?: boolean;
+  isHeavyArtillery?: boolean;
+  isMounted?: boolean;
+  upkeepPerSec?: Partial<ResourceBundle>;
+  ammoCostPerShot?: Partial<ResourceBundle>;
   cost: ResourceBundle;
 }
 
@@ -535,6 +579,11 @@ export interface ModifiersParam {
   minimumDamage: number;
   bulkBuildingCostIncreasePercent: number;
   gatherVillageBonusPercent: number;
+  demolishRefundRatio?: number;
+  starvationHpLossPerSec?: number;
+  bankruptcyAttackPenalty?: number;
+  marketBaseFeePercent?: number;
+  marketPriceShiftPer100?: number;
 }
 
 export interface GameParameters {
@@ -579,6 +628,7 @@ export interface GameParameters {
   resources: Record<ResourceId, ResourceParam>;
   terrain: Record<TerrainType, TerrainParam>;
   roadConstruction?: Record<RoadTerrainType, RoadBuildTierConfig>;
+  bridgeConstruction?: Record<BridgeMaterial, BridgeTierConfig>;
   buildings: Record<string, BuildingParam>;
   units: Record<string, UnitParam>;
   technologies: Record<string, TechnologyParam>;
@@ -626,6 +676,8 @@ export interface EntityInstance {
   farmFoodRemaining?: number;
   farmFoodMax?: number;
   farmDepleted?: boolean;
+  autoReseed?: boolean;
+  outOfAmmo?: boolean;
   reseeding?: {
     remainingSec: number;
     totalSec: number;
@@ -655,6 +707,9 @@ export interface EntityInstance {
   buildRoadTargetId?: string | null;
   repairTargetId?: string | null;
   gateOpen?: boolean;
+  gateLocked?: boolean;
+  gateHoldTimer?: number;
+  orientation?: GateOrientation;
   gatherTile?: { x: number; y: number } | null;
   gatherFarmId?: string | null;
   sowFarmTargetId?: string | null;
@@ -662,6 +717,8 @@ export interface EntityInstance {
   sowWoodPaid?: boolean;
   farmRetryTimer?: number;
   isWaitingForFarm?: boolean;
+  /** Set when a unit's only route to its destination is blocked by a locked friendly gate */
+  waitingForGateId?: string | null;
   dropoffTargetId?: string | null;
   dropoffInsideBuildingId?: string | null;
   dropoffTimer?: number;
@@ -696,6 +753,9 @@ export interface PlayerState {
   isAdmin: boolean;
   connected: boolean;
   resources: ResourceBundle;
+  upkeepPerSec?: { food: number; gold: number };
+  isStarving?: boolean;
+  isBankrupt?: boolean;
   marketRates?: Record<ResourceId, number>;
   researchedTechs: string[];
   alliedUids?: string[];
@@ -990,6 +1050,7 @@ export type ClientCommand =
       buildingModuleId: string;
       gridX: number;
       gridY: number;
+      orientation?: GateOrientation;
     }
   | {
       type: 'command:assign_builder';
@@ -1044,6 +1105,23 @@ export type ClientCommand =
       gridX: number;
       gridY: number;
       workerIds?: string[];
+    }
+  | {
+      type: 'command:build_road_line';
+      targetTerrain: RoadTerrainType;
+      tiles: Array<{ x: number; y: number }>;
+      workerIds?: string[];
+    }
+  | {
+      type: 'command:build_line';
+      buildingModuleId: string;
+      tiles: Array<{ x: number; y: number }>;
+      workerIds?: string[];
+    }
+  | {
+      type: 'command:toggle_farm_auto_reseed';
+      buildingEntityId: string;
+      enabled: boolean;
     }
   | {
       type: 'command:build_bridge';

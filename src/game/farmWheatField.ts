@@ -103,7 +103,7 @@ export function buildBuildingOwnerByTile(
   const map = new Map<string, string>();
   for (const ent of entities) {
     if (ent.entityType !== 'building') continue;
-    const fp = getBuildingFootprint(params.buildings[ent.moduleId]);
+    const fp = getBuildingFootprint(params.buildings[ent.moduleId], ent.orientation);
     const cx = Math.round(ent.x);
     const cy = Math.round(ent.y);
     const minX = cx - Math.floor((fp.w - 1) / 2);

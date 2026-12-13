@@ -186,7 +186,12 @@ export type UnitSpriteElementId =
   | 'crossbowman'
   | 'cavalry'
   | 'heavy_cavalry'
-  | 'cannon';
+  | 'cannon'
+  | 'monaspa_infantry'
+  | 'kipchak_horse_archer'
+  | 'monaspa_cavalry'
+  | 'multi_barrel_organ'
+  | 'siege_bombard';
 
 export type BuildingSpriteElementId =
   | 'samamasakhliso'
@@ -205,6 +210,7 @@ export type BuildingSpriteElementId =
   | 'artillery_foundry'
   | 'palisade'
   | 'stone_wall'
+  | 'wood_gate'
   | 'gate'
   | 'watchtower';
 
@@ -267,7 +273,12 @@ export function resolveUnitElementId(
     unitModuleId === 'crossbowman' ||
     unitModuleId === 'cavalry' ||
     unitModuleId === 'heavy_cavalry' ||
-    unitModuleId === 'cannon'
+    unitModuleId === 'cannon' ||
+    unitModuleId === 'monaspa_infantry' ||
+    unitModuleId === 'kipchak_horse_archer' ||
+    unitModuleId === 'monaspa_cavalry' ||
+    unitModuleId === 'multi_barrel_organ' ||
+    unitModuleId === 'siege_bombard'
   ) {
     return unitModuleId;
   }
@@ -402,7 +413,12 @@ export function resolveElementSpritePath(query: SpriteLookupQuery): string {
         query.direction,
       ),
     );
-  } else if (category === 'units' && elementId === 'heavy_cavalry') {
+  } else if (
+    category === 'units' &&
+    (elementId === 'heavy_cavalry' ||
+      elementId === 'monaspa_cavalry' ||
+      elementId === 'kipchak_horse_archer')
+  ) {
     candidateKeys.push(
       ...buildCandidateKeysForPrincipality(
         p,
@@ -417,6 +433,27 @@ export function resolveElementSpritePath(query: SpriteLookupQuery): string {
         'adjara',
         'units',
         'cavalry',
+        requestedState,
+        'idle',
+        query.subState,
+        query.direction,
+      ),
+    );
+  } else if (category === 'units' && elementId === 'monaspa_infantry') {
+    candidateKeys.push(
+      ...buildCandidateKeysForPrincipality(
+        p,
+        'units',
+        'swordsman',
+        requestedState,
+        'idle',
+        query.subState,
+        query.direction,
+      ),
+      ...buildCandidateKeysForPrincipality(
+        'adjara',
+        'units',
+        'swordsman',
         requestedState,
         'idle',
         query.subState,
@@ -479,6 +516,8 @@ export function resolveBuildingSpriteState(
     | 'moduleId'
     | 'hp'
     | 'maxHp'
+    | 'level'
+    | 'gateOpen'
     | 'farmDepleted'
     | 'reseeding'
     | 'sowing'
@@ -488,6 +527,12 @@ export function resolveBuildingSpriteState(
   >,
 ): BuildingSpriteState {
   if (!ent.completed) return 'constructing';
+  if (ent.moduleId === 'watchtower') {
+    return (ent.level || 1) >= 2 ? 'working' : 'active';
+  }
+  if (ent.moduleId === 'gate' || ent.moduleId === 'wood_gate') {
+    return ent.gateOpen ? 'working' : 'active';
+  }
   if (ent.moduleId === 'farm' && ent.farmDepleted && !ent.reseeding && !ent.sowing) {
     return 'fallow';
   }
@@ -619,10 +664,20 @@ export function resolveUnitActionSubState(
 
   if (primary === 'attack') {
     if (ent.moduleId === 'spearman') return 'spear_thrust';
-    if (ent.moduleId === 'archer') return 'bow_shot';
+    if (ent.moduleId === 'archer' || ent.moduleId === 'kipchak_horse_archer') return 'bow_shot';
     if (ent.moduleId === 'crossbowman') return 'crossbow_shot';
-    if (ent.moduleId === 'cannon') return 'cannon_fire';
-    if (ent.moduleId === 'cavalry' || ent.moduleId === 'heavy_cavalry') {
+    if (
+      ent.moduleId === 'cannon' ||
+      ent.moduleId === 'multi_barrel_organ' ||
+      ent.moduleId === 'siege_bombard'
+    ) {
+      return 'cannon_fire';
+    }
+    if (
+      ent.moduleId === 'cavalry' ||
+      ent.moduleId === 'heavy_cavalry' ||
+      ent.moduleId === 'monaspa_cavalry'
+    ) {
       return 'cavalry_charge';
     }
     return 'melee_slash';

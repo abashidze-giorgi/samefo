@@ -25,6 +25,7 @@ import {
   Square,
   Swords,
   Trash2,
+  Unlock,
   UserCheck,
   Users,
   Wheat,
@@ -119,6 +120,7 @@ interface BottomRtsHudProps {
   ) => void;
   onUpgradeBuilding: (buildingEntityId: string) => void;
   onReseedFarm: (buildingEntityId: string) => void;
+  onToggleFarmAutoReseed?: (buildingEntityId: string) => void;
   onResearchTech: (buildingEntityId: string, techId: string) => void;
   onCancelBuildingAction: (args: {
     buildingEntityId: string;
@@ -171,6 +173,7 @@ const ORDERED_BUILDINGS = [
   'cavalry_barracks',
   'artillery_foundry',
   'palisade',
+  'wood_gate',
   'stone_wall',
   'gate',
   'watchtower',
@@ -225,9 +228,12 @@ function describeEntityActivity(
       return 'რესურსების გაცვლა';
     }
     if (params.buildings[ent.moduleId]?.isGate) {
+      if (ent.gateLocked) {
+        return 'კარიბჭე დალუქულია · სრულად ჩაკეტილია';
+      }
       return ent.gateOpen
-        ? 'კარიბჭე ღიაა · გასასვლელია'
-        : 'კარიბჭე დაკეტილია · იცავს შესასვლელს';
+        ? 'კარიბჭე ღიაა · ავტომატური რეჟიმი'
+        : 'კარიბჭე დახურულია · იღება საკუთარი იუნიტებისთვის';
     }
     if ((params.buildings[ent.moduleId]?.attackDamage ?? 0) > 0) {
       return 'დაცვითი კოშკი · ავტომატური სროლა';
@@ -239,6 +245,7 @@ function describeEntityActivity(
   const stance = ent.stance ?? getDefaultUnitStance(uParams?.branch);
   const stanceLabel = UNIT_STANCE_LABELS[stance] ?? stance;
 
+  if (ent.waitingForGateId) return 'ელოდება კარიბჭის გაღებას';
   if (ent.dropoffInsideBuildingId) return 'აბარებს ტვირთს დარბაზში';
   if (ent.targetEntityId) return `ბრძოლაშია · ${stanceLabel}`;
   if (ent.buildTargetId) return 'აშენებს შენობას';
@@ -478,6 +485,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
   onTrainUnit,
   onUpgradeBuilding,
   onReseedFarm,
+  onToggleFarmAutoReseed,
   onResearchTech,
   onCancelBuildingAction,
   onMarketTrade,
@@ -658,7 +666,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
     [],
   );
   const FORTIFICATION_BUILDING_IDS = useMemo(
-    () => ['palisade', 'stone_wall', 'gate', 'watchtower'],
+    () => ['palisade', 'wood_gate', 'stone_wall', 'gate', 'watchtower'],
     [],
   );
 
@@ -1715,15 +1723,15 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                         active={pendingRoadAction === 'build_or_upgrade'}
                         tooltip={{
                           id: 'worker_road_build',
-                          title: 'გზის დაგება / გაუმჯობესება',
-                          subtitle: '3 დონე · გლეხები აშენებენ დროში',
+                          title: 'გზის გაყვანა (დასაწყისი → დასასრული)',
+                          subtitle: '2 წკაპი · A* შემოვლითი ბლუპრინტი',
                           description:
-                            'დააწკაპუნეთ უჯრაზე გრუნტის გზის (+25%) დასაგებად ან არსებული გზის ქვაფენილად (+50%) და სამეფო შარაგზად (+80%) გასაუმჯობესებლად. მონიშნული გლეხები მივლენ და ააგებენ.',
+                            '1-ლი წკაპი: საწყისი (A) · მე-2 წკაპი: დასასრული (B). დაბრკოლებებს ავტომატურად უვლის გარს; მწვანე უჯრებზე რესურსი ყოფნის, წითელზე — არა.',
                           costs: formatResourceCost(dirtCfg.cost, params),
                           stats: [
-                            { label: 'გრუნტი', value: fmtCfg(dirtCfg) },
-                            { label: 'ქვაფენილი', value: fmtCfg(cobbleCfg) },
-                            { label: 'სამეფო', value: fmtCfg(royalCfg) },
+                            { label: 'სოფლის გზა', value: fmtCfg(dirtCfg) },
+                            { label: 'ფილაქნის გზა', value: fmtCfg(cobbleCfg) },
+                            { label: 'სამეფო გზა', value: fmtCfg(royalCfg) },
                           ],
                         }}
                         onHoverTooltip={handleHoverTooltip}
@@ -1746,7 +1754,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                       id: 'worker_road_delete',
                       title: 'გზის წაშლა',
                       description:
-                        'შლის მხოლოდ მოთამაშის გაყვანილ გზებს (რესურსი არ ბრუნდება). რუკაზე თავიდანვე არსებული გზები დაცულია.',
+                        'შლის მხოლოდ მოთამაშის გაყვანილ გზებს (+50% რესურსი ბრუნდება). რუკაზე თავიდანვე არსებული გზები დაცულია.',
                     }}
                     onHoverTooltip={handleHoverTooltip}
                     onExecute={() =>
@@ -1766,10 +1774,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                         title: 'ხიდის აშენება (სექციური)',
                         subtitle: '1 ნაპირი → მეორე ნაპირი',
                         description:
-                          'დააჭირე მდინარის ერთ მშრალ ნაპირზე და მიაბი მოპირდაპირე ნაპირს. ფასი ითვლება მდინარის სიგანის (სექციების) მიხედვით. გლეხები ააშენებენ ნაპირიდან.',
+                          'დააჭირე მდინარის ერთ მშრალ ნაპირზე და მიაბი მოპირდაპირე ნაპირს. ხის ხიდზე მძიმე არტილერია ვერ გადადის — ქვის ხიდზე კი ყველა ჯარი +45% სიჩქარით.',
                         stats: [
-                          { label: 'ხის სექცია', value: '25 ხე · 10 ქვა' },
-                          { label: 'ქვის სექცია', value: '15 ხე · 40 ქვა · 12 ოქრო' },
+                          { label: 'ხის სექცია', value: '35 ხე · 400 HP' },
+                          { label: 'ქვის სექცია', value: '55 ქვა · 15 ხე · 1400 HP' },
                           { label: 'გაფართოება', value: '1 → 2 → 3 ზოლი' },
                         ],
                       }}
@@ -2404,100 +2412,138 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                   Math.max(0.1, primary.reseeding.totalSec)
                               : undefined;
 
+                          const assignedWorkersCount = Object.values(snapshot.entities).filter(
+                            (e) => e.entityType === 'unit' && e.hp > 0 && e.gatherFarmId === primary.id,
+                          ).length;
+                          const maxFarmWorkers = params.buildings.farm?.maxWorkers ?? 6;
+                          const autoReseedEnabled = primary.autoReseed !== false;
+
                           return (
-                            <CossacksIconTile
-                              ariaLabel="ფერმის ხელახლა დათესვა"
-                              active={Boolean(isReseeding || primary.farmDepleted)}
-                              disabled={
-                                isReseeding ||
-                                blockedByOtherAction ||
-                                isFull ||
-                                !canAffordReseed
-                              }
-                              progress={reseedProgress}
-                              bottomRightBadge={
-                                primary.farmDepleted ? '0' : `${farmRem}`
-                              }
-                              tooltip={{
-                                id: `reseed_${primary.id}`,
-                                title: 'ხელახლა დათესვა',
-                                subtitle: `მარაგი: ${farmRem} / ${Math.round(farmMax)} საჭმელი`,
-                                description:
-                                  'გამოფიტულ ან ნაწილობრივ ათვისებულ ფერმას ხელახლა თესავს და აღადგენს მოსავლის სრულ მარაგს. გამოფიტვისას გლეხიც ავტომატურად დათესავს.',
-                                costs: reseedCostItems,
-                                stats: [
-                                  { label: 'მუშის დათესვა', value: `${sowSec}წმ` },
-                                  { label: 'მოსავლის გაზრდა', value: `${reseedSec}წმ` },
-                                  {
-                                    label: 'აღდგენადი მარაგი',
-                                    value: `${Math.round(farmMax)} საჭმელი`,
-                                  },
-                                ],
-                                statusTag: primary.sowing
-                                  ? `გლეხი თესავს (${Math.max(0, primary.sowing.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით გაუქმება`
-                                  : primary.reseeding
-                                    ? `მოსავალი იზრდება (${Math.max(0, primary.reseeding.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით გაუქმება`
-                                    : primary.farmDepleted
-                                      ? 'გამოფიტულია — დათესე!'
-                                      : isFull
-                                        ? 'მოსავალი სავსეა'
-                                        : null,
-                                warning: blockedByOtherAction
-                                  ? busyActionText
-                                  : !isFull && !isReseeding && !canAffordReseed
-                                    ? 'არასაკმარისი ხე დასათესად'
-                                    : null,
-                              }}
-                              onHoverTooltip={handleHoverTooltip}
-                              onExecute={() => onReseedFarm(primary.id)}
-                              onCancel={
-                                isReseeding
-                                  ? () =>
-                                      onCancelBuildingAction({
-                                        buildingEntityId: primary.id,
-                                        action: 'reseed',
-                                      })
-                                  : undefined
-                              }
-                            >
-                              <Wheat
-                                className={`w-6 h-6 ${
-                                  primary.farmDepleted
-                                    ? 'text-[#F59E0B]'
-                                    : 'text-[#4ADE80]'
-                                }`}
-                              />
-                            </CossacksIconTile>
+                            <>
+                              <CossacksIconTile
+                                ariaLabel="ფერმის ხელახლა დათესვა"
+                                active={Boolean(isReseeding || primary.farmDepleted)}
+                                disabled={
+                                  isReseeding ||
+                                  blockedByOtherAction ||
+                                  isFull ||
+                                  !canAffordReseed
+                                }
+                                progress={reseedProgress}
+                                topLeftBadge={`${assignedWorkersCount}/${maxFarmWorkers}`}
+                                bottomRightBadge={
+                                  primary.farmDepleted ? '0' : `${farmRem}`
+                                }
+                                tooltip={{
+                                  id: `reseed_${primary.id}`,
+                                  title: 'ხელახლა დათესვა',
+                                  subtitle: `მარაგი: ${farmRem} / ${Math.round(farmMax)} საჭმელი · მუშა: ${assignedWorkersCount}/${maxFarmWorkers}`,
+                                  description:
+                                    'გამოფიტულ ან ნაწილობრივ ათვისებულ ფერმას ხელახლა თესავს და აღადგენს მოსავლის სრულ მარაგს.',
+                                  costs: reseedCostItems,
+                                  stats: [
+                                    { label: 'მუშები', value: `${assignedWorkersCount}/${maxFarmWorkers}` },
+                                    { label: 'მუშის დათესვა', value: `${sowSec}წმ` },
+                                    { label: 'მოსავლის გაზრდა', value: `${reseedSec}წმ` },
+                                    {
+                                      label: 'აღდგენადი მარაგი',
+                                      value: `${Math.round(farmMax)} საჭმელი`,
+                                    },
+                                  ],
+                                  statusTag: primary.sowing
+                                    ? `გლეხი თესავს (${Math.max(0, primary.sowing.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით გაუქმება`
+                                    : primary.reseeding
+                                      ? `მოსავალი იზრდება (${Math.max(0, primary.reseeding.remainingSec).toFixed(0)}წმ) — მარჯვენა კლიკით გაუქმება`
+                                      : primary.farmDepleted
+                                        ? 'გამოფიტულია — დათესე!'
+                                        : isFull
+                                          ? 'მოსავალი სავსეა'
+                                          : null,
+                                  warning: blockedByOtherAction
+                                    ? busyActionText
+                                    : !isFull && !isReseeding && !canAffordReseed
+                                      ? 'არასაკმარისი ხე დასათესად'
+                                      : null,
+                                }}
+                                onHoverTooltip={handleHoverTooltip}
+                                onExecute={() => onReseedFarm(primary.id)}
+                                onCancel={
+                                  isReseeding
+                                    ? () =>
+                                        onCancelBuildingAction({
+                                          buildingEntityId: primary.id,
+                                          action: 'reseed',
+                                        })
+                                    : undefined
+                                }
+                              >
+                                <Wheat
+                                  className={`w-6 h-6 ${
+                                    primary.farmDepleted
+                                      ? 'text-[#F59E0B]'
+                                      : 'text-[#4ADE80]'
+                                  }`}
+                                />
+                              </CossacksIconTile>
+                              {onToggleFarmAutoReseed && (
+                                <CossacksIconTile
+                                  ariaLabel="ავტომატური დათესვის ჩართვა/გამორთვა"
+                                  active={autoReseedEnabled}
+                                  bottomRightBadge={autoReseedEnabled ? 'ავტო' : 'ხელ.'}
+                                  tooltip={{
+                                    id: `auto_reseed_${primary.id}`,
+                                    title: autoReseedEnabled
+                                      ? 'ავტომატური დათესვა: ჩართულია'
+                                      : 'ავტომატური დათესვა: გამორთულია',
+                                    description:
+                                      'ჩართვისას გლეხები გამოფიტულ ყანას ავტომატურად დათესავენ ხელახლა (-40 ხე). გამორთვისას დათესავთ მხოლოდ ხელით.',
+                                    statusTag: autoReseedEnabled
+                                      ? 'აქტიური (ავტო)'
+                                      : 'გამორთული (ხელით)',
+                                  }}
+                                  onHoverTooltip={handleHoverTooltip}
+                                  onExecute={() => onToggleFarmAutoReseed(primary.id)}
+                                >
+                                  <Repeat
+                                    className={`w-5 h-5 ${
+                                      autoReseedEnabled ? 'text-[#4ADE80]' : 'text-[#8E8270]'
+                                    }`}
+                                  />
+                                </CossacksIconTile>
+                              )}
+                            </>
                           );
                         })()}
 
-                        {/* Gate Open/Close Control inside Permanent Zone */}
+                        {/* Gate Lock/Unlock Control inside Permanent Zone (unlocked gates auto-open for friendly units) */}
                         {bParams.isGate && primary.completed && (
                           <CossacksIconTile
                             ariaLabel={
-                              primary.gateOpen ? 'კარიბჭის დაკეტვა' : 'კარიბჭის გაღება'
+                              primary.gateLocked ? 'კარიბჭის განბლოკვა' : 'კარიბჭის დალუქვა'
                             }
-                            active={Boolean(primary.gateOpen)}
-                            bottomRightBadge={primary.gateOpen ? 'ღია' : 'დაკ.'}
+                            active={Boolean(primary.gateLocked)}
+                            bottomRightBadge={primary.gateLocked ? 'დალ.' : 'ავტო'}
                             tooltip={{
                               id: `gate_toggle_${primary.id}`,
-                              title: primary.gateOpen
-                                ? 'კარიბჭის დაკეტვა'
-                                : 'კარიბჭის გაღება',
-                              description: primary.gateOpen
-                                ? 'კეტავს კარიბჭეს, რათა შეაჩეროს გადაადგილება და დაიცვას გალავნის შესასვლელი.'
-                                : 'აღებს კარიბჭეს თქვენი და მოკავშირეების ჯარისა და გლეხებისთვის (მტერი მაინც ვერ შემოვა).',
-                              statusTag: primary.gateOpen
-                                ? 'ამჟამად ღიაა (გასასვლელია)'
-                                : 'ამჟამად დაკეტილია',
+                              title: primary.gateLocked
+                                ? 'კარიბჭის განბლოკვა'
+                                : 'კარიბჭის დალუქვა',
+                              description: primary.gateLocked
+                                ? 'ხსნის ლუქს: კარი დახურულია, მაგრამ საკუთარი იუნიტების მიახლოებისას ავტომატურად იღება და გასვლის შემდეგ იკეტება.'
+                                : 'სრულად ლუქავს კარიბჭეს — არ გაიღება არც საკუთარი იუნიტებისთვის, რათა ღია კარში მტერმა შემოჭრა ვერ შეძლოს.',
+                              statusTag: primary.gateLocked
+                                ? 'ამჟამად დალუქულია (ჩაკეტილია ყველასთვის)'
+                                : primary.gateOpen
+                                  ? 'ავტომატური · ამჟამად ღიაა'
+                                  : 'ავტომატური · ამჟამად დახურულია',
                             }}
                             onHoverTooltip={handleHoverTooltip}
                             onExecute={() => onToggleGate(primary.id)}
                           >
-                            {primary.gateOpen ? (
-                              <DoorOpen className="w-6 h-6 text-[#4ADE80]" />
+                            {primary.gateLocked ? (
+                              <Lock className="w-6 h-6 text-[#F87171]" />
                             ) : (
-                              <DoorClosed className="w-6 h-6 text-[#E5C169]" />
+                              <Unlock className="w-6 h-6 text-[#4ADE80]" />
                             )}
                           </CossacksIconTile>
                         )}
@@ -2514,8 +2560,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                               title: destroyArmed
                                 ? 'დაადასტურეთ დანგრევა (კვლავ დააჭირეთ)'
                                 : 'შენობის დანგრევა',
-                              description:
-                                'ორმაგი დაჭერით დაანგრევს არჩეულ შენობას და გაათავისუფლებს ადგილს რუკაზე (რესურსები არ ბრუნდება).',
+                              description: `ორმაგი დაჭერით დაანგრევს არჩეულ შენობას და დააბრუნებს საბაზო ღირებულების +${Math.round((bParams.demolishRefundRatio ?? params.modifiers.demolishRefundRatio ?? 0.5) * 100)}%-ს.`,
                               statusTag: destroyArmed
                                 ? 'კვლავ დააჭირეთ დასანგრევად!'
                                 : null,
@@ -2718,6 +2763,18 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                               ),
                             );
 
+                            const unitPrereq =
+                              uParams.requirements && uParams.requirements.length > 0
+                                ? checkPrerequisites({
+                                    rules: uParams.requirements,
+                                    ownerUid: uid,
+                                    allEntities: snapshot.entities,
+                                    researchedTechs: myResearchedTechs,
+                                    params,
+                                  })
+                                : { ok: true, missingLabels: [] as string[] };
+                            const unitPrereqLocked = !unitPrereq.ok;
+
                             const portraitUrl = getUnitPortraitUrl(
                               unitId,
                               'male',
@@ -2726,22 +2783,40 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
 
                             const warning = levelLocked
                               ? `საჭიროა შენობის დონე ${romanNumeral(reqLvl)}`
-                              : blockedByOtherAction
-                                ? busyActionText
-                                : !limitCheck.allowed
-                                  ? limitCheck.reason
-                                  : !affordable
-                                    ? 'არასაკმარისი რესურსები'
-                                    : null;
+                              : unitPrereqLocked
+                                ? `საჭიროა: ${unitPrereq.missingLabels.join(', ')}`
+                                : blockedByOtherAction
+                                  ? busyActionText
+                                  : !limitCheck.allowed
+                                    ? limitCheck.reason
+                                    : !affordable
+                                      ? 'არასაკმარისი რესურსები'
+                                      : null;
+
+                            const upkeepParts: string[] = [];
+                            if (uParams.upkeepPerSec?.food) {
+                              upkeepParts.push(`${uParams.upkeepPerSec.food} საჭმ./წმ`);
+                            }
+                            if (uParams.upkeepPerSec?.gold) {
+                              upkeepParts.push(`${uParams.upkeepPerSec.gold} ოქრო/წმ`);
+                            }
+                            const ammoParts: string[] = [];
+                            if (uParams.ammoCostPerShot?.iron) {
+                              ammoParts.push(`${uParams.ammoCostPerShot.iron} რკინა`);
+                            }
+                            if (uParams.ammoCostPerShot?.coal) {
+                              ammoParts.push(`${uParams.ammoCostPerShot.coal} ნახშირი`);
+                            }
 
                             return (
                               <CossacksIconTile
                                 key={key}
                                 ariaLabel={uParams.name}
                                 active={isThisUnitTraining}
-                                locked={levelLocked}
+                                locked={levelLocked || unitPrereqLocked}
                                 disabled={
                                   levelLocked ||
+                                  unitPrereqLocked ||
                                   blockedByOtherAction ||
                                   !limitCheck.allowed ||
                                   !affordable
@@ -2767,6 +2842,12 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                     { label: 'დაცვა', value: String(uParams.baseDefense) },
                                     { label: 'HP', value: String(uParams.maxHp) },
                                     { label: 'დრო', value: `${effectiveTrainSec}წმ` },
+                                    ...(upkeepParts.length > 0
+                                      ? [{ label: 'შენახვა', value: upkeepParts.join(' · ') }]
+                                      : []),
+                                    ...(ammoParts.length > 0
+                                      ? [{ label: 'გასროლა', value: ammoParts.join(' · ') }]
+                                      : []),
                                     ...(uParams.splashRadius && uParams.splashRadius > 0
                                       ? [
                                           {

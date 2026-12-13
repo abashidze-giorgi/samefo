@@ -5,10 +5,13 @@ import {
   type CombatEffect,
   type EntityInstance,
   type GameParameters,
+  type GateOrientation,
   type GlobalRegionId,
   type PermanentMapElement,
   type PlayerState,
   RESOURCE_IDS,
+  type ResourceBundle,
+  type ResourceId,
   type RoadBuildOrder,
   type SavedEstateSnapshot,
   type TerrainType,
@@ -21,8 +24,11 @@ import {
   calculateMarketTradeQuote,
   canAfford,
   checkPrerequisites,
+  computeDemolishRefund,
   createDefaultMarketRates,
+  createEmptyResources,
   createStartingResources,
+  getBridgeTierConfig,
   getBuildingFootprint,
   getBuildingLevelEffectTotal,
   getBuildingMaxLevel,
@@ -34,10 +40,16 @@ import {
   getDefaultUnitStance,
   getFarmMaxFoodReserve,
   getFootprintCells,
+  getGateEntranceRoadCells,
+  getPlayerUpkeepPerSec,
   getRoadBuildConfig,
   getTechBonusTotal,
+  getUnitEffectiveMaxHp,
+  getUnitEffectiveRange,
+  getUnitEffectiveReloadSec,
   hasNonZeroResources,
   MARKET_TRADE_QUANTITIES,
+  resolveAutoGateOrientation,
   resolveDiplomaticRelation,
   sanitizeParameters,
   subtractResources,
@@ -129,11 +141,17 @@ export class WorldSimulationEngine {
   private activeRaid: ActiveRaidInfo | null = null;
   private bootstrapped = false;
   private hydratedFromSave = false;
-  private pathFlowCache = new Map<string, Int16Array>();
+  private pathFlowCache = new Map<string, Int32Array>();
+  private navVersion = 1;
   private patrolStallState = new Map<
     string,
     { lastX: number; lastY: number; stuckSec: number }
   >();
+
+  private invalidateNavCache(): void {
+    this.navVersion++;
+    this.pathFlowCache.clear();
+  }
 
   constructor(
     initialParams?: GameParameters,
@@ -579,10 +597,11 @@ export class WorldSimulationEngine {
       cy: number,
       moduleId: string,
       ignoreEntityId: string,
+      orientation?: GateOrientation,
     ): boolean => {
       const bParams = this.parameters.buildings[moduleId];
       if (!bParams) return true;
-      const fp = getBuildingFootprint(bParams);
+      const fp = getBuildingFootprint(bParams, orientation);
       const cells = getFootprintCells(cx, cy, fp.w, fp.h);
       let hasMatchingOre = false;
       for (const cell of cells) {
@@ -596,7 +615,7 @@ export class WorldSimulationEngine {
           } else if (t !== 'plain' && t !== 'hill') {
             return true;
           }
-        } else if (t !== 'plain') {
+        } else if (t !== 'plain' && !(bParams.isFortification && (t === 'road_dirt' || t === 'road_cobble' || t === 'road_royal'))) {
           return true;
         }
       }
@@ -607,7 +626,7 @@ export class WorldSimulationEngine {
         if (other.entityType !== 'building' || other.hp <= 0 || other.id === ignoreEntityId) {
           continue;
         }
-        const otherFp = getBuildingFootprint(this.parameters.buildings[other.moduleId]);
+        const otherFp = getBuildingFootprint(this.parameters.buildings[other.moduleId], other.orientation);
         const otherCells = getFootprintCells(other.x, other.y, otherFp.w, otherFp.h);
         for (const c1 of cells) {
           for (const c2 of otherCells) {
@@ -640,7 +659,7 @@ export class WorldSimulationEngine {
         if (other.entityType !== 'building' || other.hp <= 0 || other.id === ignoreEntityId) {
           continue;
         }
-        const otherFp = getBuildingFootprint(this.parameters.buildings[other.moduleId]);
+        const otherFp = getBuildingFootprint(this.parameters.buildings[other.moduleId], other.orientation);
         const otherCells = getFootprintCells(other.x, other.y, otherFp.w, otherFp.h);
         for (const c1 of cells) {
           for (const c2 of otherCells) {
@@ -654,11 +673,11 @@ export class WorldSimulationEngine {
     };
 
     for (const b of buildings) {
-      if (!isBuildingFootprintBlocked(b.x, b.y, b.moduleId, b.id)) {
+      if (!isBuildingFootprintBlocked(b.x, b.y, b.moduleId, b.id, b.orientation)) {
         continue;
       }
       const bParams = this.parameters.buildings[b.moduleId];
-      const fp = getBuildingFootprint(bParams);
+      const fp = getBuildingFootprint(bParams, b.orientation);
       const originX = Math.round(b.x);
       const originY = Math.round(b.y);
       let relocated = false;
@@ -1012,12 +1031,16 @@ export class WorldSimulationEngine {
     gx: number,
     gy: number,
     buildingModuleId: string,
+    orientation?: GateOrientation,
+    ownerUid?: string,
   ): {
     ok: boolean;
     error?: string;
     resolvedModuleId?: string;
     snappedGx?: number;
     snappedGy?: number;
+    resolvedOrientation?: GateOrientation;
+    replacedWallIds?: string[];
   } {
     return validateBuildingPlacementShared({
       gx,
@@ -1031,7 +1054,286 @@ export class WorldSimulationEngine {
       mapSeed: this.mapSeed,
       regionId: this.regionId,
       sectorId: this.sectorId,
+      orientation,
+      ownerUid,
     });
+  }
+
+  private getGateArchGeometry(gate: EntityInstance): {
+    isNS: boolean;
+    archTiles: Array<{ x: number; y: number }>;
+    minArchAxis: number;
+    maxArchAxis: number;
+    passAxisCoord: number;
+    centerX: number;
+    centerY: number;
+  } {
+    const bParams = this.parameters.buildings[gate.moduleId];
+    const orientation: GateOrientation = gate.orientation ?? 'ew';
+    const gx = Math.round(gate.x);
+    const gy = Math.round(gate.y);
+    const { archTiles } = getGateEntranceRoadCells(
+      gx,
+      gy,
+      orientation,
+      bParams?.footprintW ?? 3,
+      bParams?.footprintH ?? 1,
+    );
+    const isNS = orientation === 'ns';
+    const coords = archTiles.map((c) => (isNS ? c.y : c.x));
+    const minArchAxis = coords.length > 0 ? Math.min(...coords) : isNS ? gy : gx;
+    const maxArchAxis = coords.length > 0 ? Math.max(...coords) : isNS ? gy : gx;
+    const midArch = (minArchAxis + maxArchAxis) * 0.5;
+    return {
+      isNS,
+      archTiles,
+      minArchAxis,
+      maxArchAxis,
+      passAxisCoord: isNS ? gx : gy,
+      centerX: isNS ? gx : midArch,
+      centerY: isNS ? midArch : gy,
+    };
+  }
+
+  private applyGateEntranceRoads(
+    gx: number,
+    gy: number,
+    orientation: GateOrientation,
+    gateModuleId: string,
+    gateEntityId?: string,
+  ): void {
+    const bParams = this.parameters.buildings[gateModuleId] ?? this.parameters.buildings.gate;
+    const { archTiles, entrances } = getGateEntranceRoadCells(
+      gx,
+      gy,
+      orientation,
+      bParams?.footprintW ?? 3,
+      bParams?.footprintH ?? 1,
+    );
+    const mapW = this.parameters.general.mapWidth;
+    const mapH = this.parameters.general.mapHeight;
+
+    const occupiedByOther = new Set<string>();
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'building' || ent.hp <= 0 || ent.id === gateEntityId) continue;
+      const fp = getBuildingFootprint(this.parameters.buildings[ent.moduleId], ent.orientation);
+      for (const c of getFootprintCells(Math.round(ent.x), Math.round(ent.y), fp.w, fp.h)) {
+        occupiedByOther.add(tileKey(c.x, c.y));
+      }
+    }
+
+    let changed = false;
+    // Lay upgradeable village road strictly through the center archway (1 lane wood / 2 lanes stone) and its entrances;
+    // preserve any existing road tier (dirt / cobble / royal) intact!
+    for (const cell of [...archTiles, ...entrances]) {
+      if (cell.x < 0 || cell.y < 0 || cell.x >= mapW || cell.y >= mapH) continue;
+      const key = tileKey(cell.x, cell.y);
+      if (occupiedByOther.has(key)) continue;
+      const cur = this.terrainAt(cell.x, cell.y);
+      if (cur === 'plain' || cur === 'hill') {
+        this.terrainOverrides[key] = 'road_dirt';
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.pathFlowCache.clear();
+    }
+  }
+
+  /**
+   * When placing a gate on or near an existing wall line, fills any 1-tile seam gap
+   * immediately adjacent to the gate's outer piers so the perimeter remains sealed.
+   */
+  private fillGateEdgeWallGaps(
+    gx: number,
+    gy: number,
+    orientation: GateOrientation,
+    gateModuleId: string,
+    ownerUid: string,
+    player: PlayerState,
+  ): number {
+    const bParams = this.parameters.buildings[gateModuleId];
+    if (!bParams?.isGate) return 0;
+    const fp = getBuildingFootprint(bParams, orientation);
+    const minX = gx - Math.floor((fp.w - 1) / 2);
+    const maxX = minX + fp.w - 1;
+    const minY = gy - Math.floor((fp.h - 1) / 2);
+    const maxY = minY + fp.h - 1;
+
+    const edgeProbes: Array<{
+      gapX: number;
+      gapY: number;
+      beyondCells: Array<{ x: number; y: number }>;
+    }> =
+      orientation === 'ns'
+        ? [
+            {
+              gapX: gx,
+              gapY: minY - 1,
+              beyondCells: [
+                { x: gx, y: minY - 2 },
+                { x: gx - 1, y: minY - 2 },
+                { x: gx + 1, y: minY - 2 },
+                { x: gx - 1, y: minY - 1 },
+                { x: gx + 1, y: minY - 1 },
+              ],
+            },
+            {
+              gapX: gx,
+              gapY: maxY + 1,
+              beyondCells: [
+                { x: gx, y: maxY + 2 },
+                { x: gx - 1, y: maxY + 2 },
+                { x: gx + 1, y: maxY + 2 },
+                { x: gx - 1, y: maxY + 1 },
+                { x: gx + 1, y: maxY + 1 },
+              ],
+            },
+          ]
+        : [
+            {
+              gapX: minX - 1,
+              gapY: gy,
+              beyondCells: [
+                { x: minX - 2, y: gy },
+                { x: minX - 2, y: gy - 1 },
+                { x: minX - 2, y: gy + 1 },
+                { x: minX - 1, y: gy - 1 },
+                { x: minX - 1, y: gy + 1 },
+              ],
+            },
+            {
+              gapX: maxX + 1,
+              gapY: gy,
+              beyondCells: [
+                { x: maxX + 2, y: gy },
+                { x: maxX + 2, y: gy - 1 },
+                { x: maxX + 2, y: gy + 1 },
+                { x: maxX + 1, y: gy - 1 },
+                { x: maxX + 1, y: gy + 1 },
+              ],
+            },
+          ];
+
+    const wallByTile = new Map<string, EntityInstance>();
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'building' || ent.hp <= 0) continue;
+      const bp = this.parameters.buildings[ent.moduleId];
+      if (!bp?.allowAdjacentWall) continue;
+      const efp = getBuildingFootprint(bp, ent.orientation);
+      for (const c of getFootprintCells(Math.round(ent.x), Math.round(ent.y), efp.w, efp.h)) {
+        wallByTile.set(tileKey(c.x, c.y), ent);
+      }
+    }
+
+    let filled = 0;
+    for (const probe of edgeProbes) {
+      const gapKey = tileKey(probe.gapX, probe.gapY);
+      if (wallByTile.has(gapKey)) continue;
+
+      let neighborFort: EntityInstance | null = null;
+      for (const bc of probe.beyondCells) {
+        const hit = wallByTile.get(tileKey(bc.x, bc.y));
+        if (hit && hit.ownerUid === ownerUid) {
+          neighborFort = hit;
+          break;
+        }
+      }
+      if (!neighborFort) continue;
+
+      const fillWallId =
+        neighborFort.moduleId === 'stone_wall' || neighborFort.moduleId === 'palisade'
+          ? neighborFort.moduleId
+          : gateModuleId === 'wood_gate'
+            ? 'palisade'
+            : 'stone_wall';
+
+      const check = this.validateBuildingPlacement(
+        probe.gapX,
+        probe.gapY,
+        fillWallId,
+        undefined,
+        ownerUid,
+      );
+      if (!check.ok) continue;
+
+      const fillId = genId('bld');
+      const fillMaxHp = this.computeBuildingMaxHp(fillWallId, 1, ownerUid);
+      const isComplete = Boolean(neighborFort.completed);
+      this.entities[fillId] = {
+        id: fillId,
+        moduleId: fillWallId,
+        entityType: 'building',
+        ownerUid,
+        ownerName: player.displayName,
+        faction: 'player',
+        regionalStyle: player.regionalStyle,
+        color: player.color,
+        x: probe.gapX,
+        y: probe.gapY,
+        hp: isComplete ? fillMaxHp : Math.max(20, Math.round(fillMaxHp * 0.2)),
+        maxHp: fillMaxHp,
+        level: 1,
+        completed: isComplete,
+        buildProgress: isComplete ? 1 : 0.1,
+        upgrading: null,
+        researching: null,
+        reseeding: null,
+        attackCooldown: 0,
+        productionTimer: 0,
+        gatherTimer: 0,
+        trainingQueue: [],
+      };
+      wallByTile.set(gapKey, this.entities[fillId]);
+      filled++;
+    }
+    return filled;
+  }
+
+  private isPointInGateArchway(
+    px: number,
+    py: number,
+    gate: EntityInstance,
+    halfArchPad = 0.44,
+    halfPassDepth = 0.62,
+  ): boolean {
+    const geom = this.getGateArchGeometry(gate);
+    if (geom.isNS) {
+      return (
+        py >= geom.minArchAxis - halfArchPad &&
+        py <= geom.maxArchAxis + halfArchPad &&
+        Math.abs(px - geom.passAxisCoord) <= halfPassDepth
+      );
+    }
+    return (
+      px >= geom.minArchAxis - halfArchPad &&
+      px <= geom.maxArchAxis + halfArchPad &&
+      Math.abs(py - geom.passAxisCoord) <= halfPassDepth
+    );
+  }
+
+  private isTileGateArchway(gx: number, gy: number): boolean {
+    const rx = Math.round(gx);
+    const ry = Math.round(gy);
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'building' || ent.hp <= 0) continue;
+      if (!this.parameters.buildings[ent.moduleId]?.isGate) continue;
+      const geom = this.getGateArchGeometry(ent);
+      if (geom.archTiles.some((c) => c.x === rx && c.y === ry)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isUnitFriendlyToGate(unit: EntityInstance, gate: EntityInstance): boolean {
+    return (
+      unit.ownerUid === gate.ownerUid ||
+      (unit.faction === 'enemy' && gate.faction === 'enemy') ||
+      (unit.faction !== 'enemy' &&
+        gate.faction !== 'enemy' &&
+        resolveDiplomaticRelation(gate, unit.ownerUid, this.players) === 'ally')
+    );
   }
 
   private isImpassableAt(gx: number, gy: number): boolean {
@@ -1144,17 +1446,24 @@ export class WorldSimulationEngine {
       );
     }
     const bParams = this.parameters.buildings[building.moduleId];
-    const { w, h } = getBuildingFootprint(bParams);
+    const { w, h } = getBuildingFootprint(bParams, building.orientation);
     const scale = bParams?.isFortification
       ? 1.0
       : clamp(this.parameters.general.buildingCollisionScale ?? 0.72, 0.4, 1.0);
     const halfW = w * 0.5 * scale;
     const halfH = h * 0.5 * scale;
+    // Center asymmetric 2x1 / 1x2 gates accurately on the geometric midpoint of their footprint cells
+    const centerX = bParams?.isGate
+      ? Math.round(building.x) - Math.floor((w - 1) / 2) + (w - 1) * 0.5
+      : building.x;
+    const centerY = bParams?.isGate
+      ? Math.round(building.y) - Math.floor((h - 1) / 2) + (h - 1) * 0.5
+      : building.y;
     return {
-      minX: building.x - halfW,
-      maxX: building.x + halfW,
-      minY: building.y - halfH,
-      maxY: building.y + halfH,
+      minX: centerX - halfW,
+      maxX: centerX + halfW,
+      minY: centerY - halfH,
+      maxY: centerY + halfH,
     };
   }
 
@@ -1357,11 +1666,36 @@ export class WorldSimulationEngine {
     building: EntityInstance,
     margin = 0.18,
   ): void {
-    if (this.isInsideBuilding(unit.x, unit.y, building, 0.02)) {
-      const p = this.getExteriorStandPoint(unit.x, unit.y, building, margin, unit.id);
-      unit.x = p.x;
-      unit.y = p.y;
+    if (!this.isInsideBuilding(unit.x, unit.y, building, 0.02)) return;
+    const bParams = this.parameters.buildings[building.moduleId];
+    if (bParams?.isGate) {
+      // Push units out strictly along the gate passage axis onto the nearer entrance road (supports 1-lane wood & 2-lane stone gates)
+      const geom = this.getGateArchGeometry(building);
+      const maxW = this.parameters.general.mapWidth - 1;
+      const maxH = this.parameters.general.mapHeight - 1;
+      const offset = 0.52 + margin;
+      if (geom.isNS) {
+        const dir = unit.x >= geom.passAxisCoord ? 1 : -1;
+        unit.x = clamp(geom.passAxisCoord + dir * offset, 0.2, maxW - 0.2);
+        unit.y = clamp(
+          clamp(unit.y, geom.minArchAxis - 0.3, geom.maxArchAxis + 0.3),
+          0.2,
+          maxH - 0.2,
+        );
+      } else {
+        const dir = unit.y >= geom.passAxisCoord ? 1 : -1;
+        unit.x = clamp(
+          clamp(unit.x, geom.minArchAxis - 0.3, geom.maxArchAxis + 0.3),
+          0.2,
+          maxW - 0.2,
+        );
+        unit.y = clamp(geom.passAxisCoord + dir * offset, 0.2, maxH - 0.2);
+      }
+      return;
     }
+    const p = this.getExteriorStandPoint(unit.x, unit.y, building, margin, unit.id);
+    unit.x = p.x;
+    unit.y = p.y;
   }
 
   private getUnitSpacingRadius(moduleId: string): number {
@@ -1545,6 +1879,7 @@ export class WorldSimulationEngine {
     unit.gatherTile = null;
     unit.gatherFarmId = null;
     unit.isWaitingForFarm = false;
+    unit.waitingForGateId = null;
     unit.farmRetryTimer = 0;
     unit.dropoffTargetId = null;
   }
@@ -1584,6 +1919,7 @@ export class WorldSimulationEngine {
     ownerUid: string,
     farm: EntityInstance,
     workerId: string,
+    manualOverride = false,
   ): boolean {
     if (
       farm.entityType !== 'building' ||
@@ -1594,6 +1930,9 @@ export class WorldSimulationEngine {
       farm.reseeding ||
       farm.upgrading
     ) {
+      return false;
+    }
+    if (!manualOverride && farm.autoReseed === false) {
       return false;
     }
     if (this.isFarmBeingSownByOther(farm.id, workerId)) {
@@ -1672,6 +2011,7 @@ export class WorldSimulationEngine {
     ownerUid: string,
     fromX: number,
     fromY: number,
+    resourceId?: ResourceId | null,
   ): EntityInstance | null {
     let best: EntityInstance | null = null;
     let bestDist = Infinity;
@@ -1685,8 +2025,83 @@ export class WorldSimulationEngine {
       }
       const bParam = this.parameters.buildings[ent.moduleId];
       if (!bParam?.isDropoff) continue;
+      if (
+        resourceId &&
+        bParam.acceptsResources &&
+        bParam.acceptsResources.length > 0 &&
+        !bParam.acceptsResources.includes(resourceId)
+      ) {
+        continue;
+      }
       const d = Math.hypot(ent.x - fromX, ent.y - fromY);
       if (d < bestDist) {
+        bestDist = d;
+        best = ent;
+      }
+    }
+    return best;
+  }
+
+  private getAssignedFarmWorkerCount(farmId: string): number {
+    let count = 0;
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType === 'unit' && ent.hp > 0 && ent.gatherFarmId === farmId) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private getBridgeStepOptsForUnit(unit?: EntityInstance): {
+    isHeavyArtillery: boolean;
+    woodenBlocksHeavyArtillery: boolean;
+  } {
+    const uParams = unit ? this.parameters.units[unit.moduleId] : undefined;
+    return {
+      isHeavyArtillery: Boolean(uParams?.isHeavyArtillery),
+      woodenBlocksHeavyArtillery:
+        this.parameters.bridgeConstruction?.wood?.blocksHeavyArtillery ?? true,
+    };
+  }
+
+  private findNextLineRoadOrder(
+    ownerUid: string,
+    fromX: number,
+    fromY: number,
+  ): RoadBuildOrder | null {
+    let best: RoadBuildOrder | null = null;
+    let bestDist = Infinity;
+    for (const order of this.roadBuilds.values()) {
+      if (order.ownerUid !== ownerUid || order.progress >= 1) continue;
+      const d = Math.hypot(order.gridX - fromX, order.gridY - fromY);
+      if (d <= 22 && d < bestDist) {
+        bestDist = d;
+        best = order;
+      }
+    }
+    return best;
+  }
+
+  private findNextUnfinishedFortification(
+    ownerUid: string,
+    fromX: number,
+    fromY: number,
+  ): EntityInstance | null {
+    let best: EntityInstance | null = null;
+    let bestDist = Infinity;
+    for (const ent of Object.values(this.entities)) {
+      if (
+        ent.entityType !== 'building' ||
+        ent.ownerUid !== ownerUid ||
+        ent.completed ||
+        ent.hp <= 0
+      ) {
+        continue;
+      }
+      const bParams = this.parameters.buildings[ent.moduleId];
+      if (!bParams?.allowAdjacentWall) continue;
+      const d = Math.hypot(ent.x - fromX, ent.y - fromY);
+      if (d <= 22 && d < bestDist) {
         bestDist = d;
         best = ent;
       }
@@ -1699,6 +2114,7 @@ export class WorldSimulationEngine {
     fromX: number,
     fromY: number,
   ): EntityInstance | null {
+    const maxFarmWorkers = Math.max(1, this.parameters.buildings.farm?.maxWorkers ?? 6);
     let best: EntityInstance | null = null;
     let bestDist = Infinity;
     for (const ent of Object.values(this.entities)) {
@@ -1711,6 +2127,9 @@ export class WorldSimulationEngine {
         ent.reseeding ||
         ent.sowing
       ) {
+        continue;
+      }
+      if (this.getAssignedFarmWorkerCount(ent.id) >= maxFarmWorkers) {
         continue;
       }
       const d = Math.hypot(ent.x - fromX, ent.y - fromY);
@@ -1964,6 +2383,11 @@ export class WorldSimulationEngine {
         if (cmd.action === 'delete') {
           const pendingOrder = findRoadOrderAtTile();
           if (pendingOrder && (pendingOrder.ownerUid === senderUid || player.isAdmin)) {
+            const refundCfg = getRoadBuildConfig(this.parameters, pendingOrder.targetTerrain);
+            const refundOwner = this.players[pendingOrder.ownerUid];
+            if (refundOwner) {
+              refundOwner.resources = addResources(refundOwner.resources, refundCfg.cost);
+            }
             this.roadBuilds.delete(pendingOrder.id);
             for (const u of Object.values(this.entities)) {
               if (u.entityType === 'unit' && u.buildRoadTargetId === pendingOrder.id) {
@@ -1974,7 +2398,7 @@ export class WorldSimulationEngine {
             }
             return {
               ok: true,
-              notice: 'გზის მშენებლობა გაუქმდა.',
+              notice: 'გზის მშენებლობა გაუქმდა (რესურსები დაბრუნდა).',
             };
           }
           if (
@@ -1997,16 +2421,23 @@ export class WorldSimulationEngine {
           if (!isRoadTerrain(curTerrain) || !this.terrainOverrides[key]) {
             return { ok: false, error: 'ამ უჯრაზე მოთამაშის დაგებული გზა არ არის.' };
           }
+          const refundRatio = this.parameters.modifiers.demolishRefundRatio ?? 0.5;
+          const roadCfgDel = getRoadBuildConfig(
+            this.parameters,
+            curTerrain as 'road_dirt' | 'road_cobble' | 'road_royal',
+          );
+          const refund = computeDemolishRefund(roadCfgDel.cost, refundRatio);
+          player.resources = addResources(player.resources, refund);
           delete this.terrainOverrides[key];
           this.pathFlowCache.clear();
           return {
             ok: true,
-            notice: 'გზა დაშლილია (რესურსების დაბრუნების გარეშე).',
+            notice: `გზა დაშლილია (+${Math.round(refundRatio * 100)}% რესურსი დაბრუნდა).`,
           };
         }
 
-        // build_or_upgrade
-        if (this.findBlockingBuilding(gx, gy)) {
+        // build_or_upgrade (allow upgrading the center road tile running through a gate archway)
+        if (this.findBlockingBuilding(gx, gy) && !this.isTileGateArchway(gx, gy)) {
           return { ok: false, error: 'შენობაზე გზის დაგება შეუძლებელია.' };
         }
 
@@ -2089,12 +2520,28 @@ export class WorldSimulationEngine {
           };
         }
 
+        const roadCfg = getRoadBuildConfig(this.parameters, nextRoad);
+        if (roadCfg.prerequisites && roadCfg.prerequisites.length > 0) {
+          const prereq = checkPrerequisites({
+            rules: roadCfg.prerequisites,
+            ownerUid: senderUid,
+            allEntities: this.entities,
+            researchedTechs: player.researchedTechs,
+            params: this.parameters,
+          });
+          if (!prereq.ok) {
+            return {
+              ok: false,
+              error: `ამ გზისთვის საჭიროა: ${prereq.missingLabels.join(', ')}.`,
+            };
+          }
+        }
+
         const assignedWorkers = collectWorkers();
         if (assignedWorkers.length === 0) {
           return { ok: false, error: 'გზის დასაგებად საჭიროა მინიმუმ ერთი გლეხი.' };
         }
 
-        const roadCfg = getRoadBuildConfig(this.parameters, nextRoad);
         if (!canAfford(player.resources, roadCfg.cost)) {
           return { ok: false, error: 'არასაკმარისი რესურსები გზისთვის.' };
         }
@@ -2118,6 +2565,329 @@ export class WorldSimulationEngine {
         return {
           ok: true,
           notice: `დაიწყო მშენებლობა: ${this.parameters.terrain[nextRoad]?.name ?? nextRoad} (${roadCfg.buildTimeSec} წმ)`,
+        };
+      }
+
+      case 'command:build_road_line': {
+        const roadType = cmd.targetTerrain;
+        if (
+          roadType !== 'road_dirt' &&
+          roadType !== 'road_cobble' &&
+          roadType !== 'road_royal'
+        ) {
+          return { ok: false, error: 'უცნობი გზის ტიპი.' };
+        }
+        const roadCfg = getRoadBuildConfig(this.parameters, roadType);
+        if (roadCfg.prerequisites && roadCfg.prerequisites.length > 0) {
+          const prereq = checkPrerequisites({
+            rules: roadCfg.prerequisites,
+            ownerUid: senderUid,
+            allEntities: this.entities,
+            researchedTechs: player.researchedTechs,
+            params: this.parameters,
+          });
+          if (!prereq.ok) {
+            return {
+              ok: false,
+              error: `ამ გზისთვის საჭიროა: ${prereq.missingLabels.join(', ')}.`,
+            };
+          }
+        }
+
+        const rawTiles = Array.isArray(cmd.tiles) ? cmd.tiles.slice(0, 160) : [];
+        if (rawTiles.length === 0) {
+          return { ok: false, error: 'გზის უჯრები არ არის მითითებული.' };
+        }
+
+        const w = this.parameters.general.mapWidth;
+        const h = this.parameters.general.mapHeight;
+        const firstTile = rawTiles[0];
+        const workers: EntityInstance[] = [];
+        for (const wid of cmd.workerIds ?? []) {
+          const unit = this.entities[wid];
+          if (
+            unit &&
+            unit.entityType === 'unit' &&
+            unit.ownerUid === senderUid &&
+            unit.hp > 0 &&
+            this.parameters.units[unit.moduleId]?.canBuild
+          ) {
+            workers.push(unit);
+          }
+        }
+        if (workers.length === 0) {
+          let bestWorker: EntityInstance | null = null;
+          let bestDist = Infinity;
+          for (const ent of Object.values(this.entities)) {
+            if (
+              ent.entityType !== 'unit' ||
+              ent.ownerUid !== senderUid ||
+              ent.hp <= 0 ||
+              !this.parameters.units[ent.moduleId]?.canBuild
+            ) {
+              continue;
+            }
+            const busyPenalty =
+              ent.buildTargetId ||
+              ent.buildBridgeTargetId ||
+              ent.buildRoadTargetId ||
+              ent.gatherTile
+                ? 18
+                : 0;
+            const d = Math.hypot(ent.x - firstTile.x, ent.y - firstTile.y) + busyPenalty;
+            if (d < bestDist) {
+              bestDist = d;
+              bestWorker = ent;
+            }
+          }
+          if (bestWorker) workers.push(bestWorker);
+        }
+        if (workers.length === 0) {
+          return { ok: false, error: 'გზის დასაგებად საჭიროა მინიმუმ ერთი გლეხი.' };
+        }
+
+        const roadRank = (t: TerrainType): number =>
+          t === 'road_royal' ? 3 : t === 'road_cobble' ? 2 : t === 'road_dirt' ? 1 : 0;
+        const targetRank = roadRank(roadType);
+
+        const seen = new Set<string>();
+        const createdOrders: RoadBuildOrder[] = [];
+        let stoppedByBudget = false;
+
+        for (const pt of rawTiles) {
+          const gx = Math.round(clamp(pt.x, 0, w - 1));
+          const gy = Math.round(clamp(pt.y, 0, h - 1));
+          const k = tileKey(gx, gy);
+          if (seen.has(k)) continue;
+          seen.add(k);
+
+          const curT = this.terrainAt(gx, gy);
+          if (
+            curT !== 'plain' &&
+            curT !== 'hill' &&
+            curT !== 'road_dirt' &&
+            curT !== 'road_cobble' &&
+            curT !== 'road_royal'
+          ) {
+            continue;
+          }
+          if (roadRank(curT) >= targetRank) continue;
+          if (this.findBlockingBuilding(gx, gy) && !this.isTileGateArchway(gx, gy)) continue;
+
+          let alreadyPending = false;
+          for (const rb of this.roadBuilds.values()) {
+            if (rb.gridX === gx && rb.gridY === gy) {
+              alreadyPending = true;
+              break;
+            }
+          }
+          if (alreadyPending) continue;
+
+          if (!canAfford(player.resources, roadCfg.cost)) {
+            stoppedByBudget = true;
+            break;
+          }
+          player.resources = subtractResources(player.resources, roadCfg.cost);
+          const order: RoadBuildOrder = {
+            id: genId('road'),
+            ownerUid: senderUid,
+            gridX: gx,
+            gridY: gy,
+            targetTerrain: roadType,
+            progress: 0,
+          };
+          this.roadBuilds.set(order.id, order);
+          createdOrders.push(order);
+        }
+
+        if (createdOrders.length === 0) {
+          return {
+            ok: false,
+            error: stoppedByBudget
+              ? 'არასაკმარისი რესურსები გზისთვის.'
+              : 'არჩეულ ხაზზე დასაგები თავისუფალი უჯრა ვერ მოიძებნა.',
+          };
+        }
+
+        workers.forEach((worker, idx) => {
+          this.clearUnitOrders(worker);
+          const targetOrder = createdOrders[idx % createdOrders.length];
+          worker.buildRoadTargetId = targetOrder.id;
+        });
+
+        const roadName = this.parameters.terrain[roadType]?.name ?? roadType;
+        return {
+          ok: true,
+          notice: stoppedByBudget
+            ? `დაინიშნა ${createdOrders.length} უჯრა (${roadName}) — დანარჩენზე რესურსი არ ეყო.`
+            : `დაინიშნა ${createdOrders.length} უჯრის მშენებლობა (${roadName}).`,
+        };
+      }
+
+      case 'command:build_line': {
+        const resolvedBuildingId = cmd.buildingModuleId;
+        if (resolvedBuildingId !== 'palisade' && resolvedBuildingId !== 'stone_wall') {
+          return { ok: false, error: 'ხაზოვანი მშენებლობა დაშვებულია მხოლოდ მესერისა და გალავნისთვის.' };
+        }
+        const bMod = EntityRegistry.getBuilding(resolvedBuildingId);
+        if (!bMod) {
+          return { ok: false, error: 'უცნობი გამაგრების მოდული.' };
+        }
+        const bParams = bMod.getParams(this.parameters);
+
+        const rawTiles = Array.isArray(cmd.tiles) ? cmd.tiles.slice(0, 160) : [];
+        if (rawTiles.length === 0) {
+          return { ok: false, error: 'გამაგრების უჯრები არ არის მითითებული.' };
+        }
+
+        const w = this.parameters.general.mapWidth;
+        const h = this.parameters.general.mapHeight;
+        const firstTile = rawTiles[0];
+        const workers: EntityInstance[] = [];
+        for (const wid of cmd.workerIds ?? []) {
+          const unit = this.entities[wid];
+          if (
+            unit &&
+            unit.entityType === 'unit' &&
+            unit.ownerUid === senderUid &&
+            unit.hp > 0 &&
+            this.parameters.units[unit.moduleId]?.canBuild
+          ) {
+            workers.push(unit);
+          }
+        }
+        if (workers.length === 0) {
+          let bestWorker: EntityInstance | null = null;
+          let bestDist = Infinity;
+          for (const ent of Object.values(this.entities)) {
+            if (
+              ent.entityType !== 'unit' ||
+              ent.ownerUid !== senderUid ||
+              ent.hp <= 0 ||
+              !this.parameters.units[ent.moduleId]?.canBuild
+            ) {
+              continue;
+            }
+            const busyPenalty =
+              ent.buildTargetId ||
+              ent.buildBridgeTargetId ||
+              ent.buildRoadTargetId ||
+              ent.gatherTile
+                ? 18
+                : 0;
+            const d = Math.hypot(ent.x - firstTile.x, ent.y - firstTile.y) + busyPenalty;
+            if (d < bestDist) {
+              bestDist = d;
+              bestWorker = ent;
+            }
+          }
+          if (bestWorker) workers.push(bestWorker);
+        }
+        if (workers.length === 0) {
+          return { ok: false, error: 'მშენებლობისთვის აირჩიეთ მინიმუმ ერთი გლეხი.' };
+        }
+
+        const seen = new Set<string>();
+        const createdBuildings: EntityInstance[] = [];
+        let lastError: string | null = null;
+        let stoppedByBudget = false;
+
+        for (const pt of rawTiles) {
+          const gx = Math.round(clamp(pt.x, 0, w - 1));
+          const gy = Math.round(clamp(pt.y, 0, h - 1));
+          const k = tileKey(gx, gy);
+          if (seen.has(k)) continue;
+          seen.add(k);
+
+          const placement = this.validateBuildingPlacement(
+            gx,
+            gy,
+            resolvedBuildingId,
+            undefined,
+            senderUid,
+          );
+          if (!placement.ok) continue;
+
+          const limitCheck = checkLimitsAndUnlocks({
+            ownerUid: senderUid,
+            moduleId: resolvedBuildingId,
+            entityType: 'building',
+            allEntities: this.entities,
+            params: this.parameters,
+            researchedTechs: player.researchedTechs,
+          });
+          if (!limitCheck.allowed) {
+            lastError = limitCheck.reason ?? 'მშენებლობა შეზღუდულია.';
+            break;
+          }
+
+          const costResult = calculateCost({
+            moduleId: resolvedBuildingId,
+            entityType: 'building',
+            existingSameTypeCount: limitCheck.currentCount,
+            params: this.parameters,
+          });
+          if (!canAfford(player.resources, costResult.cost)) {
+            stoppedByBudget = true;
+            lastError = 'არასაკმარისი რესურსები გამაგრებისთვის.';
+            break;
+          }
+
+          player.resources = subtractResources(player.resources, costResult.cost);
+          const buildingId = genId('bld');
+          const fullMaxHp = this.computeBuildingMaxHp(resolvedBuildingId, 1, senderUid);
+          const newBld: EntityInstance = {
+            id: buildingId,
+            moduleId: resolvedBuildingId,
+            entityType: 'building',
+            ownerUid: senderUid,
+            ownerName: player.displayName,
+            faction: 'player',
+            regionalStyle: player.regionalStyle,
+            color: player.color,
+            x: gx,
+            y: gy,
+            hp: Math.max(20, Math.round(fullMaxHp * 0.15)),
+            maxHp: fullMaxHp,
+            level: 1,
+            completed: false,
+            buildProgress: 0.05,
+            upgrading: null,
+            researching: null,
+            reseeding: null,
+            attackCooldown: 0,
+            productionTimer: 0,
+            gatherTimer: 0,
+            trainingQueue: [],
+          };
+          this.entities[buildingId] = newBld;
+          createdBuildings.push(newBld);
+
+          for (const u of Object.values(this.entities)) {
+            if (u.entityType === 'unit') {
+              this.pushUnitOutsideBuilding(u, newBld, 0.2);
+            }
+          }
+        }
+
+        if (createdBuildings.length === 0) {
+          return {
+            ok: false,
+            error: lastError ?? 'არჩეულ ხაზზე მშენებლობა შეუძლებელია.',
+          };
+        }
+        this.invalidateNavCache();
+
+        workers.forEach((worker, idx) => {
+          this.clearUnitOrders(worker);
+          worker.buildTargetId = createdBuildings[idx % createdBuildings.length].id;
+        });
+
+        return {
+          ok: true,
+          notice: stoppedByBudget
+            ? `დაინიშნა ${createdBuildings.length} სექცია (${bParams.shortName}) — დანარჩენზე რესურსი არ ეყო.`
+            : `დაიწყო ${createdBuildings.length} სექციის მშენებლობა (${bParams.shortName}).`,
         };
       }
 
@@ -2389,6 +3159,14 @@ export class WorldSimulationEngine {
         }
 
         const mid = bridge.deckTiles[Math.floor(bridge.deckTiles.length / 2)] ?? bridge.bankA;
+        let refundedBridge = false;
+        if (!bridge.isPreBuilt && bridge.ownerUid === senderUid) {
+          const refundRatio = this.parameters.modifiers.demolishRefundRatio ?? 0.5;
+          const baseBridgeCost = computeBridgeBuildCost(bridge.sectionCount, bridge.material);
+          const refund = computeDemolishRefund(baseBridgeCost, refundRatio);
+          player.resources = addResources(player.resources, refund);
+          refundedBridge = true;
+        }
         this.bridges.delete(bridge.id);
         this.rebuildBridgeIndex();
         this.pathFlowCache.clear();
@@ -2404,7 +3182,9 @@ export class WorldSimulationEngine {
         });
         return {
           ok: true,
-          notice: 'ხიდი დანგრეულია — მდინარის კალაპოტი აღდგა.',
+          notice: refundedBridge
+            ? `ხიდი დანგრეულია (+${Math.round((this.parameters.modifiers.demolishRefundRatio ?? 0.5) * 100)}% რესურსი დაბრუნდა).`
+            : 'ხიდი დანგრეულია — მდინარის კალაპოტი აღდგა.',
         };
       }
 
@@ -2614,8 +3394,10 @@ export class WorldSimulationEngine {
           };
         }
 
+        const maxFarmWorkers = Math.max(1, this.parameters.buildings.farm?.maxWorkers ?? 6);
         let assigned = 0;
         let assignedSower = false;
+        let hitWorkerCap = false;
         for (const id of cmd.unitIds) {
           const unit = this.entities[id];
           const uParams = unit ? this.parameters.units[unit.moduleId] : undefined;
@@ -2627,13 +3409,25 @@ export class WorldSimulationEngine {
           ) {
             continue;
           }
+          const alreadyOnThisFarm = unit.gatherFarmId === farm.id;
+          if (!farm.farmDepleted && !alreadyOnThisFarm && this.getAssignedFarmWorkerCount(farm.id) >= maxFarmWorkers) {
+            const altFarm = this.findNearestActiveFarm(senderUid, unit.x, unit.y);
+            if (altFarm && altFarm.id !== farm.id) {
+              this.clearUnitOrders(unit);
+              unit.gatherFarmId = altFarm.id;
+              assigned++;
+            } else {
+              hitWorkerCap = true;
+            }
+            continue;
+          }
           this.clearUnitOrders(unit);
           if (unit.carriedResource && unit.carriedResource !== 'food') {
             unit.carriedResource = null;
             unit.carriedAmount = 0;
           }
           if (farm.farmDepleted) {
-            if (!assignedSower && this.canWorkerStartSowingFarm(senderUid, farm, unit.id)) {
+            if (!assignedSower && this.canWorkerStartSowingFarm(senderUid, farm, unit.id, true)) {
               unit.sowFarmTargetId = farm.id;
               unit.sowTimer = 0;
               unit.sowWoodPaid = false;
@@ -2653,7 +3447,7 @@ export class WorldSimulationEngine {
             unit.gatherFarmId = farm.id;
             const cap = this.getEffectiveCarryCapacity(senderUid, unit.moduleId);
             if ((unit.carriedAmount ?? 0) >= cap) {
-              const dropoff = this.findNearestDropoff(senderUid, unit.x, unit.y);
+              const dropoff = this.findNearestDropoff(senderUid, unit.x, unit.y, 'food');
               if (dropoff) {
                 unit.dropoffTargetId = dropoff.id;
               }
@@ -2662,7 +3456,12 @@ export class WorldSimulationEngine {
           }
         }
         if (assigned === 0) {
-          return { ok: false, error: 'ფერმაზე სამუშაოდ აირჩიეთ გლეხი.' };
+          return {
+            ok: false,
+            error: hitWorkerCap
+              ? `ფერმაზე უკვე მაქსიმალური ${maxFarmWorkers} გლეხი მუშაობს.`
+              : 'ფერმაზე სამუშაოდ აირჩიეთ გლეხი.',
+          };
         }
         if (farm.farmDepleted) {
           if (assignedSower) {
@@ -2679,7 +3478,29 @@ export class WorldSimulationEngine {
         }
         return {
           ok: true,
-          notice: `გლეხები გაიგზავნენ ფერმაზე (${this.parameters.resources.food.name}).`,
+          notice: hitWorkerCap
+            ? `ფერმაზე მაქსიმუმ ${maxFarmWorkers} გლეხი მუშაობს.`
+            : `გლეხები გაიგზავნენ ფერმაზე (${this.parameters.resources.food.name}).`,
+        };
+      }
+
+      case 'command:toggle_farm_auto_reseed': {
+        const farm = this.entities[cmd.buildingEntityId];
+        if (
+          !farm ||
+          farm.entityType !== 'building' ||
+          farm.ownerUid !== senderUid ||
+          farm.moduleId !== 'farm'
+        ) {
+          return { ok: false, error: 'საკუთარი ფერმა ვერ მოიძებნა.' };
+        }
+        const current = farm.autoReseed !== false;
+        farm.autoReseed = typeof cmd.enabled === 'boolean' ? cmd.enabled : !current;
+        return {
+          ok: true,
+          notice: farm.autoReseed
+            ? 'ფერმა: ავტომატური დათესვა ჩართულია.'
+            : 'ფერმა: ავტომატური დათესვა გამორთულია.',
         };
       }
 
@@ -2763,8 +3584,14 @@ export class WorldSimulationEngine {
         let gx = Math.round(clamp(cmd.gridX, 0, this.parameters.general.mapWidth - 1));
         let gy = Math.round(clamp(cmd.gridY, 0, this.parameters.general.mapHeight - 1));
 
-        // 1. Validate multi-tile building footprint terrain & occupancy (auto-snaps & resolves unified 'mine' onto 4-tile ore deposit)
-        const placement = this.validateBuildingPlacement(gx, gy, cmd.buildingModuleId);
+        // 1. Validate multi-tile building footprint terrain & occupancy (auto-snaps mines & allows gates on own walls/roads)
+        const placement = this.validateBuildingPlacement(
+          gx,
+          gy,
+          cmd.buildingModuleId,
+          cmd.orientation,
+          senderUid,
+        );
         if (!placement.ok) {
           return {
             ok: false,
@@ -2826,12 +3653,41 @@ export class WorldSimulationEngine {
           return { ok: false, error: 'არასაკმარისი რესურსები მშენებლობისთვის.' };
         }
 
-        // 5. Deduct resources & spawn building foundation
+        // 5. Deduct resources, replace any overlapped own wall segments (50% refund), & spawn building foundation
         player.resources = subtractResources(player.resources, costResult.cost);
+
+        let replacedWallCount = 0;
+        if (bParams.isGate && placement.replacedWallIds && placement.replacedWallIds.length > 0) {
+          const refundRatio = this.parameters.modifiers.demolishRefundRatio ?? 0.5;
+          for (const wid of placement.replacedWallIds) {
+            const wallEnt = this.entities[wid];
+            if (!wallEnt || wallEnt.ownerUid !== senderUid) continue;
+            const wParams = this.parameters.buildings[wallEnt.moduleId];
+            if (wParams) {
+              const wRefund = computeDemolishRefund(wParams.cost, wParams.demolishRefundRatio ?? refundRatio);
+              player.resources = addResources(player.resources, wRefund);
+            }
+            for (const u of Object.values(this.entities)) {
+              if (u.entityType === 'unit' && (u.buildTargetId === wid || u.repairTargetId === wid)) {
+                u.buildTargetId = null;
+                u.repairTargetId = null;
+              }
+            }
+            delete this.entities[wid];
+            replacedWallCount++;
+          }
+        }
+
         const buildingId = genId('bld');
         const fullMaxHp = this.computeBuildingMaxHp(resolvedBuildingId, 1, senderUid);
         const isFarm = resolvedBuildingId === 'farm';
         const initialFarmFood = getFarmMaxFoodReserve(1, this.parameters);
+        const resolvedGateOrientation: GateOrientation | undefined = bParams.isGate
+          ? placement.resolvedOrientation ??
+            cmd.orientation ??
+            resolveAutoGateOrientation(gx, gy, this.entities, this.parameters, bParams.footprintW)
+          : undefined;
+
         this.entities[buildingId] = {
           id: buildingId,
           moduleId: resolvedBuildingId,
@@ -2853,13 +3709,30 @@ export class WorldSimulationEngine {
           farmFoodMax: isFarm ? initialFarmFood : undefined,
           farmFoodRemaining: isFarm ? initialFarmFood : undefined,
           farmDepleted: isFarm ? false : undefined,
+          autoReseed: isFarm ? true : undefined,
           gateOpen: bParams.isGate ? false : undefined,
+          gateLocked: bParams.isGate ? false : undefined,
+          gateHoldTimer: bParams.isGate ? 0 : undefined,
+          orientation: resolvedGateOrientation,
           reseeding: null,
           attackCooldown: 0,
           productionTimer: 0,
           gatherTimer: 0,
           trainingQueue: [],
         };
+
+        let filledEdgeGaps = 0;
+        if (bParams.isGate && resolvedGateOrientation) {
+          this.applyGateEntranceRoads(gx, gy, resolvedGateOrientation, resolvedBuildingId, buildingId);
+          filledEdgeGaps = this.fillGateEdgeWallGaps(
+            gx,
+            gy,
+            resolvedGateOrientation,
+            resolvedBuildingId,
+            senderUid,
+            player,
+          );
+        }
 
         // 5b. Immediately relocate any units standing inside the new building's tight walls
         const newBuilding = this.entities[buildingId];
@@ -2868,6 +3741,7 @@ export class WorldSimulationEngine {
             this.pushUnitOutsideBuilding(u, newBuilding, 0.2);
           }
         }
+        this.invalidateNavCache();
 
         // 6. Send selected workers to construct from exterior perimeter (never interior center)
         for (const w of workers) {
@@ -2875,9 +3749,19 @@ export class WorldSimulationEngine {
           w.buildTargetId = buildingId;
         }
 
+        const extraParts: string[] = [];
+        if (replacedWallCount > 0) {
+          extraParts.push(`ჩანაცვლდა ${replacedWallCount} ღობე (+50% რესურსი)`);
+        }
+        if (filledEdgeGaps > 0) {
+          extraParts.push(`შეივსო ${filledEdgeGaps} შუალედი`);
+        }
         return {
           ok: true,
-          notice: `დაიწყო მშენებლობა: ${bParams.shortName}`,
+          notice:
+            extraParts.length > 0
+              ? `დაიწყო მშენებლობა: ${bParams.shortName} (${extraParts.join(' · ')})`
+              : `დაიწყო მშენებლობა: ${bParams.shortName}`,
         };
       }
 
@@ -2897,17 +3781,26 @@ export class WorldSimulationEngine {
         if (!building.completed) {
           return { ok: false, error: 'ჯერ დაასრულეთ კარიბჭის მშენებლობა.' };
         }
-        building.gateOpen = !Boolean(building.gateOpen);
-        if (!building.gateOpen) {
+        building.gateLocked = !Boolean(building.gateLocked);
+        if (building.gateLocked) {
+          building.gateOpen = false;
+          building.gateHoldTimer = 0;
           for (const u of Object.values(this.entities)) {
             if (u.entityType === 'unit' && u.hp > 0) {
               this.pushUnitOutsideBuilding(u, building, 0.22);
             }
           }
+        } else {
+          // Unlocked gates remain visually closed until a friendly unit approaches
+          building.gateOpen = false;
+          building.gateHoldTimer = 0;
         }
+        this.invalidateNavCache();
         return {
           ok: true,
-          notice: building.gateOpen ? 'კარიბჭე გაიღო.' : 'კარიბჭე დაიკეტა.',
+          notice: building.gateLocked
+            ? 'კარიბჭე დაილუქა (ჩაკეტილია ყველასთვის).'
+            : 'კარიბჭე განიბლოკა (ავტომატურად გაიღება საკუთარი იუნიტებისთვის).',
         };
       }
 
@@ -3050,6 +3943,21 @@ export class WorldSimulationEngine {
             ok: false,
             error: `ამ იუნიტისთვის საჭიროა შენობის დონე ${reqLvl} (ამჟამად დონე ${building.level || 1}).`,
           };
+        }
+        if (uParams.requirements && uParams.requirements.length > 0) {
+          const prereq = checkPrerequisites({
+            rules: uParams.requirements,
+            ownerUid: senderUid,
+            allEntities: this.entities,
+            researchedTechs: player.researchedTechs,
+            params: this.parameters,
+          });
+          if (!prereq.ok) {
+            return {
+              ok: false,
+              error: `ამ იუნიტისთვის საჭიროა: ${prereq.missingLabels.join(', ')}.`,
+            };
+          }
         }
 
         // Mutual exclusion: block if building is upgrading, researching, reseeding, or training a different unit type
@@ -3509,6 +4417,8 @@ export class WorldSimulationEngine {
           buyResourceId: buyId,
           sellAmount,
           marketRates: player.marketRates,
+          baseFeePercent: this.parameters.modifiers.marketBaseFeePercent ?? 20,
+          priceShiftPer100: this.parameters.modifiers.marketPriceShiftPer100 ?? 0.05,
         });
 
         player.resources[sellId] = Math.max(0, haveAmount - sellAmount);
@@ -3587,15 +4497,32 @@ export class WorldSimulationEngine {
         const removedIds = new Set<string>();
         let removedBuildings = 0;
         let removedUnits = 0;
+        let refundedAny = false;
 
         for (const id of ids) {
           const ent = this.entities[id];
           if (!ent || ent.ownerUid !== senderUid || ent.isPermanentEditorElement) {
             continue;
           }
+          if (ent.entityType === 'building') {
+            const bParams = this.parameters.buildings[ent.moduleId];
+            if (bParams?.demolishable === false) {
+              continue;
+            }
+            const ratio =
+              bParams?.demolishRefundRatio ??
+              this.parameters.modifiers.demolishRefundRatio ??
+              0.5;
+            if (bParams && ratio > 0) {
+              const refund = computeDemolishRefund(bParams.cost, ratio);
+              player.resources = addResources(player.resources, refund);
+              refundedAny = true;
+            }
+            removedBuildings += 1;
+          } else {
+            removedUnits += 1;
+          }
           removedIds.add(id);
-          if (ent.entityType === 'building') removedBuildings += 1;
-          else removedUnits += 1;
 
           if (removedBuildings + removedUnits <= 6) {
             this.pushEffect({
@@ -3615,7 +4542,7 @@ export class WorldSimulationEngine {
           return { ok: false, error: 'საკუთარი შენობა ან იუნიტი ვერ მოიძებნა.' };
         }
 
-        // Clean any dangling references on remaining entities (no resource refund)
+        // Clean any dangling references on remaining entities
         for (const rem of Object.values(this.entities)) {
           if (rem.targetEntityId && removedIds.has(rem.targetEntityId)) {
             rem.targetEntityId = null;
@@ -3638,6 +4565,9 @@ export class WorldSimulationEngine {
           ) {
             rem.dropoffInsideBuildingId = null;
           }
+          if (rem.waitingForGateId && removedIds.has(rem.waitingForGateId)) {
+            rem.waitingForGateId = null;
+          }
           if (
             rem.rallyPoint?.farmEntityId &&
             removedIds.has(rem.rallyPoint.farmEntityId)
@@ -3651,7 +4581,14 @@ export class WorldSimulationEngine {
         }
 
         const parts: string[] = [];
-        if (removedBuildings > 0) parts.push(`დანგრეულია ${removedBuildings} შენობა`);
+        if (removedBuildings > 0) {
+          this.invalidateNavCache();
+          parts.push(
+            refundedAny
+              ? `დანგრეულია ${removedBuildings} შენობა (+${Math.round((this.parameters.modifiers.demolishRefundRatio ?? 0.5) * 100)}% რესურსი)`
+              : `დანგრეულია ${removedBuildings} შენობა`,
+          );
+        }
         if (removedUnits > 0) parts.push(`დათხოვნილია ${removedUnits} იუნიტი`);
         return {
           ok: true,
@@ -3809,6 +4746,61 @@ export class WorldSimulationEngine {
     const allEntities = Object.values(this.entities);
     const deadIds: string[] = [];
 
+    // Continuous Army Upkeep (Food & Gold per second) + Starvation / Bankruptcy enforcement
+    const starvationLoss = Math.max(
+      0,
+      this.parameters.modifiers.starvationHpLossPerSec ?? 5,
+    );
+    for (const p of Object.values(this.players)) {
+      const upkeep = getPlayerUpkeepPerSec(
+        p.uid,
+        this.entities,
+        p.researchedTechs ?? [],
+        this.parameters,
+      );
+      p.upkeepPerSec = upkeep;
+
+      const foodCost = upkeep.food * dt;
+      if (foodCost > 0) {
+        if ((p.resources.food ?? 0) >= foodCost) {
+          p.resources.food = Math.max(0, (p.resources.food ?? 0) - foodCost);
+          p.isStarving = false;
+        } else {
+          p.resources.food = 0;
+          p.isStarving = true;
+        }
+      } else {
+        p.isStarving = false;
+      }
+
+      const goldCost = upkeep.gold * dt;
+      if (goldCost > 0) {
+        if ((p.resources.gold ?? 0) >= goldCost) {
+          p.resources.gold = Math.max(0, (p.resources.gold ?? 0) - goldCost);
+          p.isBankrupt = false;
+        } else {
+          p.resources.gold = 0;
+          p.isBankrupt = true;
+        }
+      } else {
+        p.isBankrupt = false;
+      }
+
+      if (p.isStarving && starvationLoss > 0) {
+        for (const ent of allEntities) {
+          if (ent.entityType !== 'unit' || ent.ownerUid !== p.uid || ent.hp <= 0) {
+            continue;
+          }
+          const up = this.parameters.units[ent.moduleId];
+          if (!up || up.branch === 'civilian' || !(up.upkeepPerSec?.food)) continue;
+          ent.hp = Math.max(0, ent.hp - starvationLoss * dt);
+          if (ent.hp <= 0 && !deadIds.includes(ent.id)) {
+            deadIds.push(ent.id);
+          }
+        }
+      }
+    }
+
     // Precompute completed hall list per owner
     const hallsByOwner = new Map<string, EntityInstance[]>();
 
@@ -3872,12 +4864,34 @@ export class WorldSimulationEngine {
           if (ent.buildProgress >= 1) {
             ent.completed = true;
             ent.hp = ent.maxHp;
+            const completedParams = this.parameters.buildings[ent.moduleId];
+            if (completedParams?.isGate) {
+              this.applyGateEntranceRoads(
+                Math.round(ent.x),
+                Math.round(ent.y),
+                ent.orientation ?? 'ew',
+                ent.moduleId,
+                ent.id,
+              );
+            }
+            this.invalidateNavCache();
+            const isWallEnt = Boolean(completedParams?.allowAdjacentWall);
             for (const u of allEntities) {
               if (u.entityType !== 'unit') continue;
               if (u.buildTargetId === ent.id) {
                 u.buildTargetId = null;
                 u.targetX = null;
                 u.targetY = null;
+                if (isWallEnt) {
+                  const nextWall = this.findNextUnfinishedFortification(
+                    ent.ownerUid,
+                    ent.x,
+                    ent.y,
+                  );
+                  if (nextWall) {
+                    u.buildTargetId = nextWall.id;
+                  }
+                }
               }
               this.pushUnitOutsideBuilding(u, ent, 0.2);
             }
@@ -3984,6 +4998,27 @@ export class WorldSimulationEngine {
               }
             }
           }
+          if (tech?.effectKind === 'cavalry_hp_percent') {
+            for (const ownedEnt of Object.values(this.entities)) {
+              if (
+                ownedEnt.entityType === 'unit' &&
+                ownedEnt.ownerUid === ent.ownerUid &&
+                ownedEnt.hp > 0
+              ) {
+                const uParam = this.parameters.units[ownedEnt.moduleId];
+                if (uParam && (uParam.branch === 'cavalry' || uParam.isMounted)) {
+                  const nextMax = getUnitEffectiveMaxHp(
+                    uParam,
+                    ownerPlayer.researchedTechs,
+                    this.parameters,
+                  );
+                  const gain = Math.max(0, nextMax - ownedEnt.maxHp);
+                  ownedEnt.maxHp = nextMax;
+                  ownedEnt.hp = Math.min(nextMax, ownedEnt.hp + gain);
+                }
+              }
+            }
+          }
           this.pushEffect({
             fromX: ent.x,
             fromY: ent.y,
@@ -4082,6 +5117,11 @@ export class WorldSimulationEngine {
             const door = this.getBuildingDoorPoint(ent);
             const spawnPos = this.findFreeSpawnNear(door.x, door.y, front.unitModuleId);
             const newId = genId('unt');
+            const effectiveUnitMaxHp = getUnitEffectiveMaxHp(
+              uParams,
+              ownerPlayer.researchedTechs ?? [],
+              this.parameters,
+            );
             const spawnedUnit: EntityInstance = {
               id: newId,
               moduleId: front.unitModuleId,
@@ -4094,8 +5134,8 @@ export class WorldSimulationEngine {
               gender: front.gender,
               x: spawnPos.x,
               y: spawnPos.y,
-              hp: uParams.maxHp,
-              maxHp: uParams.maxHp,
+              hp: effectiveUnitMaxHp,
+              maxHp: effectiveUnitMaxHp,
               level: 1,
               completed: true,
               buildProgress: 1,
@@ -4150,7 +5190,7 @@ export class WorldSimulationEngine {
         }
       }
 
-      // 1e. Defensive Watchtower / Fortification auto-attack
+      // 1e. Defensive Watchtower / Fortification auto-attack (Lv2 Stone Tower fires cannonballs!)
       if (
         (bParams?.attackDamage ?? 0) > 0 &&
         (bParams?.attackRange ?? 0) > 0 &&
@@ -4158,7 +5198,15 @@ export class WorldSimulationEngine {
       ) {
         ent.attackCooldown = Math.max(0, (ent.attackCooldown ?? 0) - dt);
         if (ent.attackCooldown <= 0) {
-          const towerRange = bParams.attackRange ?? 6.5;
+          const bLevel = Math.max(1, ent.level || 1);
+          const towerRange =
+            (bParams.attackRange ?? 6.5) +
+            getBuildingLevelEffectTotal(
+              bParams,
+              bLevel,
+              'tower_range_flat',
+              this.parameters.modifiers,
+            );
           const towerTarget = this.pickRandomHostileInRange(ent, allEntities, towerRange);
           if (towerTarget) {
             const targetTerrain = this.terrainAt(
@@ -4177,7 +5225,21 @@ export class WorldSimulationEngine {
               this.parameters.modifiers.maxDefenseMitigationPercent,
               Math.max(0, rawPct),
             );
-            const rawDamage = bParams.attackDamage ?? 18;
+            const rawDamage =
+              (bParams.attackDamage ?? 22) +
+              getBuildingLevelEffectTotal(
+                bParams,
+                bLevel,
+                'tower_attack_flat',
+                this.parameters.modifiers,
+              );
+            const isCannonTower =
+              getBuildingLevelEffectTotal(
+                bParams,
+                bLevel,
+                'tower_cannonballs',
+                this.parameters.modifiers,
+              ) > 0;
             const damage = Math.round(
               Math.max(
                 this.parameters.modifiers.minimumDamage,
@@ -4194,7 +5256,7 @@ export class WorldSimulationEngine {
               toX: towerTarget.x,
               toY: towerTarget.y,
               damage,
-              kind: 'arrow',
+              kind: isCannonTower ? 'cannonball' : 'arrow',
             });
             if (towerTarget.hp <= 0 && !deadIds.includes(towerTarget.id)) {
               deadIds.push(towerTarget.id);
@@ -4250,7 +5312,7 @@ export class WorldSimulationEngine {
 
         if (order.progress >= 1) {
           const rKey = tileKey(order.gridX, order.gridY);
-          if (!this.findBlockingBuilding(order.gridX, order.gridY)) {
+          if (!this.findBlockingBuilding(order.gridX, order.gridY) || this.isTileGateArchway(order.gridX, order.gridY)) {
             this.terrainOverrides[rKey] = order.targetTerrain;
             delete this.tileReserves[rKey];
             this.pathFlowCache.clear();
@@ -4270,6 +5332,14 @@ export class WorldSimulationEngine {
               u.buildRoadTargetId = null;
               u.targetX = null;
               u.targetY = null;
+              const nextOrder = this.findNextLineRoadOrder(
+                order.ownerUid,
+                order.gridX,
+                order.gridY,
+              );
+              if (nextOrder) {
+                u.buildRoadTargetId = nextOrder.id;
+              }
             }
           }
         }
@@ -4295,11 +5365,49 @@ export class WorldSimulationEngine {
         unit.stanceAnchor = { x: unit.x, y: unit.y };
       }
 
+      // Unguarded Artillery Capture: if 0 friendly combat escorts within 3.5 tiles & hostile combat unit within 1.6 tiles
+      if (uParams.capturableWhenUnguarded) {
+        let hasFriendlyEscort = false;
+        let captor: EntityInstance | null = null;
+        for (const other of allEntities) {
+          if (other.id === unit.id || other.entityType !== 'unit' || other.hp <= 0) continue;
+          const oParam = this.parameters.units[other.moduleId];
+          if (!oParam || oParam.branch === 'civilian' || oParam.branch === 'artillery') continue;
+          const d = Math.hypot(other.x - unit.x, other.y - unit.y);
+          if (other.ownerUid === unit.ownerUid && d <= 3.5) {
+            hasFriendlyEscort = true;
+            break;
+          }
+          if (!captor && d <= 1.6 && this.isHostileToUnit(unit, other)) {
+            captor = other;
+          }
+        }
+        if (!hasFriendlyEscort && captor) {
+          unit.ownerUid = captor.ownerUid;
+          unit.ownerName = captor.ownerName;
+          unit.faction = captor.faction;
+          unit.color = captor.color;
+          this.clearUnitOrders(unit);
+          this.pushEffect({
+            fromX: unit.x,
+            fromY: unit.y,
+            toX: unit.x,
+            toY: unit.y,
+            damage: 0,
+            kind: 'upgrade',
+            label: 'დაპყრობილია!',
+          });
+          continue;
+        }
+      }
+
       const stance: UnitCombatStance = unit.stance;
       const unitTerrain = this.terrainAt(Math.round(unit.x), Math.round(unit.y));
+      const unitOwnerTechs = this.players[unit.ownerUid]?.researchedTechs ?? [];
+      const effectiveRange = getUnitEffectiveRange(uParams, unitOwnerTechs, this.parameters);
       const aggroRange = Math.max(
         this.parameters.general.defaultAggroRange ?? 6.5,
-        uParams.attackRange + 1.5,
+        effectiveRange + 1.5,
       );
       const leashRange = Math.max(
         aggroRange,
@@ -4327,8 +5435,8 @@ export class WorldSimulationEngine {
       // 2a. Skirmish / Kiting Stance (4. თავის არიდების რეჟიმი — სროლა უკან დახევისას)
       // When a ranged unit is in skirmish mode and an enemy gets closer than half its attack range,
       // fire an immediate parting shot if off cooldown, then move in the opposite direction away from the enemy!
-      if (!hasCivilianJob && stance === 'skirmish' && uParams.attackRange >= 2.0) {
-        const retreatThreshold = uParams.attackRange * retreatRatio;
+      if (!hasCivilianJob && stance === 'skirmish' && effectiveRange >= 2.0) {
+        const retreatThreshold = effectiveRange * retreatRatio;
         const closestThreat = this.findNearestHostileUnit(unit, allEntities, retreatThreshold);
         if (closestThreat) {
           if (unit.attackCooldown <= 0) {
@@ -4373,15 +5481,16 @@ export class WorldSimulationEngine {
       const canAutoAcquire =
         !hasCivilianJob &&
         !unit.targetEntityId &&
+        !(uParams.fireWhileMoving && unit.targetX != null) &&
         (unit.targetX == null ||
           stance === 'patrol' ||
-          this.hasHostileWithinRadius(unit, allEntities, uParams.attackRange + 0.35));
+          this.hasHostileWithinRadius(unit, allEntities, effectiveRange + 0.35));
 
       if (canAutoAcquire) {
         let picked: EntityInstance | null = null;
         if (stance === 'stand_ground') {
           // 1. დარაჯის რეჟიმი: only attack enemies inside immediate attack range (random if multiple)
-          picked = this.pickRandomHostileInRange(unit, allEntities, uParams.attackRange);
+          picked = this.pickRandomHostileInRange(unit, allEntities, effectiveRange);
         } else if (stance === 'pursuit' || stance === 'skirmish' || stance === 'patrol') {
           // 2. ადევნების / 4. თავის არიდების / 6. პატრულირების რეჟიმი: pick random enemy in aggroRange
           picked = this.pickRandomHostileInRange(unit, allEntities, aggroRange);
@@ -4415,12 +5524,12 @@ export class WorldSimulationEngine {
 
           // Enforce stance constraints on non-explicit targets
           if (!unit.hasExplicitAttackOrder) {
-            if (stance === 'stand_ground' && dist > uParams.attackRange + 0.08) {
+            if (stance === 'stand_ground' && dist > effectiveRange + 0.08) {
               // Switch to another random enemy inside attack range if available, else hold position
               const altInReach = this.pickRandomHostileInRange(
                 unit,
                 allEntities,
-                uParams.attackRange,
+                effectiveRange,
               );
               if (altInReach) {
                 unit.targetEntityId = altInReach.id;
@@ -4436,7 +5545,7 @@ export class WorldSimulationEngine {
               const distTargetFromAnchor = this.getPerimeterDistance(anchor.x, anchor.y, target);
               if (
                 distUnitFromAnchor > leashRange ||
-                distTargetFromAnchor > leashRange + uParams.attackRange * 0.6
+                distTargetFromAnchor > leashRange + effectiveRange * 0.6
               ) {
                 unit.targetEntityId = null;
                 target = null;
@@ -4447,7 +5556,7 @@ export class WorldSimulationEngine {
           }
 
           if (target) {
-            if (dist <= uParams.attackRange) {
+            if (dist <= effectiveRange) {
               if (unit.attackCooldown <= 0) {
                 const killed = this.fireUnitAttack(unit, target, unitTerrain, deadIds);
                 if (killed) {
@@ -4628,7 +5737,16 @@ export class WorldSimulationEngine {
             const carriedAmt = unit.carriedAmount ?? 0;
             const carriedRes = unit.carriedResource ?? null;
             if (ownerPlayer && carriedRes && carriedAmt > 0) {
-              const depositAmt = Math.round(carriedAmt);
+              const hallParams = this.parameters.buildings[hall.moduleId];
+              const dropBonusPct = hallParams
+                ? getBuildingLevelEffectTotal(
+                    hallParams,
+                    hall.level || 1,
+                    'dropoff_bonus_percent',
+                    this.parameters.modifiers,
+                  )
+                : 0;
+              const depositAmt = Math.round(carriedAmt * (1 + dropBonusPct / 100));
               ownerPlayer.resources[carriedRes] += depositAmt;
               this.pushEffect({
                 fromX: hall.x,
@@ -4664,7 +5782,7 @@ export class WorldSimulationEngine {
           !dropoff.completed ||
           !this.parameters.buildings[dropoff.moduleId]?.isDropoff
         ) {
-          dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
+          dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y, unit.carriedResource);
           unit.dropoffTargetId = dropoff ? dropoff.id : null;
         }
 
@@ -4691,7 +5809,7 @@ export class WorldSimulationEngine {
           }
           continue;
         } else {
-          // Warehouse exterior drop-off
+          // Warehouse exterior drop-off (Lv3 +10% dropoff bonus!)
           const dist = this.getPerimeterDistance(unit.x, unit.y, dropoff);
           const dropRange = Math.max(0.45, this.parameters.general.dropoffRange);
           if (dist > dropRange) {
@@ -4700,7 +5818,16 @@ export class WorldSimulationEngine {
           } else {
             const ownerPlayer = this.players[unit.ownerUid];
             if (ownerPlayer) {
-              const depositAmt = Math.round(carriedAmt);
+              const dropoffParams = this.parameters.buildings[dropoff.moduleId];
+              const dropBonusPct = dropoffParams
+                ? getBuildingLevelEffectTotal(
+                    dropoffParams,
+                    dropoff.level || 1,
+                    'dropoff_bonus_percent',
+                    this.parameters.modifiers,
+                  )
+                : 0;
+              const depositAmt = Math.round(carriedAmt * (1 + dropBonusPct / 100));
               ownerPlayer.resources[carriedRes] += depositAmt;
               this.pushEffect({
                 fromX: dropoff.x,
@@ -4709,7 +5836,10 @@ export class WorldSimulationEngine {
                 toY: dropoff.y,
                 damage: depositAmt,
                 kind: 'deposit',
-                label: `+${depositAmt} ${this.parameters.resources[carriedRes].name}`,
+                label:
+                  dropBonusPct > 0
+                    ? `+${depositAmt} ${this.parameters.resources[carriedRes].name} (+${dropBonusPct}%)`
+                    : `+${depositAmt} ${this.parameters.resources[carriedRes].name}`,
               });
             }
             unit.carriedAmount = 0;
@@ -5155,6 +6285,13 @@ export class WorldSimulationEngine {
 
       // E. Free movement, Patrol route loop, or Defend Area return to anchor
       if (unit.targetX != null && unit.targetY != null) {
+        // Kipchak Horse Archer: Parthian Shot — fire while riding without stopping!
+        if (uParams.fireWhileMoving && unit.attackCooldown <= 0) {
+          const ridingTarget = this.pickRandomHostileInRange(unit, allEntities, effectiveRange);
+          if (ridingTarget) {
+            this.fireUnitAttack(unit, ridingTarget, unitTerrain, deadIds);
+          }
+        }
         const arrived = this.moveUnitToward(
           unit,
           unit.targetX,
@@ -5229,19 +6366,88 @@ export class WorldSimulationEngine {
       }
     }
 
+    let buildingDied = false;
     for (const id of deadIds) {
       const deadEnt = this.entities[id];
       if (deadEnt?.entityType === 'unit') {
         this.releaseWorkerSowAssignment(deadEnt, false);
         this.patrolStallState.delete(id);
+      } else if (deadEnt?.entityType === 'building') {
+        buildingDied = true;
       }
       delete this.entities[id];
     }
+    if (buildingDied) {
+      this.invalidateNavCache();
+    }
+
+    // 2c. Automatic proximity gate opening/closing for unlocked gates
+    this.updateAutomaticGates(dt);
 
     // 3. Strict Unit-to-Unit Personal Space Separation (prevents two units from ever sharing one coordinate!)
     this.resolveUnitSeparations();
 
     return true;
+  }
+
+  private updateAutomaticGates(dt: number): void {
+    const allEntities = Object.values(this.entities);
+    const livingUnits = allEntities.filter(
+      (u) => u.entityType === 'unit' && u.hp > 0 && !u.dropoffInsideBuildingId,
+    );
+
+    for (const gate of allEntities) {
+      if (gate.entityType !== 'building' || gate.hp <= 0 || !gate.completed) continue;
+      if (!this.parameters.buildings[gate.moduleId]?.isGate) continue;
+
+      if (gate.gateLocked) {
+        if (gate.gateOpen) {
+          gate.gateOpen = false;
+          gate.gateHoldTimer = 0;
+          for (const u of livingUnits) {
+            this.pushUnitOutsideBuilding(u, gate, 0.22);
+          }
+        }
+        continue;
+      }
+
+      const geom = this.getGateArchGeometry(gate);
+      const openRadius = geom.archTiles.length >= 2 ? 2.85 : 2.55;
+      let friendlyNearby = false;
+      let anyUnitInsideArch = false;
+
+      for (const u of livingUnits) {
+        const dist = Math.hypot(u.x - geom.centerX, u.y - geom.centerY);
+        if (dist <= openRadius && this.isUnitFriendlyToGate(u, gate)) {
+          friendlyNearby = true;
+          break;
+        }
+        if (
+          gate.gateOpen &&
+          dist <= (geom.archTiles.length >= 2 ? 1.45 : 0.95) &&
+          this.isPointInGateArchway(u.x, u.y, gate, 0.52, 0.62)
+        ) {
+          anyUnitInsideArch = true;
+        }
+      }
+
+      if (friendlyNearby) {
+        gate.gateOpen = true;
+        gate.gateHoldTimer = 0.95;
+      } else if (gate.gateOpen && anyUnitInsideArch) {
+        // Hold open while a unit (including an enemy rushing through) finishes clearing the archway
+        gate.gateHoldTimer = Math.max(gate.gateHoldTimer ?? 0, 0.35);
+      } else if (gate.gateOpen) {
+        const nextHold = Math.max(0, (gate.gateHoldTimer ?? 0) - dt);
+        gate.gateHoldTimer = nextHold;
+        if (nextHold <= 0) {
+          gate.gateOpen = false;
+          for (const u of livingUnits) {
+            this.pushUnitOutsideBuilding(u, gate, 0.2);
+          }
+        }
+      }
+    }
   }
 
   private isHostileToUnit(unit: EntityInstance, other: EntityInstance): boolean {
@@ -5371,8 +6577,29 @@ export class WorldSimulationEngine {
   ): boolean {
     const uParams = this.parameters.units[unit.moduleId];
     if (!uParams) return false;
+    const attackerPlayer = this.players[unit.ownerUid];
+    const attackerTechs = attackerPlayer?.researchedTechs ?? [];
+
+    // Artillery per-shot ammo consumption (Iron & Coal)
+    const ammoCost: ResourceBundle | null = uParams.ammoCostPerShot
+      ? { ...createEmptyResources(), ...uParams.ammoCostPerShot }
+      : null;
+    if (ammoCost && hasNonZeroResources(ammoCost) && attackerPlayer) {
+      if (!canAfford(attackerPlayer.resources, ammoCost)) {
+        unit.outOfAmmo = true;
+        unit.attackCooldown = 0.85;
+        return false;
+      }
+      attackerPlayer.resources = subtractResources(
+        attackerPlayer.resources,
+        ammoCost,
+      );
+      unit.outOfAmmo = false;
+    } else if (unit.outOfAmmo) {
+      unit.outOfAmmo = false;
+    }
+
     const targetTerrain = this.terrainAt(Math.round(target.x), Math.round(target.y));
-    const attackerTechs = this.players[unit.ownerUid]?.researchedTechs ?? [];
     const atkResult = calculateAttack({
       attacker: unit,
       defender: target,
@@ -5380,13 +6607,14 @@ export class WorldSimulationEngine {
       defenderTerrain: targetTerrain,
       attackerResearchedTechs: attackerTechs,
       defenderResearchedTechs: this.players[target.ownerUid]?.researchedTechs ?? [],
+      attackerIsBankrupt: Boolean(attackerPlayer?.isBankrupt),
       params: this.parameters,
     });
     const damage = Math.round(atkResult.value);
     target.hp = Math.max(0, target.hp - damage);
     target.lastAttackerId = unit.id;
     target.lastAttackedAtTick = this.tick;
-    unit.attackCooldown = uParams.attackCooldownSec;
+    unit.attackCooldown = getUnitEffectiveReloadSec(uParams, attackerTechs, this.parameters);
 
     const isArtillery = uParams.branch === 'artillery';
     this.pushEffect({
@@ -5398,7 +6626,21 @@ export class WorldSimulationEngine {
       kind: isArtillery ? 'cannonball' : uParams.attackRange > 2 ? 'arrow' : 'melee',
     });
 
-    const splashRadius = uParams.splashRadius ?? 0;
+    let splashRadius = uParams.splashRadius ?? 0;
+    if (isArtillery) {
+      const grapeshotPct = getTechBonusTotal(
+        attackerTechs,
+        'artillery_close_aoe_percent',
+        this.parameters,
+      );
+      if (grapeshotPct > 0) {
+        const effRange = getUnitEffectiveRange(uParams, attackerTechs, this.parameters);
+        const shotDist = this.getPerimeterDistance(unit.x, unit.y, target);
+        if (shotDist <= effRange * 0.55) {
+          splashRadius = Math.max(1.6, splashRadius) * (1 + grapeshotPct / 100);
+        }
+      }
+    }
     if (splashRadius > 0) {
       for (const other of Object.values(this.entities)) {
         if (other.id === target.id || other.id === unit.id) continue;
@@ -5413,6 +6655,7 @@ export class WorldSimulationEngine {
             defenderTerrain: otherTerrain,
             attackerResearchedTechs: attackerTechs,
             defenderResearchedTechs: this.players[other.ownerUid]?.researchedTechs ?? [],
+            attackerIsBankrupt: Boolean(attackerPlayer?.isBankrupt),
             params: this.parameters,
           });
           const falloff = Math.max(0.35, 1 - (dSplash / Math.max(0.1, splashRadius)) * 0.55);
@@ -5436,6 +6679,36 @@ export class WorldSimulationEngine {
     return false;
   }
 
+  private isUnitActivelyMoving(unit: EntityInstance): boolean {
+    return Boolean(
+      unit.targetX != null ||
+        unit.targetY != null ||
+        unit.targetEntityId ||
+        unit.buildTargetId ||
+        unit.buildBridgeTargetId ||
+        unit.buildRoadTargetId ||
+        unit.repairTargetId ||
+        unit.gatherTile ||
+        unit.gatherFarmId ||
+        unit.dropoffTargetId ||
+        unit.patrolRoute,
+    );
+  }
+
+  private isUnitInNarrowPassage(unit: EntityInstance): boolean {
+    const tx = Math.round(unit.x);
+    const ty = Math.round(unit.y);
+    if (this.bridgeIndex.deckMap.has(tileKey(tx, ty))) return true;
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'building' || !ent.completed) continue;
+      if (!this.parameters.buildings[ent.moduleId]?.isGate) continue;
+      if (this.isPointInGateArchway(unit.x, unit.y, ent, 0.72, 0.92)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private resolveUnitSeparations(): void {
     const units = Object.values(this.entities).filter(
       (e) =>
@@ -5447,15 +6720,28 @@ export class WorldSimulationEngine {
 
     const maxW = this.parameters.general.mapWidth - 1;
     const maxH = this.parameters.general.mapHeight - 1;
+    const movingFlags = new Uint8Array(units.length);
+    const narrowFlags = new Uint8Array(units.length);
+    for (let i = 0; i < units.length; i++) {
+      movingFlags[i] = this.isUnitActivelyMoving(units[i]) && !units[i].waitingForGateId ? 1 : 0;
+      narrowFlags[i] = this.isUnitInNarrowPassage(units[i]) ? 1 : 0;
+    }
 
     for (let iter = 0; iter < 3; iter++) {
       for (let i = 0; i < units.length; i++) {
         const a = units[i];
         const radA = this.getUnitSpacingRadius(a.moduleId);
+        const aMoving = movingFlags[i] === 1;
         for (let j = i + 1; j < units.length; j++) {
           const b = units[j];
           const radB = this.getUnitSpacingRadius(b.moduleId);
-          const minDist = (radA + radB) * 0.5;
+          const sameTeam =
+            a.ownerUid === b.ownerUid ||
+            (a.faction === 'enemy' && b.faction === 'enemy');
+          const inNarrow = narrowFlags[i] === 1 || narrowFlags[j] === 1;
+          // Soft compact spacing for friendly units streaming through gate archways & bridges
+          const spacingScale = sameTeam && inNarrow ? 0.28 : sameTeam ? 0.44 : 0.5;
+          const minDist = (radA + radB) * spacingScale;
 
           let dx = b.x - a.x;
           let dy = b.y - a.y;
@@ -5478,13 +6764,34 @@ export class WorldSimulationEngine {
 
           const nx = dx / dist;
           const ny = dy / dist;
-          const overlap = (minDist - dist) + 0.008;
-          const push = overlap * 0.52;
+          const bMoving = movingFlags[j] === 1;
+          const overlap = minDist - dist + 0.006;
 
-          const ax = clamp(a.x - nx * push, 0.15, maxW - 0.15);
-          const ay = clamp(a.y - ny * push, 0.15, maxH - 0.15);
-          const bx = clamp(b.x + nx * push, 0.15, maxW - 0.15);
-          const by = clamp(b.y + ny * push, 0.15, maxH - 0.15);
+          // Asymmetric friendly yielding: idle/stationary units step aside (82/18) so moving squads never jam
+          let weightA = 0.5;
+          let weightB = 0.5;
+          if (sameTeam) {
+            if (aMoving && !bMoving) {
+              weightA = 0.18;
+              weightB = 0.82;
+            } else if (!aMoving && bMoving) {
+              weightA = 0.82;
+              weightB = 0.18;
+            }
+          }
+
+          // Subtle right-hand tangential slide when two friendly moving units meet so they pass smoothly
+          const tangentScale = sameTeam && aMoving && bMoving ? 0.26 : 0;
+          const tx = -ny * tangentScale * overlap;
+          const ty = nx * tangentScale * overlap;
+
+          const pushA = overlap * weightA * (sameTeam ? 0.85 : 1.04);
+          const pushB = overlap * weightB * (sameTeam ? 0.85 : 1.04);
+
+          const ax = clamp(a.x - nx * pushA - tx, 0.15, maxW - 0.15);
+          const ay = clamp(a.y - ny * pushA - ty, 0.15, maxH - 0.15);
+          const bx = clamp(b.x + nx * pushB + tx, 0.15, maxW - 0.15);
+          const by = clamp(b.y + ny * pushB + ty, 0.15, maxH - 0.15);
 
           const aPrevX = Math.round(a.x);
           const aPrevY = Math.round(a.y);
@@ -5494,7 +6801,14 @@ export class WorldSimulationEngine {
             !this.findBlockingBuilding(ax, ay, a) &&
             !this.isImpassableAt(aNextX, aNextY) &&
             ((aPrevX === aNextX && aPrevY === aNextY) ||
-              isBridgeStepAllowed(aPrevX, aPrevY, aNextX, aNextY, this.bridgeIndex))
+              isBridgeStepAllowed(
+                aPrevX,
+                aPrevY,
+                aNextX,
+                aNextY,
+                this.bridgeIndex,
+                this.getBridgeStepOptsForUnit(a),
+              ))
           ) {
             const bridgeA = this.bridgeIndex.deckMap.get(tileKey(aNextX, aNextY));
             if (bridgeA) {
@@ -5514,7 +6828,14 @@ export class WorldSimulationEngine {
             !this.findBlockingBuilding(bx, by, b) &&
             !this.isImpassableAt(bNextX, bNextY) &&
             ((bPrevX === bNextX && bPrevY === bNextY) ||
-              isBridgeStepAllowed(bPrevX, bPrevY, bNextX, bNextY, this.bridgeIndex))
+              isBridgeStepAllowed(
+                bPrevX,
+                bPrevY,
+                bNextX,
+                bNextY,
+                this.bridgeIndex,
+                this.getBridgeStepOptsForUnit(b),
+              ))
           ) {
             const bridgeB = this.bridgeIndex.deckMap.get(tileKey(bNextX, bNextY));
             if (bridgeB) {
@@ -5541,14 +6862,12 @@ export class WorldSimulationEngine {
       if (!this.isInsideBuilding(px, py, ent, 0.02)) continue;
       if (mover && mover.entityType === 'unit') {
         const bParams = this.parameters.buildings[ent.moduleId];
-        if (bParams?.isGate && ent.completed && ent.gateOpen === true) {
-          const sameOrAlly =
-            mover.ownerUid === ent.ownerUid ||
-            (mover.faction === 'enemy' && ent.faction === 'enemy') ||
-            (mover.faction !== 'enemy' &&
-              ent.faction !== 'enemy' &&
-              resolveDiplomaticRelation(ent, mover.ownerUid, this.players) === 'ally');
-          if (sameOrAlly) continue;
+        if (bParams?.isGate && ent.completed) {
+          // Flanking stone piers are ALWAYS solid; ONLY the center archway tile is passable while open!
+          // While open, any unit (friendly OR enemy breaching in) may walk through the center arch.
+          if (ent.gateOpen === true && this.isPointInGateArchway(px, py, ent, 0.44, 0.62)) {
+            continue;
+          }
         }
       }
       return ent;
@@ -5612,20 +6931,42 @@ export class WorldSimulationEngine {
     return this.findNearestPassableTile(cx, cy);
   }
 
-  private segmentCrossesImpassable(x0: number, y0: number, x1: number, y1: number): boolean {
+  private segmentCrossesObstacle(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    unit: EntityInstance,
+    bridgeOpts?: { isHeavyArtillery?: boolean; woodenBlocksHeavyArtillery?: boolean },
+  ): boolean {
     const dist = Math.hypot(x1 - x0, y1 - y0);
-    const steps = Math.max(1, Math.ceil(dist * 2.5));
+    const steps = Math.max(1, Math.ceil(dist * 3.0));
     let prevX = Math.round(x0);
     let prevY = Math.round(y0);
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
-      const sx = Math.round(x0 + (x1 - x0) * t);
-      const sy = Math.round(y0 + (y1 - y0) * t);
+      const px = x0 + (x1 - x0) * t;
+      const py = y0 + (y1 - y0) * t;
+      const sx = Math.round(px);
+      const sy = Math.round(py);
       if (this.isImpassableAt(sx, sy)) {
         return true;
       }
+      const b = this.findBlockingBuilding(px, py, unit);
+      if (b) {
+        const bParams = this.parameters.buildings[b.moduleId];
+        const unlockedFriendlyArch =
+          bParams?.isGate &&
+          b.completed &&
+          !b.gateLocked &&
+          this.isUnitFriendlyToGate(unit, b) &&
+          this.isPointInGateArchway(px, py, b, 0.44, 0.62);
+        if (!unlockedFriendlyArch) {
+          return true;
+        }
+      }
       if (sx !== prevX || sy !== prevY) {
-        if (!isBridgeStepAllowed(prevX, prevY, sx, sy, this.bridgeIndex)) {
+        if (!isBridgeStepAllowed(prevX, prevY, sx, sy, this.bridgeIndex, bridgeOpts)) {
           return true;
         }
         prevX = sx;
@@ -5635,73 +6976,377 @@ export class WorldSimulationEngine {
     return false;
   }
 
-  private getFlowFieldTo(goalX: number, goalY: number): Int16Array {
+  /**
+   * Per-tile base cardinal traversal cost inversely proportional to terrain/road speed.
+   * Lower cost = faster travel time, so Dijkstra automatically picks roads over cross-country
+   * whenever taking a road genuinely reaches the destination faster.
+   */
+  private getNavTileCardinalCost(tx: number, ty: number): number {
+    if (this.isImpassableAt(tx, ty)) return 0;
+    const t = this.terrainAt(tx, ty);
+    let speedMod = this.parameters.terrain[t]?.speedModifierPercent ?? 0;
+    if (t === 'bridge') {
+      const br = this.bridgeIndex.deckMap.get(tileKey(tx, ty));
+      if (br) {
+        const tierCfg = getBridgeTierConfig(this.parameters, br.material);
+        speedMod = tierCfg.speedBonusPercent ?? speedMod;
+      }
+    }
+    const mult = clamp(1 + speedMod / 100, 0.45, 2.6);
+    return Math.max(30, Math.round(100 / mult));
+  }
+
+  /**
+   * Builds a per-tile obstacle mask (0 = open, 1 = hard building/wall/locked-gate block,
+   * 2 = locked friendly gate archway allowed only in fallback gate-wait search).
+   */
+  private buildNavObstacleMask(
+    unit: EntityInstance,
+    allowLockedFriendlyGates: boolean,
+  ): { mask: Uint8Array; lockedGateByTile: Map<number, EntityInstance> } {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    const mask = new Uint8Array(w * h);
+    const lockedGateByTile = new Map<number, EntityInstance>();
+
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'building' || ent.hp <= 0) continue;
+      const bParams = this.parameters.buildings[ent.moduleId];
+      const fp = getBuildingFootprint(bParams, ent.orientation);
+      const cx = Math.round(ent.x);
+      const cy = Math.round(ent.y);
+      const minX = cx - Math.floor((fp.w - 1) / 2);
+      const minY = cy - Math.floor((fp.h - 1) / 2);
+      for (let dy = 0; dy < fp.h; dy++) {
+        for (let dx = 0; dx < fp.w; dx++) {
+          const tx = minX + dx;
+          const ty = minY + dy;
+          if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
+          mask[ty * w + tx] = 1;
+        }
+      }
+
+      if (bParams?.isGate && ent.completed) {
+        const geom = this.getGateArchGeometry(ent);
+        const isFriendly = this.isUnitFriendlyToGate(unit, ent);
+        const passableNow =
+          ent.gateOpen === true || (isFriendly && !ent.gateLocked);
+        for (const at of geom.archTiles) {
+          if (at.x < 0 || at.y < 0 || at.x >= w || at.y >= h) continue;
+          const idx = at.y * w + at.x;
+          if (passableNow) {
+            mask[idx] = 0;
+          } else if (allowLockedFriendlyGates && isFriendly && ent.gateLocked) {
+            mask[idx] = 2;
+            lockedGateByTile.set(idx, ent);
+          }
+        }
+      }
+    }
+    return { mask, lockedGateByTile };
+  }
+
+  /**
+   * Computes (and caches) a travel-time weighted Dijkstra flow-field toward (goalX, goalY)
+   * that routes cleanly around ALL buildings, walls, rivers, forests, and locked gates,
+   * while naturally favoring faster roads/bridges whenever they reduce total arrival time.
+   */
+  private getWeightedFlowFieldTo(
+    goalX: number,
+    goalY: number,
+    unit: EntityInstance,
+    bridgeOpts?: { isHeavyArtillery?: boolean; woodenBlocksHeavyArtillery?: boolean },
+    allowLockedFriendlyGates = false,
+  ): {
+    field: Int32Array;
+    mask: Uint8Array;
+    lockedGateByTile: Map<number, EntityInstance>;
+  } {
     const w = this.parameters.general.mapWidth;
     const h = this.parameters.general.mapHeight;
     const gx = Math.max(0, Math.min(w - 1, goalX));
     const gy = Math.max(0, Math.min(h - 1, goalY));
-    const cacheKey = `${gx},${gy}`;
-    const existing = this.pathFlowCache.get(cacheKey);
-    if (existing) {
-      return existing;
+    const isHeavy = Boolean(
+      bridgeOpts?.isHeavyArtillery && bridgeOpts?.woodenBlocksHeavyArtillery !== false,
+    );
+    const ownerKey = unit.faction === 'enemy' ? 'enemy' : unit.ownerUid;
+
+    // For enemy units, open gates dynamically allow breaching — include currently-open hostile gate IDs in key
+    let openGateSig = '';
+    if (unit.faction === 'enemy') {
+      const openIds: string[] = [];
+      for (const ent of Object.values(this.entities)) {
+        if (
+          ent.entityType === 'building' &&
+          ent.completed &&
+          ent.gateOpen === true &&
+          this.parameters.buildings[ent.moduleId]?.isGate
+        ) {
+          openIds.push(ent.id);
+        }
+      }
+      if (openIds.length > 0) {
+        openIds.sort();
+        openGateSig = `:${openIds.join(',')}`;
+      }
     }
 
-    const distField = new Int16Array(w * h);
-    distField.fill(-1);
-    const queue = new Uint32Array(w * h);
-    let head = 0;
-    let tail = 0;
+    const cacheKey = `${this.navVersion}|${gx},${gy}|${ownerKey}|${isHeavy ? 'h' : 'n'}|${allowLockedFriendlyGates ? 'lg' : 'op'}${openGateSig}`;
+    const { mask, lockedGateByTile } = this.buildNavObstacleMask(
+      unit,
+      allowLockedFriendlyGates,
+    );
+
+    const existing = this.pathFlowCache.get(cacheKey);
+    if (existing) {
+      return { field: existing, mask, lockedGateByTile };
+    }
+
+    const total = w * h;
+    const INF = 0x3fffffff;
+    const distField = new Int32Array(total);
+    distField.fill(INF);
+
+    // Binary min-heap for fast O(N log N) Dijkstra on 128x128 grid
+    let heapCap = Math.max(1024, total);
+    let heapIdx = new Int32Array(heapCap);
+    let heapCost = new Int32Array(heapCap);
+    let heapSize = 0;
+
+    const pushHeap = (idx: number, cost: number) => {
+      if (heapSize >= heapCap) {
+        heapCap *= 2;
+        const nextIdx = new Int32Array(heapCap);
+        const nextCost = new Int32Array(heapCap);
+        nextIdx.set(heapIdx);
+        nextCost.set(heapCost);
+        heapIdx = nextIdx;
+        heapCost = nextCost;
+      }
+      let pos = heapSize++;
+      heapIdx[pos] = idx;
+      heapCost[pos] = cost;
+      while (pos > 0) {
+        const parent = (pos - 1) >> 1;
+        if (heapCost[parent] <= cost) break;
+        heapIdx[pos] = heapIdx[parent];
+        heapCost[pos] = heapCost[parent];
+        pos = parent;
+      }
+      heapIdx[pos] = idx;
+      heapCost[pos] = cost;
+    };
+
+    const popHeap = (): { idx: number; cost: number } => {
+      const idx = heapIdx[0];
+      const cost = heapCost[0];
+      heapSize--;
+      if (heapSize > 0) {
+        const lastIdx = heapIdx[heapSize];
+        const lastCost = heapCost[heapSize];
+        let pos = 0;
+        const half = heapSize >> 1;
+        while (pos < half) {
+          let child = (pos << 1) + 1;
+          const right = child + 1;
+          if (right < heapSize && heapCost[right] < heapCost[child]) {
+            child = right;
+          }
+          if (lastCost <= heapCost[child]) break;
+          heapIdx[pos] = heapIdx[child];
+          heapCost[pos] = heapCost[child];
+          pos = child;
+        }
+        heapIdx[pos] = lastIdx;
+        heapCost[pos] = lastCost;
+      }
+      return { idx, cost };
+    };
+
+    const seedTile = (sx: number, sy: number, baseCost = 0) => {
+      if (sx < 0 || sy < 0 || sx >= w || sy >= h) return;
+      const idx = sy * w + sx;
+      if (mask[idx] === 1 || this.isImpassableAt(sx, sy)) return;
+      if (baseCost < distField[idx]) {
+        distField[idx] = baseCost;
+        pushHeap(idx, baseCost);
+      }
+    };
 
     const startIdx = gy * w + gx;
-    distField[startIdx] = 0;
-    queue[tail++] = startIdx;
+    if (mask[startIdx] !== 1 && !this.isImpassableAt(gx, gy)) {
+      seedTile(gx, gy, 0);
+    } else {
+      // Goal sits on a building/impassable tile — seed nearest valid ring tiles around it
+      let seeded = false;
+      for (let r = 1; r <= 6 && !seeded; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+            const nx = gx + dx;
+            const ny = gy + dy;
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+            if (mask[ny * w + nx] !== 1 && !this.isImpassableAt(nx, ny)) {
+              seedTile(nx, ny, Math.round(Math.hypot(dx, dy) * 100));
+              seeded = true;
+            }
+          }
+        }
+      }
+    }
 
-    const dirs: Array<[number, number]> = [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-      [1, 1],
-      [1, -1],
-      [-1, 1],
-      [-1, -1],
+    const dirs: Array<[number, number, boolean]> = [
+      [1, 0, false],
+      [-1, 0, false],
+      [0, 1, false],
+      [0, -1, false],
+      [1, 1, true],
+      [1, -1, true],
+      [-1, 1, true],
+      [-1, -1, true],
     ];
 
-    while (head < tail) {
-      const curIdx = queue[head++];
+    while (heapSize > 0) {
+      const { idx: curIdx, cost: curCost } = popHeap();
+      if (curCost > distField[curIdx]) continue;
+
       const cx = curIdx % w;
       const cy = Math.floor(curIdx / w);
-      const nextDist = distField[curIdx] + 1;
+      const curCardinalCost = this.getNavTileCardinalCost(cx, cy) || 100;
 
-      for (const [dx, dy] of dirs) {
+      for (const [dx, dy, isDiag] of dirs) {
         const nx = cx + dx;
         const ny = cy + dy;
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
         const nIdx = ny * w + nx;
-        if (distField[nIdx] !== -1) continue;
-        if (this.isImpassableAt(nx, ny)) continue;
-        // Enforce strict bridge side railings: flow field expands backwards (unit walks nx,ny -> cx,cy)
-        if (!isBridgeStepAllowed(nx, ny, cx, cy, this.bridgeIndex)) continue;
-        if (dx !== 0 && dy !== 0) {
-          // Prevent diagonal corner-cutting across rivers, mountains, or impassable forests
+        const nMask = mask[nIdx];
+        if (nMask === 1) continue;
+        const nCardinalCost = this.getNavTileCardinalCost(nx, ny);
+        if (nCardinalCost === 0) continue;
+
+        // Enforce strict bridge side railings & heavy artillery wooden bridge block
+        if (!isBridgeStepAllowed(nx, ny, cx, cy, this.bridgeIndex, bridgeOpts)) continue;
+
+        // Strict anti-corner-cutting for BOTH impassable terrain AND buildings/walls/gate piers!
+        if (isDiag) {
+          const adj1Idx = cy * w + (cx + dx);
+          const adj2Idx = (cy + dy) * w + cx;
           if (
+            mask[adj1Idx] === 1 ||
+            mask[adj2Idx] === 1 ||
             this.isImpassableAt(cx + dx, cy) ||
             this.isImpassableAt(cx, cy + dy)
           ) {
             continue;
           }
         }
-        distField[nIdx] = nextDist;
-        queue[tail++] = nIdx;
+
+        const avgTileCost = (curCardinalCost + nCardinalCost) * 0.5;
+        let stepCost = isDiag ? Math.round(avgTileCost * 1.414) : Math.round(avgTileCost);
+        // Heavy penalty for locked friendly gate tiles so open/unlocked paths are always chosen first
+        if (nMask === 2) {
+          stepCost += 6000;
+        }
+        const nextCost = curCost + stepCost;
+        if (nextCost < distField[nIdx]) {
+          distField[nIdx] = nextCost;
+          pushHeap(nIdx, nextCost);
+        }
       }
     }
 
-    if (this.pathFlowCache.size >= 24) {
+    if (this.pathFlowCache.size >= 48) {
       const oldest = this.pathFlowCache.keys().next().value;
       if (oldest) this.pathFlowCache.delete(oldest);
     }
     this.pathFlowCache.set(cacheKey, distField);
-    return distField;
+    return { field: distField, mask, lockedGateByTile };
+  }
+
+  /**
+   * Computes a clean exterior waiting position right outside a locked gate's archway
+   * on the same side of the gate as the waiting unit.
+   */
+  private getLockedGateWaitPoint(unit: EntityInstance, gate: EntityInstance): { x: number; y: number } {
+    const geom = this.getGateArchGeometry(gate);
+    // Deterministic slight lateral spread by unit ID so multiple waiting units line up cleanly in front of the arch
+    let hash = 0;
+    for (let i = 0; i < unit.id.length; i++) {
+      hash = (hash * 31 + unit.id.charCodeAt(i)) | 0;
+    }
+    const spread = ((Math.abs(hash) % 7) - 3) * 0.22;
+    if (geom.isNS) {
+      const side = unit.x >= geom.passAxisCoord ? 1 : -1;
+      const wx = clamp(geom.passAxisCoord + side * 1.25, 0.5, this.parameters.general.mapWidth - 1.5);
+      const wy = clamp(geom.centerY + spread, geom.minArchAxis - 0.35, geom.maxArchAxis + 0.35);
+      return { x: wx, y: wy };
+    }
+    const side = unit.y >= geom.passAxisCoord ? 1 : -1;
+    const wx = clamp(geom.centerX + spread, geom.minArchAxis - 0.35, geom.maxArchAxis + 0.35);
+    const wy = clamp(geom.passAxisCoord + side * 1.25, 0.5, this.parameters.general.mapHeight - 1.5);
+    return { x: wx, y: wy };
+  }
+
+  /**
+   * Traces downhill along a locked-gate-enabled flow-field from (startX, startY) to find
+   * the first blocking locked friendly gate lying along the route.
+   */
+  private findBlockingLockedGateAlongField(
+    startX: number,
+    startY: number,
+    field: Int32Array,
+    mask: Uint8Array,
+    lockedGateByTile: Map<number, EntityInstance>,
+    bridgeOpts?: { isHeavyArtillery?: boolean; woodenBlocksHeavyArtillery?: boolean },
+  ): EntityInstance | null {
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    let cx = Math.max(0, Math.min(w - 1, startX));
+    let cy = Math.max(0, Math.min(h - 1, startY));
+    const visited = new Set<number>();
+
+    for (let step = 0; step < 180; step++) {
+      const idx = cy * w + cx;
+      if (visited.has(idx)) break;
+      visited.add(idx);
+
+      const gate = lockedGateByTile.get(idx);
+      if (gate) return gate;
+
+      let bestCost = field[idx];
+      let bestX = cx;
+      let bestY = cy;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const nIdx = ny * w + nx;
+          const c = field[nIdx];
+          if (c < bestCost) {
+            if (!isBridgeStepAllowed(cx, cy, nx, ny, this.bridgeIndex, bridgeOpts)) continue;
+            if (dx !== 0 && dy !== 0) {
+              if (
+                mask[cy * w + (cx + dx)] === 1 ||
+                mask[(cy + dy) * w + cx] === 1 ||
+                this.isImpassableAt(cx + dx, cy) ||
+                this.isImpassableAt(cx, cy + dy)
+              ) {
+                continue;
+              }
+            }
+            bestCost = c;
+            bestX = nx;
+            bestY = ny;
+          }
+        }
+      }
+      if (bestX === cx && bestY === cy) break;
+      cx = bestX;
+      cy = bestY;
+    }
+    return null;
   }
 
   private moveUnitToward(
@@ -5711,11 +7356,22 @@ export class WorldSimulationEngine {
     terrain: TerrainType,
     dt: number,
   ): boolean {
+    const bridgeOpts = this.getBridgeStepOptsForUnit(unit);
     const destBlocker = this.findBlockingBuilding(destX, destY, unit);
     if (destBlocker) {
-      const stand = this.getExteriorStandPoint(unit.x, unit.y, destBlocker, 0.18, unit.id);
-      destX = stand.x;
-      destY = stand.y;
+      const destBParams = this.parameters.buildings[destBlocker.moduleId];
+      // If targeting the center archway of an unlocked friendly gate, let the unit approach so auto-open triggers
+      const isFriendlyUnlockedArch =
+        destBParams?.isGate &&
+        destBlocker.completed &&
+        !destBlocker.gateLocked &&
+        this.isUnitFriendlyToGate(unit, destBlocker) &&
+        this.isPointInGateArchway(destX, destY, destBlocker, 0.44, 0.62);
+      if (!isFriendlyUnlockedArch) {
+        const stand = this.getExteriorStandPoint(unit.x, unit.y, destBlocker, 0.18, unit.id);
+        destX = stand.x;
+        destY = stand.y;
+      }
     }
 
     if (this.isImpassableAt(Math.round(destX), Math.round(destY))) {
@@ -5724,54 +7380,11 @@ export class WorldSimulationEngine {
       destY = snapped.y;
     }
 
-    let stepTargetX = destX;
-    let stepTargetY = destY;
-
-    // If a river, mountain, or impassable forest blocks straight-line movement, follow cached flow-field waypoint
-    if (this.segmentCrossesImpassable(unit.x, unit.y, destX, destY)) {
-      const w = this.parameters.general.mapWidth;
-      const h = this.parameters.general.mapHeight;
-      const field = this.getFlowFieldTo(Math.round(destX), Math.round(destY));
-      const ux = Math.max(0, Math.min(w - 1, Math.round(unit.x)));
-      const uy = Math.max(0, Math.min(h - 1, Math.round(unit.y)));
-      let bestX = ux;
-      let bestY = uy;
-      let bestDist = field[uy * w + ux];
-      if (bestDist < 0) bestDist = 30000;
-
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const nx = ux + dx;
-          const ny = uy + dy;
-          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-          const d = field[ny * w + nx];
-          if (d >= 0 && d < bestDist) {
-            if (!isBridgeStepAllowed(ux, uy, nx, ny, this.bridgeIndex)) continue;
-            if (dx !== 0 && dy !== 0) {
-              if (
-                this.isImpassableAt(ux + dx, uy) ||
-                this.isImpassableAt(ux, uy + dy)
-              ) {
-                continue;
-              }
-            }
-            bestDist = d;
-            bestX = nx;
-            bestY = ny;
-          }
-        }
-      }
-      if (bestX !== ux || bestY !== uy) {
-        stepTargetX = bestX;
-        stepTargetY = bestY;
-      }
-    }
-
     const finalDx = destX - unit.x;
     const finalDy = destY - unit.y;
     const finalDist = Math.hypot(finalDx, finalDy);
     if (finalDist <= 0.14) {
+      unit.waitingForGateId = null;
       if (
         !this.findBlockingBuilding(destX, destY, unit) &&
         !this.isImpassableAt(Math.round(destX), Math.round(destY))
@@ -5794,15 +7407,197 @@ export class WorldSimulationEngine {
             this.getUnitSpacingRadius(other.moduleId) * 0.55,
       );
       if (destOccupied) {
+        unit.waitingForGateId = null;
         return true;
       }
     }
 
-    const dx = stepTargetX - unit.x;
-    const dy = stepTargetY - unit.y;
-    const dist = Math.hypot(dx, dy);
+    let stepTargetX = destX;
+    let stepTargetY = destY;
+    const w = this.parameters.general.mapWidth;
+    const h = this.parameters.general.mapHeight;
+    const ux = Math.max(0, Math.min(w - 1, Math.round(unit.x)));
+    const uy = Math.max(0, Math.min(h - 1, Math.round(unit.y)));
+    const INF = 0x3fffffff;
+
+    // Always consult travel-time weighted Dijkstra flow-field for medium/long paths OR whenever any obstacle blocks line-of-sight
+    const needFlowField =
+      finalDist > 1.35 ||
+      this.segmentCrossesObstacle(unit.x, unit.y, destX, destY, unit, bridgeOpts);
+
+    if (needFlowField) {
+      const primary = this.getWeightedFlowFieldTo(
+        Math.round(destX),
+        Math.round(destY),
+        unit,
+        bridgeOpts,
+        false,
+      );
+
+      let activeField = primary.field;
+      let activeMask = primary.mask;
+      const curPrimaryCost = primary.field[uy * w + ux];
+
+      if (curPrimaryCost >= INF) {
+        // No open path exists — check if a locked friendly gate is blocking the route!
+        const fallback = this.getWeightedFlowFieldTo(
+          Math.round(destX),
+          Math.round(destY),
+          unit,
+          bridgeOpts,
+          true,
+        );
+        if (fallback.field[uy * w + ux] < INF) {
+          const blockingGate = this.findBlockingLockedGateAlongField(
+            ux,
+            uy,
+            fallback.field,
+            fallback.mask,
+            fallback.lockedGateByTile,
+            bridgeOpts,
+          );
+          if (blockingGate) {
+            const waitPt = this.getLockedGateWaitPoint(unit, blockingGate);
+            const distToWait = Math.hypot(waitPt.x - unit.x, waitPt.y - unit.y);
+            if (distToWait <= 0.85) {
+              // Hold cleanly right outside the locked gate until it unlocks/opens!
+              unit.waitingForGateId = blockingGate.id;
+              return false;
+            }
+            // Walk smoothly to the exterior waiting point in front of the locked gate
+            unit.waitingForGateId = blockingGate.id;
+            const toWait = this.getWeightedFlowFieldTo(
+              Math.round(waitPt.x),
+              Math.round(waitPt.y),
+              unit,
+              bridgeOpts,
+              false,
+            );
+            activeField = toWait.field;
+            activeMask = toWait.mask;
+            stepTargetX = waitPt.x;
+            stepTargetY = waitPt.y;
+          } else {
+            unit.waitingForGateId = null;
+          }
+        } else {
+          unit.waitingForGateId = null;
+        }
+      } else {
+        // Open route available (or newly reopened!) — clear any locked-gate wait state immediately
+        unit.waitingForGateId = null;
+      }
+
+      const pickBestNeighbor = (
+        fromX: number,
+        fromY: number,
+        field: Int32Array,
+        mask: Uint8Array,
+      ): { x: number; y: number; cost: number } => {
+        let bestX = fromX;
+        let bestY = fromY;
+        let bestCost = field[fromY * w + fromX];
+        if (bestCost >= INF) bestCost = INF;
+
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = fromX + dx;
+            const ny = fromY + dy;
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+            const nIdx = ny * w + nx;
+            if (mask[nIdx] === 1) continue;
+            const c = field[nIdx];
+            if (c < bestCost) {
+              if (!isBridgeStepAllowed(fromX, fromY, nx, ny, this.bridgeIndex, bridgeOpts)) {
+                continue;
+              }
+              if (dx !== 0 && dy !== 0) {
+                if (
+                  mask[fromY * w + (fromX + dx)] === 1 ||
+                  mask[(fromY + dy) * w + fromX] === 1 ||
+                  this.isImpassableAt(fromX + dx, fromY) ||
+                  this.isImpassableAt(fromX, fromY + dy)
+                ) {
+                  continue;
+                }
+              }
+              bestCost = c;
+              bestX = nx;
+              bestY = ny;
+            }
+          }
+        }
+        return { x: bestX, y: bestY, cost: bestCost };
+      };
+
+      const step1 = pickBestNeighbor(ux, uy, activeField, activeMask);
+      if (step1.x !== ux || step1.y !== uy) {
+        stepTargetX = step1.x;
+        stepTargetY = step1.y;
+
+        // 2-tile lookahead steering for smooth curved paths around building corners & along roads
+        const step2 = pickBestNeighbor(step1.x, step1.y, activeField, activeMask);
+        if (
+          (step2.x !== step1.x || step2.y !== step1.y) &&
+          step2.cost < step1.cost &&
+          !this.segmentCrossesObstacle(unit.x, unit.y, step2.x, step2.y, unit, bridgeOpts)
+        ) {
+          stepTargetX = step2.x;
+          stepTargetY = step2.y;
+        }
+      }
+    } else {
+      unit.waitingForGateId = null;
+    }
+
+    let dx = stepTargetX - unit.x;
+    let dy = stepTargetY - unit.y;
+    let dist = Math.hypot(dx, dy);
     if (dist <= 0.01) {
       return false;
+    }
+
+    // Soft friendly crowd sidestep steering: if another friendly unit is directly ahead, gently veer right
+    const dirX = dx / dist;
+    const dirY = dy / dist;
+    let steerX = dirX;
+    let steerY = dirY;
+    const myRad = this.getUnitSpacingRadius(unit.moduleId);
+    let crowdAdjustCount = 0;
+    for (const other of Object.values(this.entities)) {
+      if (
+        other.id === unit.id ||
+        other.entityType !== 'unit' ||
+        other.hp <= 0 ||
+        other.dropoffInsideBuildingId
+      ) {
+        continue;
+      }
+      if (other.ownerUid !== unit.ownerUid && !(unit.faction === 'enemy' && other.faction === 'enemy')) {
+        continue;
+      }
+      const ox = other.x - unit.x;
+      const oy = other.y - unit.y;
+      const od = Math.hypot(ox, oy);
+      const avoidRange = myRad * 1.15;
+      if (od < 0.01 || od > avoidRange) continue;
+      const forwardDot = (ox * dirX + oy * dirY) / od;
+      if (forwardDot <= 0.35) continue;
+      // Right-hand tangential sidestep relative to movement heading
+      const urgency = (1 - od / avoidRange) * forwardDot;
+      const sideSign = ox * -dirY + oy * dirX >= 0 ? -1 : 1;
+      steerX += -dirY * sideSign * urgency * 0.62;
+      steerY += dirX * sideSign * urgency * 0.62;
+      crowdAdjustCount++;
+      if (crowdAdjustCount >= 3) break;
+    }
+    if (crowdAdjustCount > 0) {
+      const sLen = Math.hypot(steerX, steerY);
+      if (sLen > 0.01) {
+        dx = (steerX / sLen) * dist;
+        dy = (steerY / sLen) * dist;
+      }
     }
 
     const speedRes = calculateSpeed({
@@ -5811,7 +7606,22 @@ export class WorldSimulationEngine {
       researchedTechs: this.players[unit.ownerUid]?.researchedTechs ?? [],
       params: this.parameters,
     });
-    const stepDist = speedRes.value * dt;
+    let effectiveSpeed = speedRes.value;
+    if (terrain === 'bridge') {
+      const curBridge = this.bridgeIndex.deckMap.get(
+        tileKey(Math.round(unit.x), Math.round(unit.y)),
+      );
+      if (curBridge) {
+        const tierCfg = getBridgeTierConfig(this.parameters, curBridge.material);
+        const baseBridgeMult = Math.max(
+          0.5,
+          1 + (this.parameters.terrain.bridge?.speedModifierPercent ?? 15) / 100,
+        );
+        const targetMult = 1 + (tierCfg.speedBonusPercent ?? 15) / 100;
+        effectiveSpeed = effectiveSpeed * (targetMult / baseBridgeMult);
+      }
+    }
+    const stepDist = effectiveSpeed * dt;
     const maxW = this.parameters.general.mapWidth - 1;
     const maxH = this.parameters.general.mapHeight - 1;
 
@@ -5833,7 +7643,7 @@ export class WorldSimulationEngine {
     const candBlocked = this.isImpassableAt(candTx, candTy);
     const candBridgeAllowed =
       (prevTx === candTx && prevTy === candTy) ||
-      isBridgeStepAllowed(prevTx, prevTy, candTx, candTy, this.bridgeIndex);
+      isBridgeStepAllowed(prevTx, prevTy, candTx, candTy, this.bridgeIndex, bridgeOpts);
     const blocker = this.findBlockingBuilding(candX, candY, unit);
     if (!blocker && !candBlocked && candBridgeAllowed) {
       const destBridge = this.bridgeIndex.deckMap.get(tileKey(candTx, candTy));
@@ -5845,13 +7655,19 @@ export class WorldSimulationEngine {
         unit.x = candX;
         unit.y = candY;
       }
-      return stepTargetX === destX && stepTargetY === destY && stepDist >= finalDist;
+      return (
+        !unit.waitingForGateId &&
+        stepTargetX === destX &&
+        stepTargetY === destY &&
+        stepDist >= finalDist
+      );
     }
 
     // Slide smoothly around building exterior walls, cliffs, forests, or bridge railings
     const slideXTx = Math.round(candX);
     const slideXAllowed =
-      slideXTx === prevTx || isBridgeStepAllowed(prevTx, prevTy, slideXTx, prevTy, this.bridgeIndex);
+      slideXTx === prevTx ||
+      isBridgeStepAllowed(prevTx, prevTy, slideXTx, prevTy, this.bridgeIndex, bridgeOpts);
     if (
       !this.findBlockingBuilding(candX, unit.y, unit) &&
       !this.isImpassableAt(slideXTx, prevTy) &&
@@ -5870,7 +7686,8 @@ export class WorldSimulationEngine {
     }
     const slideYTy = Math.round(candY);
     const slideYAllowed =
-      slideYTy === prevTy || isBridgeStepAllowed(prevTx, prevTy, prevTx, slideYTy, this.bridgeIndex);
+      slideYTy === prevTy ||
+      isBridgeStepAllowed(prevTx, prevTy, prevTx, slideYTy, this.bridgeIndex, bridgeOpts);
     if (
       !this.findBlockingBuilding(unit.x, candY, unit) &&
       !this.isImpassableAt(prevTx, slideYTy) &&
@@ -5888,7 +7705,43 @@ export class WorldSimulationEngine {
       return false;
     }
 
+    // Archway funneling assist: if a unit bumps into a gate's flanking stone pier while heading to the other side,
+    // steer smoothly toward the center archway so squads glide right through the arch instead of snagging on piers.
     if (blocker) {
+      const blockerParams = this.parameters.buildings[blocker.moduleId];
+      const canPassBlockerGate =
+        blockerParams?.isGate &&
+        blocker.completed &&
+        (blocker.gateOpen === true ||
+          (!blocker.gateLocked && this.isUnitFriendlyToGate(unit, blocker)));
+      if (canPassBlockerGate) {
+        const geom = this.getGateArchGeometry(blocker);
+        const crossingGate = geom.isNS
+          ? (unit.x - geom.passAxisCoord) * (destX - geom.passAxisCoord) <= 0.25
+          : (unit.y - geom.passAxisCoord) * (destY - geom.passAxisCoord) <= 0.25;
+        if (crossingGate) {
+          const curAxis = geom.isNS ? unit.y : unit.x;
+          const targetAxis = clamp(
+            curAxis,
+            geom.minArchAxis - 0.15,
+            geom.maxArchAxis + 0.15,
+          );
+          const lateralErr = targetAxis - curAxis;
+          if (Math.abs(lateralErr) > 0.06) {
+            const funnelStep = Math.sign(lateralErr) * Math.min(Math.abs(lateralErr), stepDist);
+            const fx = geom.isNS ? unit.x : clamp(unit.x + funnelStep, 0, maxW);
+            const fy = geom.isNS ? clamp(unit.y + funnelStep, 0, maxH) : unit.y;
+            if (
+              !this.findBlockingBuilding(fx, fy, unit) &&
+              !this.isImpassableAt(Math.round(fx), Math.round(fy))
+            ) {
+              unit.x = fx;
+              unit.y = fy;
+              return false;
+            }
+          }
+        }
+      }
       this.pushUnitOutsideBuilding(unit, blocker, 0.18);
     }
     return false;

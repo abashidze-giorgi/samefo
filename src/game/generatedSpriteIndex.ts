@@ -16,6 +16,10 @@ export const AVAILABLE_SPRITE_PATHS: Record<string, string> = {
     '/assets/sprites/adjara/buildings/coal_mine/active/sprite.jpg',
   'adjara/buildings/farm/active':
     '/assets/sprites/adjara/buildings/farm/active/sprite.jpg',
+  'adjara/buildings/gate/active':
+    '/assets/sprites/adjara/buildings/gate/active/sprite.jpg',
+  'adjara/buildings/gate/working':
+    '/assets/sprites/adjara/buildings/gate/working/sprite.jpg',
   'adjara/buildings/gold_mine/active':
     '/assets/sprites/adjara/buildings/gold_mine/active/sprite.jpg',
   'adjara/buildings/house/active':
@@ -32,6 +36,14 @@ export const AVAILABLE_SPRITE_PATHS: Record<string, string> = {
     '/assets/sprites/adjara/buildings/smithy/active/sprite.jpg',
   'adjara/buildings/warehouse/active':
     '/assets/sprites/adjara/buildings/warehouse/active/sprite.jpg',
+  'adjara/buildings/watchtower/active':
+    '/assets/sprites/adjara/buildings/watchtower/active/sprite.jpg',
+  'adjara/buildings/watchtower/working':
+    '/assets/sprites/adjara/buildings/watchtower/working/sprite.jpg',
+  'adjara/buildings/wood_gate/active':
+    '/assets/sprites/adjara/buildings/wood_gate/active/sprite.jpg',
+  'adjara/buildings/wood_gate/working':
+    '/assets/sprites/adjara/buildings/wood_gate/working/sprite.jpg',
   'adjara/units/archer/idle':
     '/assets/sprites/adjara/units/archer/idle/sprite.jpg',
   'adjara/units/cavalry/idle':

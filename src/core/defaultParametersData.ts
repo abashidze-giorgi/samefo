@@ -1,8 +1,7 @@
-// Auto-synced from config/game-parameters.json for Node 22 native TS compatibility (no JSON import attributes needed)
 export const RAW_GAME_PARAMETERS = {
-  "version": 19,
+  "version": 23,
   "general": {
-    "gameTitle": "სამეფო",
+    "gameTitle": "ფეოდალები / შუასაუკუნეების საქართველო RTS",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
     "defaultRegionalStyle": "adjara",
     "mapWidth": 256,
@@ -23,7 +22,7 @@ export const RAW_GAME_PARAMETERS = {
     "buildRange": 0.85,
     "dropoffRange": 0.85,
     "farmGatherAmount": 1,
-    "repairHpPerSecond": 1,
+    "repairHpPerSecond": 12,
     "spawnRadius": 2,
     "unitVisualScale": 1,
     "unitMinSpacing": 0.42,
@@ -83,10 +82,10 @@ export const RAW_GAME_PARAMETERS = {
       "stoneMax": 5000
     },
     "farmEconomy": {
-      "initialFoodReserve": 3000,
-      "reseedWoodCost": 100,
-      "sowTimeSec": 30,
-      "reseedTimeSec": 60,
+      "initialFoodReserve": 600,
+      "reseedWoodCost": 40,
+      "sowTimeSec": 12,
+      "reseedTimeSec": 15,
       "farmRetryIntervalSec": 5
     }
   },
@@ -108,21 +107,27 @@ export const RAW_GAME_PARAMETERS = {
       "cavalry_barracks": 2,
       "academy": 1,
       "artillery_foundry": 2,
-      "mine": 8,
+      "mine": 18,
       "palisade": 200,
+      "wood_gate": 30,
       "stone_wall": 200,
       "gate": 30,
-      "watchtower": 30
+      "watchtower": 12
     },
     "maxUnitCounts": {
       "worker": 9999,
       "swordsman": 9999,
       "spearman": 9999,
+      "monaspa_infantry": 9999,
       "archer": 9999,
       "crossbowman": 9999,
+      "kipchak_horse_archer": 9999,
       "cavalry": 9999,
       "heavy_cavalry": 9999,
-      "cannon": 9999
+      "monaspa_cavalry": 9999,
+      "cannon": 9999,
+      "multi_barrel_organ": 9999,
+      "siege_bombard": 9999
     }
   },
   "resources": {
@@ -130,42 +135,42 @@ export const RAW_GAME_PARAMETERS = {
       "id": "food",
       "name": "საჭმელი",
       "color": "#D99B26",
-      "startingAmount": 150,
+      "startingAmount": 1000,
       "gatherSpeedPerSec": 1
     },
     "wood": {
       "id": "wood",
       "name": "ხე",
       "color": "#9B6B3E",
-      "startingAmount": 200,
+      "startingAmount": 1000,
       "gatherSpeedPerSec": 1
     },
     "stone": {
       "id": "stone",
       "name": "ქვა",
       "color": "#A3A198",
-      "startingAmount": 0,
+      "startingAmount": 500,
       "gatherSpeedPerSec": 1
     },
     "iron": {
       "id": "iron",
       "name": "რკინა",
       "color": "#8293A1",
-      "startingAmount": 0,
+      "startingAmount": 300,
       "gatherSpeedPerSec": 1
     },
     "gold": {
       "id": "gold",
       "name": "ოქრო",
       "color": "#E5B942",
-      "startingAmount": 0,
+      "startingAmount": 500,
       "gatherSpeedPerSec": 1
     },
     "coal": {
       "id": "coal",
       "name": "ნახშირი",
       "color": "#6E6A66",
-      "startingAmount": 0,
+      "startingAmount": 300,
       "gatherSpeedPerSec": 1
     }
   },
@@ -177,6 +182,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 0,
       "defenseModifierPercent": 0,
       "buildable": true,
+      "passable": true,
       "gatherResource": null,
       "gatherAmount": 0
     },
@@ -220,6 +226,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 0,
       "defenseModifierPercent": 10,
       "buildable": false,
+      "passable": true,
       "gatherResource": "stone",
       "gatherAmount": 8
     },
@@ -230,6 +237,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 0,
       "defenseModifierPercent": 10,
       "buildable": false,
+      "passable": true,
       "gatherResource": null,
       "gatherAmount": 0
     },
@@ -240,6 +248,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 0,
       "defenseModifierPercent": 10,
       "buildable": false,
+      "passable": true,
       "gatherResource": null,
       "gatherAmount": 0
     },
@@ -250,6 +259,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 0,
       "defenseModifierPercent": 10,
       "buildable": false,
+      "passable": true,
       "gatherResource": null,
       "gatherAmount": 0
     },
@@ -266,7 +276,7 @@ export const RAW_GAME_PARAMETERS = {
     },
     "road_cobble": {
       "id": "road_cobble",
-      "name": "ქვაფენილის გზა",
+      "name": "ფილაქნის (ქვაფენილის) გზა",
       "speedModifierPercent": 50,
       "attackModifierPercent": 0,
       "defenseModifierPercent": 0,
@@ -304,6 +314,7 @@ export const RAW_GAME_PARAMETERS = {
       "attackModifierPercent": 0,
       "defenseModifierPercent": 5,
       "buildable": false,
+      "passable": true,
       "gatherResource": null,
       "gatherAmount": 0
     }
@@ -312,69 +323,164 @@ export const RAW_GAME_PARAMETERS = {
     "road_dirt": {
       "cost": {
         "food": 0,
-        "wood": 5,
-        "stone": 10,
+        "wood": 2,
+        "stone": 2,
         "iron": 0,
         "gold": 0,
         "coal": 0
       },
-      "buildTimeSec": 4
+      "buildTimeSec": 1,
+      "speedBonusPercent": 25,
+      "hp": 150,
+      "prerequisites": [
+        {
+          "kind": "building",
+          "buildingId": "samamasakhliso",
+          "minLevel": 1
+        }
+      ],
+      "canUpgradeTo": "road_cobble"
     },
     "road_cobble": {
       "cost": {
         "food": 0,
-        "wood": 10,
-        "stone": 20,
+        "wood": 0,
+        "stone": 8,
         "iron": 0,
         "gold": 0,
         "coal": 0
       },
-      "buildTimeSec": 7
+      "buildTimeSec": 2,
+      "speedBonusPercent": 50,
+      "hp": 350,
+      "prerequisites": [
+        {
+          "kind": "building",
+          "buildingId": "smithy",
+          "minLevel": 1
+        }
+      ],
+      "canUpgradeTo": "road_royal"
     },
     "road_royal": {
       "cost": {
         "food": 0,
         "wood": 0,
-        "stone": 35,
+        "stone": 14,
         "iron": 0,
-        "gold": 15,
+        "gold": 3,
         "coal": 0
       },
-      "buildTimeSec": 10
+      "buildTimeSec": 3,
+      "speedBonusPercent": 80,
+      "hp": 600,
+      "prerequisites": [
+        {
+          "kind": "building",
+          "buildingId": "academy",
+          "minLevel": 1
+        },
+        {
+          "kind": "tech",
+          "techId": "tech_royal_roads"
+        }
+      ],
+      "canUpgradeTo": null
+    }
+  },
+  "bridgeConstruction": {
+    "wood": {
+      "costPerTile": {
+        "food": 0,
+        "wood": 35,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "buildTimePerTileSec": 3.5,
+      "speedBonusPercent": 15,
+      "hpPerTile": 400,
+      "blocksHeavyArtillery": true,
+      "prerequisites": [
+        {
+          "kind": "building",
+          "buildingId": "samamasakhliso",
+          "minLevel": 1
+        }
+      ]
+    },
+    "stone": {
+      "costPerTile": {
+        "food": 0,
+        "wood": 15,
+        "stone": 55,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "buildTimePerTileSec": 5.5,
+      "speedBonusPercent": 45,
+      "hpPerTile": 1400,
+      "blocksHeavyArtillery": false,
+      "prerequisites": [
+        {
+          "kind": "building",
+          "buildingId": "academy",
+          "minLevel": 1
+        },
+        {
+          "kind": "tech",
+          "techId": "tech_stone_bridges"
+        }
+      ]
     }
   },
   "buildings": {
     "samamasakhliso": {
       "id": "samamasakhliso",
-      "name": "დარბაზი",
+      "name": "სადროშო დარბაზი",
       "shortName": "დარბაზი",
-      "description": "სოფლის მთავარი დარბაზი და თემის საბჭო. უშვებს გლეხებს (ქალს ან კაცს შემთხვევითად) და ხსნის ეკონომიკურ შენობებს.",
+      "description": "სოფლის მთავარი ცენტრი, იბარებს ყველა რესურსს, წვრთნის გლეხებს და მე-3 დონეზე ხსნის სამეფო მონასპას.",
       "requiresBuildings": [],
+      "requirements": [],
       "isDropoff": true,
+      "acceptsResources": [
+        "wood",
+        "stone",
+        "food",
+        "iron",
+        "coal",
+        "gold"
+      ],
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 2.5,
       "footprintW": 3,
       "footprintH": 3,
       "visualScale": 5.6,
       "maxLevel": 3,
-      "upgradeTimeSec": 14,
+      "upgradeTimeSec": 25,
       "upgradeBaseCost": {
-        "food": 80,
-        "wood": 150,
-        "stone": 120,
-        "iron": 25,
-        "gold": 20,
+        "food": 0,
+        "wood": 600,
+        "stone": 500,
+        "iron": 0,
+        "gold": 300,
         "coal": 0
       },
-      "upgradeCostMultiplier": 1.6,
+      "upgradeCostMultiplier": 2,
       "hpBonusPerLevelPercent": 30,
       "populationBonus": 15,
       "mineOreVisual": null,
-      "maxHp": 1500,
-      "baseDefense": 8,
-      "buildTimeSec": 30,
+      "requiredTerrain": null,
+      "maxHp": 3000,
+      "baseDefense": 10,
+      "buildTimeSec": 28,
       "cost": {
-        "food": 0,
-        "wood": 120,
-        "stone": 0,
+        "food": 100,
+        "wood": 400,
+        "stone": 200,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -392,27 +498,85 @@ export const RAW_GAME_PARAMETERS = {
       "trainsUnits": [
         "worker"
       ],
-      "requirements": [],
-      "requiredTerrain": null
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — საერისთავო დარბაზი",
+          "description": "+30% HP, +15 პოპულაცია, გლეხების წვრთნა +25%.",
+          "upgradeTimeSec": 25,
+          "cost": {
+            "food": 0,
+            "wood": 600,
+            "stone": 500,
+            "iron": 0,
+            "gold": 300,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 30
+            },
+            {
+              "kind": "population_flat",
+              "value": 15
+            },
+            {
+              "kind": "train_speed_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — სამეფო რეზიდენცია",
+          "description": "+30% HP, +15 პოპულაცია, ხსნის მონასპას წვრთნას ყაზარმებში.",
+          "upgradeTimeSec": 40,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 1200,
+            "iron": 500,
+            "gold": 800,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 30
+            },
+            {
+              "kind": "population_flat",
+              "value": 15
+            }
+          ],
+          "requirements": []
+        }
+      ]
     },
     "house": {
       "id": "house",
-      "name": "აჭარული სახლი",
-      "shortName": "სახლი",
-      "description": "საცხოვრებელი სახლი. ყოველი დონე ზრდის მოსახლეობის (იუნიტების) მაქსიმალურ ლიმიტს.",
+      "name": "აჭარული ოდა-სახლი",
+      "shortName": "ოდა-სახლი",
+      "description": "საცხოვრებელი ოდა-სახლი. ყოველი დონე ზრდის მოსახლეობის ლიმიტს +6-ით.",
       "requiresBuildings": [
         "samamasakhliso"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1.05,
       "footprintW": 2,
       "footprintH": 2,
       "visualScale": 3.4,
       "maxLevel": 3,
-      "upgradeTimeSec": 8,
+      "upgradeTimeSec": 12,
       "upgradeBaseCost": {
-        "food": 20,
-        "wood": 70,
-        "stone": 30,
+        "food": 0,
+        "wood": 120,
+        "stone": 80,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -421,13 +585,14 @@ export const RAW_GAME_PARAMETERS = {
       "hpBonusPerLevelPercent": 25,
       "populationBonus": 6,
       "mineOreVisual": null,
-      "maxHp": 260,
+      "requiredTerrain": null,
+      "maxHp": 600,
       "baseDefense": 4,
-      "buildTimeSec": 7,
+      "buildTimeSec": 8,
       "cost": {
         "food": 0,
-        "wood": 65,
-        "stone": 15,
+        "wood": 100,
+        "stone": 40,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -443,42 +608,102 @@ export const RAW_GAME_PARAMETERS = {
       "productionCycleSec": 6,
       "extractsResources": [],
       "trainsUnits": [],
-      "requirements": [],
-      "requiredTerrain": null
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — ორსართულიანი ოდა",
+          "description": "+25% HP, +6 პოპულაცია.",
+          "upgradeTimeSec": 12,
+          "cost": {
+            "food": 0,
+            "wood": 120,
+            "stone": 80,
+            "iron": 0,
+            "gold": 0,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            },
+            {
+              "kind": "population_flat",
+              "value": 6
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — ქვის საძირკვლიანი ოდა",
+          "description": "+25% HP, +6 პოპულაცია.",
+          "upgradeTimeSec": 16,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 180,
+            "iron": 40,
+            "gold": 0,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            },
+            {
+              "kind": "population_flat",
+              "value": 6
+            }
+          ],
+          "requirements": []
+        }
+      ]
     },
     "warehouse": {
       "id": "warehouse",
-      "name": "საწყობი",
+      "name": "ბეღელი და საწყობი",
       "shortName": "საწყობი",
-      "description": "ბეღელი და რესურსების ჩასაბარებელი საწყობი. ააშენე ტყესთან, ქვის კარიერთან ან ფერმასთან ახლოს გლეხების გზის შესამცირებლად.",
+      "description": "რესურსების ჩასაბარებელი პუნქტი (ხე, ქვა, საჭმელი). ხსნის ბაზარსა და გამაგრებებს; მე-3 დონე იძლევა +10% ჩაბარების ბონუსს.",
       "requiresBuildings": [
         "samamasakhliso"
       ],
+      "requirements": [],
       "isDropoff": true,
+      "acceptsResources": [
+        "wood",
+        "stone",
+        "food"
+      ],
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1.5,
       "footprintW": 2,
       "footprintH": 2,
       "visualScale": 3.8,
       "maxLevel": 3,
-      "upgradeTimeSec": 9,
+      "upgradeTimeSec": 14,
       "upgradeBaseCost": {
         "food": 0,
-        "wood": 90,
-        "stone": 45,
-        "iron": 10,
+        "wood": 250,
+        "stone": 200,
+        "iron": 0,
         "gold": 0,
         "coal": 0
       },
-      "upgradeCostMultiplier": 1.5,
+      "upgradeCostMultiplier": 1.6,
       "hpBonusPerLevelPercent": 25,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 900,
-      "baseDefense": 5,
-      "buildTimeSec": 8,
+      "requiredTerrain": null,
+      "maxHp": 1100,
+      "baseDefense": 6,
+      "buildTimeSec": 10,
       "cost": {
         "food": 0,
-        "wood": 90,
-        "stone": 20,
+        "wood": 150,
+        "stone": 100,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -494,42 +719,94 @@ export const RAW_GAME_PARAMETERS = {
       "productionCycleSec": 6,
       "extractsResources": [],
       "trainsUnits": [],
-      "requiredTerrain": null,
-      "requirements": []
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — გამაგრებული ბეღელი",
+          "description": "იკვლევს ქვისმთლელთა გილდიას (+35% ქვის მოპოვება).",
+          "upgradeTimeSec": 16,
+          "cost": {
+            "food": 0,
+            "wood": 250,
+            "stone": 200,
+            "iron": 0,
+            "gold": 0,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — სამეფო ბეღელი",
+          "description": "ყველა ჩაბარებულ რესურსზე +10% ბონუსი.",
+          "upgradeTimeSec": 22,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 400,
+            "iron": 150,
+            "gold": 0,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            },
+            {
+              "kind": "dropoff_bonus_percent",
+              "value": 10
+            }
+          ],
+          "requirements": []
+        }
+      ]
     },
     "farm": {
       "id": "farm",
-      "name": "ფერმა",
+      "name": "ყანა და წისქვილი (ფერმა)",
       "shortName": "ფერმა",
-      "description": "სათესი ყანა და კალო. გლეხები აქ აგროვებენ საჭმელს და ტვირთით მიაქვთ უახლოეს საწყობში ან დარბაზში.",
+      "description": "საწყისი მარაგი: 600 საჭმელი (მაქს. 6 გლეხი). ამოწურვისას ითესება 40 ხით (ხელით ან ავტომატურად).",
       "requiresBuildings": [
         "samamasakhliso"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1.15,
+      "maxWorkers": 6,
       "footprintW": 3,
       "footprintH": 3,
       "visualScale": 3.8,
       "maxLevel": 3,
-      "upgradeTimeSec": 10,
+      "upgradeTimeSec": 16,
       "upgradeBaseCost": {
-        "food": 30,
-        "wood": 85,
-        "stone": 30,
-        "iron": 10,
+        "food": 0,
+        "wood": 250,
+        "stone": 0,
+        "iron": 80,
         "gold": 0,
         "coal": 0
       },
       "upgradeCostMultiplier": 1.5,
-      "hpBonusPerLevelPercent": 25,
+      "hpBonusPerLevelPercent": 20,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 900,
+      "requiredTerrain": null,
+      "maxHp": 800,
       "baseDefense": 4,
-      "buildTimeSec": 9,
+      "buildTimeSec": 10,
       "cost": {
         "food": 0,
-        "wood": 300,
-        "stone": 150,
+        "wood": 180,
+        "stone": 50,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -549,13 +826,13 @@ export const RAW_GAME_PARAMETERS = {
         {
           "level": 2,
           "name": "დონე 2 — გაფართოებული ყანა",
-          "description": "ზრდის ფერმის  საკვების მარაგს.",
-          "upgradeTimeSec": 300,
+          "description": "+250 საჭმლის მარაგი ყოველ დათესვაზე (ჯამში 850).",
+          "upgradeTimeSec": 16,
           "cost": {
-            "food": 1500,
-            "wood": 1500,
-            "stone": 500,
-            "iron": 500,
+            "food": 0,
+            "wood": 250,
+            "stone": 0,
+            "iron": 80,
             "gold": 0,
             "coal": 0
           },
@@ -563,6 +840,10 @@ export const RAW_GAME_PARAMETERS = {
             {
               "kind": "resource_reserve_flat",
               "value": 250
+            },
+            {
+              "kind": "hp_percent",
+              "value": 20
             }
           ],
           "requirements": []
@@ -570,101 +851,68 @@ export const RAW_GAME_PARAMETERS = {
         {
           "level": 3,
           "name": "დონე 3 — ნაყოფიერი მამულის ყანა",
-          "description": "მაქსიმალურად ზრდის ფერმის  საკვების მარაგს და მოპოვების სიჩქარეს.",
-          "upgradeTimeSec": 12,
+          "description": "+350 საჭმლის მარაგი ყოველ დათესვაზე (ჯამში 1200) და ხსნის სარწყავ არხებს.",
+          "upgradeTimeSec": 22,
           "cost": {
-            "food": 3000,
-            "wood": 3000,
-            "stone": 1500,
-            "iron": 1500,
-            "gold": 1500,
-            "coal": 1500
+            "food": 0,
+            "wood": 0,
+            "stone": 300,
+            "iron": 150,
+            "gold": 100,
+            "coal": 0
           },
           "effects": [
             {
-              "kind": "production_percent",
-              "value": 100
+              "kind": "resource_reserve_flat",
+              "value": 350
             },
             {
-              "kind": "resource_reserve_flat",
-              "value": 100
+              "kind": "hp_percent",
+              "value": 20
             }
           ],
-          "requirements": [
-            {
-              "kind": "tech",
-              "techId": "tech_wheelbarrows"
-            },
-            {
-              "kind": "building",
-              "buildingId": "house",
-              "minLevel": 1
-            },
-            {
-              "kind": "building",
-              "buildingId": "warehouse",
-              "minLevel": 1
-            },
-            {
-              "kind": "building",
-              "buildingId": "smithy",
-              "minLevel": 1
-            },
-            {
-              "kind": "building",
-              "buildingId": "market",
-              "minLevel": 1
-            },
-            {
-              "kind": "tech",
-              "techId": "tech_iron_plow"
-            }
-          ]
+          "requirements": []
         }
-      ],
-      "requirements": [
-        {
-          "kind": "building",
-          "buildingId": "samamasakhliso",
-          "minLevel": 1
-        }
-      ],
-      "requiredTerrain": null
+      ]
     },
     "coal_mine": {
       "id": "coal_mine",
       "name": "ნახშირის მაღარო",
       "shortName": "ნახშირის მაღარო",
-      "description": "იდგმება მხოლოდ ნახშირის მადანზე. ვითარდება ინდივიდუალურად (+50% მოპოვება თითო დონეზე).",
+      "description": "იდგმება მხოლოდ 2×2 ნახშირის საბადოზე. გამომუშავება: 7.0 / 10.5 / 14.0 წამში.",
       "requiresBuildings": [
         "samamasakhliso"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
       "footprintW": 2,
       "footprintH": 2,
       "visualScale": 3.6,
       "maxLevel": 3,
-      "upgradeTimeSec": 11,
+      "upgradeTimeSec": 18,
       "upgradeBaseCost": {
-        "food": 25,
-        "wood": 90,
-        "stone": 45,
-        "iron": 15,
-        "gold": 0,
+        "food": 0,
+        "wood": 400,
+        "stone": 300,
+        "iron": 0,
+        "gold": 150,
         "coal": 0
       },
       "upgradeCostMultiplier": 1.6,
-      "hpBonusPerLevelPercent": 30,
+      "hpBonusPerLevelPercent": 25,
       "populationBonus": 0,
       "mineOreVisual": "coal",
       "requiredTerrain": "coal_deposit",
-      "maxHp": 340,
+      "maxHp": 1200,
       "baseDefense": 6,
-      "buildTimeSec": 10,
+      "buildTimeSec": 14,
       "cost": {
-        "food": 30,
-        "wood": 85,
-        "stone": 25,
+        "food": 0,
+        "wood": 250,
+        "stone": 120,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -682,42 +930,97 @@ export const RAW_GAME_PARAMETERS = {
         "coal"
       ],
       "trainsUnits": [],
-      "requirements": []
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — ღრმა ნახშირის მაღარო",
+          "description": "ნახშირის მოპოვება იზრდება 10.5 ერთ./წმ-მდე (+50%).",
+          "upgradeTimeSec": 18,
+          "cost": {
+            "food": 0,
+            "wood": 400,
+            "stone": 300,
+            "iron": 0,
+            "gold": 150,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "production_percent",
+              "value": 50
+            },
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — სამეფო ნახშირის შახტა",
+          "description": "ნახშირის მოპოვება იზრდება 14.0 ერთ./წმ-მდე (+100%).",
+          "upgradeTimeSec": 26,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 600,
+            "iron": 300,
+            "gold": 350,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "production_percent",
+              "value": 50
+            },
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        }
+      ]
     },
     "iron_mine": {
       "id": "iron_mine",
       "name": "რკინის მაღარო",
       "shortName": "რკინის მაღარო",
-      "description": "იდგმება მხოლოდ რკინის მადანზე. ვითარდება ინდივიდუალურად (+50% მოპოვება თითო დონეზე).",
+      "description": "იდგმება მხოლოდ 2×2 რკინის საბადოზე. გამომუშავება: 8.0 / 12.0 / 16.0 წამში. ხსნის სამჭედლოს.",
       "requiresBuildings": [
         "samamasakhliso"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
       "footprintW": 2,
       "footprintH": 2,
       "visualScale": 3.6,
       "maxLevel": 3,
-      "upgradeTimeSec": 11,
+      "upgradeTimeSec": 18,
       "upgradeBaseCost": {
-        "food": 30,
-        "wood": 95,
-        "stone": 50,
+        "food": 0,
+        "wood": 400,
+        "stone": 300,
         "iron": 0,
-        "gold": 10,
-        "coal": 15
+        "gold": 150,
+        "coal": 0
       },
       "upgradeCostMultiplier": 1.6,
-      "hpBonusPerLevelPercent": 30,
+      "hpBonusPerLevelPercent": 25,
       "populationBonus": 0,
       "mineOreVisual": "iron",
       "requiredTerrain": "iron_deposit",
-      "maxHp": 340,
+      "maxHp": 1200,
       "baseDefense": 6,
-      "buildTimeSec": 11,
+      "buildTimeSec": 14,
       "cost": {
-        "food": 30,
-        "wood": 85,
-        "stone": 25,
+        "food": 0,
+        "wood": 250,
+        "stone": 120,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -735,42 +1038,97 @@ export const RAW_GAME_PARAMETERS = {
         "iron"
       ],
       "trainsUnits": [],
-      "requirements": []
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — ღრმა რკინის მაღარო",
+          "description": "რკინის მოპოვება იზრდება 12.0 ერთ./წმ-მდე (+50%).",
+          "upgradeTimeSec": 18,
+          "cost": {
+            "food": 0,
+            "wood": 400,
+            "stone": 300,
+            "iron": 0,
+            "gold": 150,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "production_percent",
+              "value": 50
+            },
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — სამეფო რკინის შახტა",
+          "description": "რკინის მოპოვება იზრდება 16.0 ერთ./წმ-მდე (+100%).",
+          "upgradeTimeSec": 26,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 600,
+            "iron": 0,
+            "gold": 350,
+            "coal": 300
+          },
+          "effects": [
+            {
+              "kind": "production_percent",
+              "value": 50
+            },
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        }
+      ]
     },
     "gold_mine": {
       "id": "gold_mine",
       "name": "ოქროს მაღარო",
       "shortName": "ოქროს მაღარო",
-      "description": "იდგმება მხოლოდ ოქროს მადანზე. ვითარდება ინდივიდუალურად (+50% მოპოვება თითო დონეზე).",
+      "description": "იდგმება მხოლოდ 2×2 ოქროს საბადოზე. გამომუშავება: 5.0 / 7.5 / 10.0 წამში.",
       "requiresBuildings": [
         "samamasakhliso"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
       "footprintW": 2,
       "footprintH": 2,
       "visualScale": 3.6,
       "maxLevel": 3,
-      "upgradeTimeSec": 12,
+      "upgradeTimeSec": 20,
       "upgradeBaseCost": {
-        "food": 35,
-        "wood": 100,
-        "stone": 60,
-        "iron": 20,
+        "food": 0,
+        "wood": 500,
+        "stone": 400,
+        "iron": 200,
         "gold": 0,
-        "coal": 20
+        "coal": 0
       },
       "upgradeCostMultiplier": 1.65,
-      "hpBonusPerLevelPercent": 30,
+      "hpBonusPerLevelPercent": 25,
       "populationBonus": 0,
       "mineOreVisual": "gold",
       "requiredTerrain": "gold_deposit",
-      "maxHp": 350,
+      "maxHp": 1200,
       "baseDefense": 6,
-      "buildTimeSec": 12,
+      "buildTimeSec": 16,
       "cost": {
-        "food": 30,
-        "wood": 85,
-        "stone": 25,
+        "food": 0,
+        "wood": 300,
+        "stone": 200,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -788,46 +1146,100 @@ export const RAW_GAME_PARAMETERS = {
         "gold"
       ],
       "trainsUnits": [],
-      "requirements": []
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — ღრმა ოქროს მაღარო",
+          "description": "ოქროს მოპოვება იზრდება 7.5 ერთ./წმ-მდე (+50%).",
+          "upgradeTimeSec": 20,
+          "cost": {
+            "food": 0,
+            "wood": 500,
+            "stone": 400,
+            "iron": 200,
+            "gold": 0,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "production_percent",
+              "value": 50
+            },
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — სამეფო ოქროს მაღარო",
+          "description": "ოქროს მოპოვება იზრდება 10.0 ერთ./წმ-მდე (+100%).",
+          "upgradeTimeSec": 28,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 800,
+            "iron": 400,
+            "gold": 0,
+            "coal": 400
+          },
+          "effects": [
+            {
+              "kind": "production_percent",
+              "value": 50
+            },
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        }
+      ]
     },
-    "smithy": {
-      "id": "smithy",
-      "name": "სამჭედლო",
-      "shortName": "სამჭედლო",
-      "description": "იარაღისა და აბჯრის გამოგონებების სახელოსნო; ხსნის სამივე ყაზარმას და სასწავლებელს (პასიურ ბონუსს არ იძლევა — გამოგონებები ისწავლება აქ).",
+    "market": {
+      "id": "market",
+      "name": "ქარვასლა (ბაზარი)",
+      "shortName": "ბაზარი",
+      "description": "დინამიკური გაცვლა: გაყიდული რესურსი იაფდება, ნაყიდი ძვირდება (საკომისიო 20%).",
       "requiresBuildings": [
-        "samamasakhliso",
-        "farm",
-        "iron_mine"
+        "warehouse"
       ],
+      "requirements": [],
       "isDropoff": false,
-      "footprintW": 2,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
+      "footprintW": 3,
       "footprintH": 2,
-      "visualScale": 4,
-      "maxLevel": 3,
+      "visualScale": 4.2,
+      "maxLevel": 1,
       "upgradeTimeSec": 12,
       "upgradeBaseCost": {
-        "food": 40,
-        "wood": 95,
-        "stone": 65,
-        "iron": 35,
-        "gold": 20,
-        "coal": 30
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
       },
-      "upgradeCostMultiplier": 1.6,
-      "hpBonusPerLevelPercent": 25,
+      "upgradeCostMultiplier": 1.5,
+      "hpBonusPerLevelPercent": 0,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 380,
-      "baseDefense": 9,
+      "requiredTerrain": null,
+      "maxHp": 1300,
+      "baseDefense": 6,
       "buildTimeSec": 14,
       "cost": {
-        "food": 55,
-        "wood": 110,
-        "stone": 60,
-        "iron": 35,
-        "gold": 15,
-        "coal": 25
+        "food": 0,
+        "wood": 300,
+        "stone": 200,
+        "iron": 0,
+        "gold": 100,
+        "coal": 0
       },
       "productionPerCycle": {
         "food": 0,
@@ -840,45 +1252,149 @@ export const RAW_GAME_PARAMETERS = {
       "productionCycleSec": 8,
       "extractsResources": [],
       "trainsUnits": [],
+      "upgradeLevels": []
+    },
+    "smithy": {
+      "id": "smithy",
+      "name": "სამჭედლო",
+      "shortName": "სამჭედლო",
+      "description": "ხსნის ყაზარმებს, სასწავლებელს და ფილაქნის გზას. აქ იკვლევს ფოლადის წრთობას, ღრმა შახტებს, ჯაჭვის პერანგსა და ბულატის ფოლადს.",
+      "requiresBuildings": [
+        "samamasakhliso",
+        "farm",
+        "iron_mine"
+      ],
       "requirements": [],
-      "requiredTerrain": null
+      "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
+      "footprintW": 2,
+      "footprintH": 2,
+      "visualScale": 4,
+      "maxLevel": 3,
+      "upgradeTimeSec": 18,
+      "upgradeBaseCost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 350,
+        "iron": 300,
+        "gold": 0,
+        "coal": 250
+      },
+      "upgradeCostMultiplier": 1.6,
+      "hpBonusPerLevelPercent": 25,
+      "populationBonus": 0,
+      "mineOreVisual": null,
+      "requiredTerrain": null,
+      "maxHp": 1500,
+      "baseDefense": 9,
+      "buildTimeSec": 16,
+      "cost": {
+        "food": 0,
+        "wood": 300,
+        "stone": 250,
+        "iron": 150,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionPerCycle": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionCycleSec": 8,
+      "extractsResources": [],
+      "trainsUnits": [],
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — საჯავშნე სამჭედლო",
+          "description": "ხსნის ჯაჭვის პერანგის გამოჭედვას.",
+          "upgradeTimeSec": 20,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 350,
+            "iron": 300,
+            "gold": 0,
+            "coal": 250
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — ბულატის სამჭედლო",
+          "description": "ხსნის ბულატის (დამასკური) ფოლადის ტექნოლოგიას.",
+          "upgradeTimeSec": 28,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 0,
+            "iron": 600,
+            "gold": 400,
+            "coal": 500
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        }
+      ]
     },
     "infantry_barracks": {
       "id": "infantry_barracks",
       "name": "სპას ყაზარმა",
       "shortName": "სპას ყაზარმა",
-      "description": "ქვეითი სპას საგუშაგო და საწვრთნელი ყაზარმა. წვრთნის ხმალოსნებს (დონე I) და შუბოსნებს (დონე II).",
+      "description": "წვრთნის ფარ-ხმლიან მოლაშქრეებს (Lv1), მეშუბეებს (Lv2) და სამეფო მონასპა ქვეითებს (Lv3).",
       "requiresBuildings": [
         "smithy"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 2,
       "footprintW": 3,
       "footprintH": 3,
       "visualScale": 4.8,
       "maxLevel": 3,
-      "upgradeTimeSec": 14,
+      "upgradeTimeSec": 22,
       "upgradeBaseCost": {
-        "food": 70,
-        "wood": 130,
-        "stone": 110,
-        "iron": 45,
-        "gold": 25,
-        "coal": 20
+        "food": 0,
+        "wood": 500,
+        "stone": 400,
+        "iron": 250,
+        "gold": 0,
+        "coal": 0
       },
       "upgradeCostMultiplier": 1.65,
-      "hpBonusPerLevelPercent": 30,
+      "hpBonusPerLevelPercent": 25,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 520,
+      "requiredTerrain": null,
+      "maxHp": 2000,
       "baseDefense": 10,
-      "buildTimeSec": 30,
+      "buildTimeSec": 22,
       "cost": {
-        "food": 50,
-        "wood": 120,
-        "stone": 80,
-        "iron": 30,
-        "gold": 15,
-        "coal": 10
+        "food": 0,
+        "wood": 400,
+        "stone": 300,
+        "iron": 150,
+        "gold": 0,
+        "coal": 0
       },
       "productionPerCycle": {
         "food": 0,
@@ -892,47 +1408,101 @@ export const RAW_GAME_PARAMETERS = {
       "extractsResources": [],
       "trainsUnits": [
         "swordsman",
-        "spearman"
+        "spearman",
+        "monaspa_infantry"
       ],
-      "requiredTerrain": null,
-      "requirements": []
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — მეშუბეთა ყაზარმა",
+          "description": "ხსნის მეშუბეებს და მძიმე ფარების კვლევას.",
+          "upgradeTimeSec": 22,
+          "cost": {
+            "food": 0,
+            "wood": 500,
+            "stone": 400,
+            "iron": 250,
+            "gold": 0,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — მონასპას გვარდიის ყაზარმა",
+          "description": "ხსნის ტაძრეულ მონასპა ქვეითს (ითხოვს დარბაზი Lv3).",
+          "upgradeTimeSec": 32,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 800,
+            "iron": 500,
+            "gold": 450,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": [
+            {
+              "kind": "building",
+              "buildingId": "samamasakhliso",
+              "minLevel": 3
+            }
+          ]
+        }
+      ]
     },
     "archer_barracks": {
       "id": "archer_barracks",
-      "name": "მშვილდოსნების ყაზარმა",
-      "shortName": "მშვილდოსნების ყაზარმა",
-      "description": "მსროლელთა სასროლეთი და ყაზარმა. წვრთნის მშვილდოსნებს (დონე I) და მეარბალეტეებს (დონე II).",
+      "name": "მოისართა სასროლეთი (მშვილდოსნების ყაზარმა)",
+      "shortName": "სასროლეთი",
+      "description": "წვრთნის მოისრებს (Lv1), მეარბალეტეებს (Lv2) და ყივჩაღ ცხენოსან მოისრებს (Lv3).",
       "requiresBuildings": [
         "smithy"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 2,
       "footprintW": 3,
       "footprintH": 2,
       "visualScale": 4.2,
       "maxLevel": 3,
-      "upgradeTimeSec": 13,
+      "upgradeTimeSec": 20,
       "upgradeBaseCost": {
-        "food": 60,
-        "wood": 140,
-        "stone": 85,
-        "iron": 35,
-        "gold": 25,
-        "coal": 15
+        "food": 0,
+        "wood": 550,
+        "stone": 0,
+        "iron": 300,
+        "gold": 200,
+        "coal": 0
       },
       "upgradeCostMultiplier": 1.6,
-      "hpBonusPerLevelPercent": 28,
+      "hpBonusPerLevelPercent": 25,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 440,
+      "requiredTerrain": null,
+      "maxHp": 1800,
       "baseDefense": 8,
-      "buildTimeSec": 12,
+      "buildTimeSec": 20,
       "cost": {
-        "food": 45,
-        "wood": 130,
-        "stone": 55,
-        "iron": 20,
-        "gold": 15,
-        "coal": 10
+        "food": 0,
+        "wood": 450,
+        "stone": 200,
+        "iron": 100,
+        "gold": 0,
+        "coal": 0
       },
       "productionPerCycle": {
         "food": 0,
@@ -946,47 +1516,101 @@ export const RAW_GAME_PARAMETERS = {
       "extractsResources": [],
       "trainsUnits": [
         "archer",
-        "crossbowman"
+        "crossbowman",
+        "kipchak_horse_archer"
       ],
-      "requiredTerrain": null,
-      "requirements": []
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — მეარბალეტეთა სასროლეთი",
+          "description": "ხსნის მეარბალეტეს და მშვილდის გაძლიერებულ ლარს.",
+          "upgradeTimeSec": 20,
+          "cost": {
+            "food": 0,
+            "wood": 550,
+            "stone": 0,
+            "iron": 300,
+            "gold": 200,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — ყივჩაღ მოისართა ბანაკი",
+          "description": "ხსნის ყივჩაღ ცხენოსან მოისარს (ითხოვს აკადემია Lv2).",
+          "upgradeTimeSec": 30,
+          "cost": {
+            "food": 0,
+            "wood": 700,
+            "stone": 0,
+            "iron": 400,
+            "gold": 500,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": [
+            {
+              "kind": "building",
+              "buildingId": "academy",
+              "minLevel": 2
+            }
+          ]
+        }
+      ]
     },
     "cavalry_barracks": {
       "id": "cavalry_barracks",
-      "name": "მხედრების ყაზარმა",
-      "shortName": "მხედრების ყაზარმა",
-      "description": "საჯინიბო და ცხენოსანთა ყაზარმა. წვრთნის მსუბუქ მხედრებს (დონე I) და აზნაურ მძიმე მხედრებს (დონე II).",
+      "name": "მხედრების ყაზარმა (საჯინიბო)",
+      "shortName": "საჯინიბო",
+      "description": "წვრთნის მსუბუქ მხედრებს (Lv1), აზნაურ მხედრებს (Lv2) და სამეფო მონასპა მხედრებს (Lv3).",
       "requiresBuildings": [
         "smithy"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 2,
       "footprintW": 3,
       "footprintH": 3,
       "visualScale": 4.6,
       "maxLevel": 3,
-      "upgradeTimeSec": 15,
+      "upgradeTimeSec": 24,
       "upgradeBaseCost": {
-        "food": 90,
-        "wood": 140,
-        "stone": 100,
-        "iron": 50,
-        "gold": 40,
-        "coal": 25
+        "food": 600,
+        "wood": 0,
+        "stone": 0,
+        "iron": 400,
+        "gold": 350,
+        "coal": 0
       },
       "upgradeCostMultiplier": 1.65,
-      "hpBonusPerLevelPercent": 30,
+      "hpBonusPerLevelPercent": 25,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 500,
+      "requiredTerrain": null,
+      "maxHp": 2100,
       "baseDefense": 9,
-      "buildTimeSec": 14,
+      "buildTimeSec": 22,
       "cost": {
-        "food": 70,
-        "wood": 135,
-        "stone": 75,
-        "iron": 35,
-        "gold": 25,
-        "coal": 15
+        "food": 0,
+        "wood": 550,
+        "stone": 350,
+        "iron": 0,
+        "gold": 250,
+        "coal": 0
       },
       "productionPerCycle": {
         "food": 0,
@@ -1000,97 +1624,100 @@ export const RAW_GAME_PARAMETERS = {
       "extractsResources": [],
       "trainsUnits": [
         "cavalry",
-        "heavy_cavalry"
+        "heavy_cavalry",
+        "monaspa_cavalry"
       ],
-      "requirements": [],
-      "requiredTerrain": null
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — აზნაურთა საჯინიბო",
+          "description": "ხსნის მძიმე აზნაურ მხედარს.",
+          "upgradeTimeSec": 24,
+          "cost": {
+            "food": 600,
+            "wood": 0,
+            "stone": 0,
+            "iron": 400,
+            "gold": 350,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — სამეფო მონასპას საჯინიბო",
+          "description": "ხსნის მონასპა მხედარსა და ცხენის ჯავშანს (ითხოვს დარბაზი Lv3).",
+          "upgradeTimeSec": 34,
+          "cost": {
+            "food": 900,
+            "wood": 0,
+            "stone": 0,
+            "iron": 600,
+            "gold": 650,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": [
+            {
+              "kind": "building",
+              "buildingId": "samamasakhliso",
+              "minLevel": 3
+            }
+          ]
+        }
+      ]
     },
     "academy": {
       "id": "academy",
-      "name": "სასწავლებელი",
-      "shortName": "სასწავლებელი",
-      "description": "ძველქართული სასწავლებელი და გამოგონებების კერა. ხსნის სამეფო სამხედრო და არქიტექტურულ კვლევებს.",
+      "name": "სასწავლებელი (აკადემია)",
+      "shortName": "აკადემია",
+      "description": "მეცნიერებისა და ტაქტიკის ცენტრი. ხსნის ქვის ხიდებს, სამეფო გზებს, საზარბაზნეს, ბალისტიკას და სამეფო ზარაფხანას.",
       "requiresBuildings": [
         "smithy"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
       "footprintW": 3,
       "footprintH": 3,
       "visualScale": 5.2,
       "maxLevel": 3,
-      "upgradeTimeSec": 16,
+      "upgradeTimeSec": 26,
       "upgradeBaseCost": {
-        "food": 80,
-        "wood": 150,
-        "stone": 140,
-        "iron": 30,
-        "gold": 60,
-        "coal": 20
+        "food": 0,
+        "wood": 0,
+        "stone": 800,
+        "iron": 0,
+        "gold": 600,
+        "coal": 300
       },
       "upgradeCostMultiplier": 1.7,
-      "hpBonusPerLevelPercent": 30,
+      "hpBonusPerLevelPercent": 25,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 540,
-      "baseDefense": 9,
-      "buildTimeSec": 15,
-      "cost": {
-        "food": 60,
-        "wood": 140,
-        "stone": 120,
-        "iron": 20,
-        "gold": 45,
-        "coal": 15
-      },
-      "productionPerCycle": {
-        "food": 0,
-        "wood": 0,
-        "stone": 0,
-        "iron": 0,
-        "gold": 0,
-        "coal": 0
-      },
-      "productionCycleSec": 8,
-      "extractsResources": [],
-      "trainsUnits": [],
       "requiredTerrain": null,
-      "requirements": []
-    },
-    "market": {
-      "id": "market",
-      "name": "ბაზარი",
-      "shortName": "ბაზარი",
-      "description": "აჭარული სავაჭრო ბაზარი. გამოიყენება მხოლოდ რესურსების გაცვლისთვის (დინამიკური სავაჭრო კურსით).",
-      "requiresBuildings": [
-        "warehouse"
-      ],
-      "isDropoff": false,
-      "footprintW": 3,
-      "footprintH": 2,
-      "visualScale": 4.2,
-      "maxLevel": 1,
-      "upgradeTimeSec": 12,
-      "upgradeBaseCost": {
-        "food": 0,
-        "wood": 0,
-        "stone": 0,
-        "iron": 0,
-        "gold": 0,
-        "coal": 0
-      },
-      "upgradeCostMultiplier": 1.55,
-      "hpBonusPerLevelPercent": 0,
-      "populationBonus": 0,
-      "mineOreVisual": null,
-      "maxHp": 760,
-      "baseDefense": 6,
-      "buildTimeSec": 11,
+      "maxHp": 2200,
+      "baseDefense": 9,
+      "buildTimeSec": 24,
       "cost": {
-        "food": 30,
-        "wood": 110,
-        "stone": 55,
-        "iron": 10,
-        "gold": 15,
+        "food": 0,
+        "wood": 500,
+        "stone": 600,
+        "iron": 0,
+        "gold": 400,
         "coal": 0
       },
       "productionPerCycle": {
@@ -1104,47 +1731,93 @@ export const RAW_GAME_PARAMETERS = {
       "productionCycleSec": 8,
       "extractsResources": [],
       "trainsUnits": [],
-      "requirements": [],
-      "upgradeLevels": [],
-      "requiredTerrain": null
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — გელათის სამეფო აკადემია",
+          "description": "ხსნის სამეფო გზას, სამეფო სტრატეგიას და ბალისტიკას.",
+          "upgradeTimeSec": 26,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 800,
+            "iron": 0,
+            "gold": 600,
+            "coal": 300
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — უმაღლესი სამეფო დარბაზი",
+          "description": "ხსნის სამეფო ზარაფხანას (არმიის ოქროს შენახვის ხარჯის -40% შემცირება).",
+          "upgradeTimeSec": 36,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 1200,
+            "iron": 400,
+            "gold": 1000,
+            "coal": 0
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        }
+      ]
     },
     "artillery_foundry": {
       "id": "artillery_foundry",
-      "name": "საზარბაზნე სახელოსნო",
-      "shortName": "საზარბაზნე",
-      "description": "საარტილერიო სამჭედლო და არსენალი. ასხამს ბრინჯაოს ზარბაზნებს და ხსნის საალყო არტილერიისა და დენთის გამოგონებებს.",
+      "name": "საზარბაზნე სახელოსნო (არსენალი)",
+      "shortName": "არსენალი",
+      "description": "ასხამს ბრინჯაოს ზარბაზნებს (Lv1), მრავალლულიან არღანს (Lv2) და საალყო ბომბარდას (Lv3).",
       "requiresBuildings": [
         "smithy",
         "academy"
       ],
+      "requirements": [],
       "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 2,
       "footprintW": 3,
       "footprintH": 3,
       "visualScale": 4.8,
       "maxLevel": 3,
-      "upgradeTimeSec": 18,
+      "upgradeTimeSec": 28,
       "upgradeBaseCost": {
-        "food": 90,
-        "wood": 160,
-        "stone": 150,
-        "iron": 85,
-        "gold": 75,
-        "coal": 65
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 600,
+        "gold": 500,
+        "coal": 600
       },
-      "upgradeCostMultiplier": 1.7,
-      "hpBonusPerLevelPercent": 32,
+      "upgradeCostMultiplier": 1.6,
+      "hpBonusPerLevelPercent": 25,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 680,
+      "requiredTerrain": null,
+      "maxHp": 2400,
       "baseDefense": 11,
-      "buildTimeSec": 17,
+      "buildTimeSec": 26,
       "cost": {
-        "food": 70,
-        "wood": 150,
-        "stone": 130,
-        "iron": 65,
-        "gold": 55,
-        "coal": 45
+        "food": 0,
+        "wood": 700,
+        "stone": 700,
+        "iron": 500,
+        "gold": 400,
+        "coal": 400
       },
       "productionPerCycle": {
         "food": 0,
@@ -1157,20 +1830,71 @@ export const RAW_GAME_PARAMETERS = {
       "productionCycleSec": 10,
       "extractsResources": [],
       "trainsUnits": [
-        "cannon"
+        "cannon",
+        "multi_barrel_organ",
+        "siege_bombard"
       ],
-      "requiredTerrain": null,
-      "requirements": []
+      "upgradeLevels": [
+        {
+          "level": 2,
+          "name": "დონე 2 — მრავალლულიანი არსენალი",
+          "description": "ხსნის მრავალლულიან არღანს და კარტეჩის გასროლას.",
+          "upgradeTimeSec": 28,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 0,
+            "iron": 600,
+            "gold": 500,
+            "coal": 600
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        },
+        {
+          "level": 3,
+          "name": "დონე 3 — საალყო ზარბაზნების სამსხმელო",
+          "description": "ხსნის უმძიმეს საალყო ბომბარდას.",
+          "upgradeTimeSec": 38,
+          "cost": {
+            "food": 0,
+            "wood": 0,
+            "stone": 0,
+            "iron": 900,
+            "gold": 800,
+            "coal": 900
+          },
+          "effects": [
+            {
+              "kind": "hp_percent",
+              "value": 25
+            }
+          ],
+          "requirements": []
+        }
+      ]
     },
     "palisade": {
       "id": "palisade",
       "name": "ხის მესერი",
       "shortName": "მესერი",
-      "description": "მსუბუქი თავდაცვითი ღობე სოფლის საზღვრების დასაცავად. იდგმება ერთმანეთზე მიდებით.",
-      "requiresBuildings": [],
+      "description": "მსუბუქი თავდაცვითი ღობე. იგება დასაწყისი-დასასრული ხაზით, დაბრკოლებების შემოვლით.",
+      "requiresBuildings": [
+        "samamasakhliso"
+      ],
+      "requirements": [],
       "isDropoff": false,
       "isFortification": true,
       "allowAdjacentWall": true,
+      "placementMode": "drag_line_tile",
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
       "footprintW": 1,
       "footprintH": 1,
       "visualScale": 1.9,
@@ -1184,16 +1908,17 @@ export const RAW_GAME_PARAMETERS = {
         "gold": 0,
         "coal": 0
       },
-      "upgradeCostMultiplier": 1.5,
+      "upgradeCostMultiplier": 1,
       "hpBonusPerLevelPercent": 0,
       "populationBonus": 0,
       "mineOreVisual": null,
+      "requiredTerrain": null,
       "maxHp": 350,
       "baseDefense": 6,
-      "buildTimeSec": 4,
+      "buildTimeSec": 3,
       "cost": {
         "food": 0,
-        "wood": 25,
+        "wood": 15,
         "stone": 0,
         "iron": 0,
         "gold": 0,
@@ -1210,21 +1935,24 @@ export const RAW_GAME_PARAMETERS = {
       "productionCycleSec": 10,
       "extractsResources": [],
       "trainsUnits": [],
-      "requiredTerrain": null,
-      "requirements": [],
       "upgradeLevels": []
     },
     "stone_wall": {
       "id": "stone_wall",
-      "name": "ქვის გალავანი",
+      "name": "ციხე-გალავანი (კედელი)",
       "shortName": "გალავანი",
-      "description": "მტკიცე თლილი ქვის კედელი ქონგურებით. ბლოკავს მტრის გავლას და იდგმება ღრეჩოს გარეშე.",
+      "description": "თლილი ქვის კედელი (15 ქვა/უჯრა, 900 HP). იგება დასაწყისი-დასასრული ხაზით დაბრკოლებების შემოვლით.",
       "requiresBuildings": [
-        "samamasakhliso"
+        "warehouse"
       ],
+      "requirements": [],
       "isDropoff": false,
       "isFortification": true,
       "allowAdjacentWall": true,
+      "placementMode": "drag_line_tile",
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
       "footprintW": 1,
       "footprintH": 1,
       "visualScale": 2.3,
@@ -1238,17 +1966,18 @@ export const RAW_GAME_PARAMETERS = {
         "gold": 0,
         "coal": 0
       },
-      "upgradeCostMultiplier": 1.5,
+      "upgradeCostMultiplier": 1,
       "hpBonusPerLevelPercent": 0,
       "populationBonus": 0,
       "mineOreVisual": null,
+      "requiredTerrain": null,
       "maxHp": 900,
       "baseDefense": 14,
-      "buildTimeSec": 7,
+      "buildTimeSec": 5,
       "cost": {
         "food": 0,
-        "wood": 10,
-        "stone": 45,
+        "wood": 0,
+        "stone": 15,
         "iron": 0,
         "gold": 0,
         "coal": 0
@@ -1264,31 +1993,87 @@ export const RAW_GAME_PARAMETERS = {
       "productionCycleSec": 10,
       "extractsResources": [],
       "trainsUnits": [],
-      "requiredTerrain": null,
-      "requirements": [
-        {
-          "kind": "building",
-          "buildingId": "samamasakhliso",
-          "minLevel": 2
-        }
-      ],
       "upgradeLevels": []
     },
-    "gate": {
-      "id": "gate",
-      "name": "სამეფო კარიბჭე",
-      "shortName": "კარიბჭე",
-      "description": "გასახსნელი და დასაკეტი თაღოვანი კარიბჭე გალავანში. ღია მდგომარეობაში ატარებს საკუთარ და მოკავშირე ჯარებს.",
+    "wood_gate": {
+      "id": "wood_gate",
+      "name": "ხის კარიბჭე",
+      "shortName": "ხის კარიბჭე",
+      "description": "სამუჯრიანი (3×1 / 1×3) ხის თაღოვანი კარიბჭე შუაში 1 გზით. იდგმება პირდაპირ მესერზე ან გზაზე; განბლოკილი კარი საკუთარი იუნიტების მიახლოებისას თავისით იღება და იკეტება.",
       "requiresBuildings": [
         "samamasakhliso"
       ],
+      "requirements": [],
       "isDropoff": false,
       "isFortification": true,
       "isGate": true,
       "allowAdjacentWall": true,
-      "footprintW": 1,
+      "placementMode": "single",
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
+      "footprintW": 3,
       "footprintH": 1,
-      "visualScale": 2.5,
+      "visualScale": 5.3,
+      "maxLevel": 1,
+      "upgradeTimeSec": 10,
+      "upgradeBaseCost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "upgradeCostMultiplier": 1,
+      "hpBonusPerLevelPercent": 0,
+      "populationBonus": 0,
+      "mineOreVisual": null,
+      "requiredTerrain": null,
+      "maxHp": 650,
+      "baseDefense": 8,
+      "buildTimeSec": 6,
+      "cost": {
+        "food": 0,
+        "wood": 35,
+        "stone": 10,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionPerCycle": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionCycleSec": 10,
+      "extractsResources": [],
+      "trainsUnits": [],
+      "upgradeLevels": []
+    },
+    "gate": {
+      "id": "gate",
+      "name": "ქვის კარიბჭე",
+      "shortName": "ქვის კარიბჭე",
+      "description": "დიდი ოთხუჯრიანი (4×1 / 1×4) ქვის კარიბჭე შუაში 2-ზოლიანი გზით. იდგმება პირდაპირ გალავანზე ან გზაზე; განბლოკილი კარი საკუთარი იუნიტების მიახლოებისას თავისით იღება და იკეტება.",
+      "requiresBuildings": [
+        "warehouse"
+      ],
+      "requirements": [],
+      "isDropoff": false,
+      "isFortification": true,
+      "isGate": true,
+      "allowAdjacentWall": true,
+      "placementMode": "single",
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
+      "footprintW": 4,
+      "footprintH": 1,
+      "visualScale": 6.2,
       "maxLevel": 1,
       "upgradeTimeSec": 12,
       "upgradeBaseCost": {
@@ -1299,18 +2084,19 @@ export const RAW_GAME_PARAMETERS = {
         "gold": 0,
         "coal": 0
       },
-      "upgradeCostMultiplier": 1.5,
+      "upgradeCostMultiplier": 1,
       "hpBonusPerLevelPercent": 0,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 1100,
-      "baseDefense": 12,
-      "buildTimeSec": 10,
+      "requiredTerrain": null,
+      "maxHp": 1350,
+      "baseDefense": 14,
+      "buildTimeSec": 9,
       "cost": {
         "food": 0,
         "wood": 35,
-        "stone": 60,
-        "iron": 10,
+        "stone": 75,
+        "iron": 15,
         "gold": 0,
         "coal": 0
       },
@@ -1325,57 +2111,54 @@ export const RAW_GAME_PARAMETERS = {
       "productionCycleSec": 10,
       "extractsResources": [],
       "trainsUnits": [],
-      "requiredTerrain": null,
-      "requirements": [
-        {
-          "kind": "building",
-          "buildingId": "samamasakhliso",
-          "minLevel": 2
-        }
-      ],
       "upgradeLevels": []
     },
     "watchtower": {
       "id": "watchtower",
-      "name": "საგუშაგო კოშკი",
+      "name": "სათოფური კოშკი",
       "shortName": "კოშკი",
-      "description": "გამაგრებული თავდაცვითი კოშკი, რომელიც ავტომატურად ესვრის ისრებს მოახლოებულ მტრებს.",
+      "description": "თავდაცვითი კოშკი (მაქს. 12). Lv1: ისრები (შეტევა 22, მანძილი 6.5). Lv2: ზარბაზნის ბირთვები (შეტევა 55, მანძილი 8.0).",
       "requiresBuildings": [
-        "samamasakhliso",
-        "archer_barracks"
+        "warehouse"
       ],
+      "requirements": [],
       "isDropoff": false,
       "isFortification": true,
       "allowAdjacentWall": true,
-      "attackDamage": 18,
+      "placementMode": "single",
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1,
+      "attackDamage": 22,
       "attackRange": 6.5,
-      "attackCooldownSec": 1.5,
-      "footprintW": 2,
-      "footprintH": 2,
-      "visualScale": 4.2,
+      "attackCooldownSec": 1.4,
+      "footprintW": 1,
+      "footprintH": 1,
+      "visualScale": 4.5,
       "maxLevel": 2,
-      "upgradeTimeSec": 14,
+      "upgradeTimeSec": 20,
       "upgradeBaseCost": {
         "food": 0,
-        "wood": 90,
-        "stone": 140,
-        "iron": 30,
-        "gold": 25,
-        "coal": 0
+        "wood": 0,
+        "stone": 300,
+        "iron": 150,
+        "gold": 0,
+        "coal": 150
       },
       "upgradeCostMultiplier": 1.6,
       "hpBonusPerLevelPercent": 35,
       "populationBonus": 0,
       "mineOreVisual": null,
-      "maxHp": 850,
+      "requiredTerrain": null,
+      "maxHp": 1600,
       "baseDefense": 12,
       "buildTimeSec": 14,
       "cost": {
         "food": 0,
-        "wood": 80,
-        "stone": 120,
-        "iron": 15,
-        "gold": 10,
+        "wood": 150,
+        "stone": 250,
+        "iron": 0,
+        "gold": 0,
         "coal": 0
       },
       "productionPerCycle": {
@@ -1389,21 +2172,19 @@ export const RAW_GAME_PARAMETERS = {
       "productionCycleSec": 10,
       "extractsResources": [],
       "trainsUnits": [],
-      "requiredTerrain": null,
-      "requirements": [],
       "upgradeLevels": [
         {
           "level": 2,
-          "name": "გამაგრებული ციხე-კოშკი",
-          "description": "აძლიერებს კოშკის კედლებს (+35% HP, +4 დაცვა).",
-          "upgradeTimeSec": 14,
+          "name": "დონე 2 — საზარბაზნე ციხე-კოშკი",
+          "description": "ისვრის ზარბაზნის ბირთვებს (შეტევა 55, რადიუსი 8.0). ითხოვს ბრინჯაოს ზარბაზნების ჩამოსხმას.",
+          "upgradeTimeSec": 22,
           "cost": {
             "food": 0,
-            "wood": 90,
-            "stone": 140,
-            "iron": 30,
-            "gold": 25,
-            "coal": 0
+            "wood": 0,
+            "stone": 300,
+            "iron": 150,
+            "gold": 0,
+            "coal": 150
           },
           "effects": [
             {
@@ -1411,11 +2192,24 @@ export const RAW_GAME_PARAMETERS = {
               "value": 35
             },
             {
-              "kind": "defense_flat",
-              "value": 4
+              "kind": "tower_attack_flat",
+              "value": 33
+            },
+            {
+              "kind": "tower_range_flat",
+              "value": 1.5
+            },
+            {
+              "kind": "tower_cannonballs",
+              "value": 1
             }
           ],
-          "requirements": []
+          "requirements": [
+            {
+              "kind": "tech",
+              "techId": "tech_bronze_ordnance"
+            }
+          ]
         }
       ]
     }
@@ -1423,22 +2217,26 @@ export const RAW_GAME_PARAMETERS = {
   "units": {
     "worker": {
       "id": "worker",
-      "name": "გლეხი",
-      "description": "სოფლის გლეხი (ქალი ან კაცი). აშენებს შენობებს და აგროვებს ხეს, ქვასა და საჭმელს.",
+      "name": "გლეხი (ქალი/კაცი)",
+      "description": "აგროვებს ხეს, ქვას, საჭმელს; თესავს ფერმას; აშენებს და არემონტებს შენობებს, გზებს, ღობეებსა და ხიდებს.",
       "branch": "civilian",
       "requiredBuildingLevel": 1,
+      "requirements": [],
       "maxHp": 75,
-      "baseAttack": 0.8,
-      "baseDefense": 2,
-      "baseSpeed": 0.5,
-      "attackRange": 0.4,
-      "attackCooldownSec": 1.5,
-      "trainTimeSec": 15,
+      "baseAttack": 4,
+      "baseDefense": 1,
+      "baseSpeed": 1,
+      "attackRange": 1,
+      "attackCooldownSec": 1.4,
+      "trainTimeSec": 8,
       "canBuild": true,
       "gatherCycleSec": 1,
       "carryCapacity": 15,
+      "upkeepPerSec": {
+        "food": 0.05
+      },
       "cost": {
-        "food": 100,
+        "food": 50,
         "wood": 0,
         "stone": 0,
         "iron": 0,
@@ -1448,179 +2246,404 @@ export const RAW_GAME_PARAMETERS = {
     },
     "swordsman": {
       "id": "swordsman",
-      "name": "ხმალოსანი",
+      "name": "ფარ-ხმლიანი მოლაშქრე",
       "description": "ქართველი ქვეითი მეომარი ფარითა და ხმლით. ძლიერია ახლო ბრძოლაში.",
       "branch": "infantry",
       "requiredBuildingLevel": 1,
+      "requirements": [],
       "maxHp": 250,
       "baseAttack": 18,
       "baseDefense": 8,
       "baseSpeed": 1.75,
-      "attackRange": 1.4,
+      "attackRange": 1.1,
       "attackCooldownSec": 1.2,
-      "trainTimeSec": 6,
+      "trainTimeSec": 12,
       "canBuild": false,
       "gatherCycleSec": 0,
       "carryCapacity": 0,
+      "upkeepPerSec": {
+        "food": 0.2
+      },
       "cost": {
-        "food": 250,
-        "wood": 80,
+        "food": 60,
+        "wood": 0,
         "stone": 0,
-        "iron": 25,
-        "gold": 10,
+        "iron": 20,
+        "gold": 0,
         "coal": 0
       }
     },
     "spearman": {
       "id": "spearman",
-      "name": "შუბოსანი",
-      "description": "მძიმე ქვეითი გრძელი შუბითა და ჯაჭვის პერანგით. იხსნება სპას ყაზარმის II დონეზე.",
+      "name": "მეშუბე (შუბოსანი)",
+      "description": "მძიმე ქვეითი გრძელი შუბით (+16 ბონუსი კავალერიის წინააღმდეგ). იხსნება სპას ყაზარმის II დონეზე.",
       "branch": "infantry",
       "requiredBuildingLevel": 2,
-      "maxHp": 170,
+      "requirements": [],
+      "maxHp": 190,
       "baseAttack": 22,
       "baseDefense": 11,
       "baseSpeed": 1.65,
       "attackRange": 1.8,
       "attackCooldownSec": 1.3,
-      "trainTimeSec": 7,
+      "trainTimeSec": 16,
       "canBuild": false,
       "gatherCycleSec": 0,
       "carryCapacity": 0,
+      "vsCavalryAttackAdd": 16,
+      "upkeepPerSec": {
+        "food": 0.2
+      },
       "cost": {
-        "food": 60,
-        "wood": 25,
+        "food": 80,
+        "wood": 0,
         "stone": 0,
-        "iron": 35,
+        "iron": 45,
         "gold": 15,
-        "coal": 15
+        "coal": 0
+      }
+    },
+    "monaspa_infantry": {
+      "id": "monaspa_infantry",
+      "name": "მონასპა (ტაძრეული ქვეითი)",
+      "description": "სამეფო გვარდიის ელიტური ქვეითი უმძიმესი ჯავშნით. ითხოვს სპას ყაზარმას Lv3 და სადროშო დარბაზს Lv3.",
+      "branch": "infantry",
+      "requiredBuildingLevel": 3,
+      "requirements": [
+        {
+          "kind": "building",
+          "buildingId": "samamasakhliso",
+          "minLevel": 3
+        }
+      ],
+      "maxHp": 380,
+      "baseAttack": 32,
+      "baseDefense": 17,
+      "baseSpeed": 1.8,
+      "attackRange": 1.2,
+      "attackCooldownSec": 1.15,
+      "trainTimeSec": 24,
+      "canBuild": false,
+      "gatherCycleSec": 0,
+      "carryCapacity": 0,
+      "upkeepPerSec": {
+        "food": 0.2,
+        "gold": 0.15
+      },
+      "cost": {
+        "food": 120,
+        "wood": 0,
+        "stone": 0,
+        "iron": 90,
+        "gold": 75,
+        "coal": 0
       }
     },
     "archer": {
       "id": "archer",
-      "name": "მშვილდოსანი",
-      "description": "შორსმსროლელი მეომარი. ეფექტურია გორაკებიდან და საყრდენი პოზიციებიდან.",
+      "name": "მოისარი (მშვილდოსანი)",
+      "description": "შორსმსროლელი მოისარი. გორაკიდან (მაღლობიდან) აყენებს 1.25× ზიანს.",
       "branch": "ranged",
       "requiredBuildingLevel": 1,
+      "requirements": [],
       "maxHp": 150,
       "baseAttack": 15,
-      "baseDefense": 4,
+      "baseDefense": 3,
       "baseSpeed": 1.95,
       "attackRange": 4.2,
       "attackCooldownSec": 1.4,
-      "trainTimeSec": 6,
+      "trainTimeSec": 13,
       "canBuild": false,
       "gatherCycleSec": 0,
       "carryCapacity": 0,
+      "highGroundDamageMult": 1.25,
+      "upkeepPerSec": {
+        "food": 0.2
+      },
       "cost": {
-        "food": 150,
-        "wood": 150,
+        "food": 50,
+        "wood": 30,
         "stone": 0,
-        "iron": 5,
-        "gold": 10,
+        "iron": 0,
+        "gold": 0,
         "coal": 0
       }
     },
     "crossbowman": {
       "id": "crossbowman",
       "name": "მეარბალეტე",
-      "description": "მძიმე მსროლელი ჯავშნის გამჭოლი ისრით. იხსნება მშვილდოსნების ყაზარმის II დონეზე.",
+      "description": "მძიმე მსროლელი 50%-იანი ჯავშნის გამჭოლი ისრით. იხსნება სასროლეთის II დონეზე.",
       "branch": "ranged",
       "requiredBuildingLevel": 2,
-      "maxHp": 115,
-      "baseAttack": 23,
-      "baseDefense": 6,
-      "baseSpeed": 1.7,
+      "requirements": [],
+      "maxHp": 125,
+      "baseAttack": 24,
+      "baseDefense": 5,
+      "baseSpeed": 1.75,
       "attackRange": 4.8,
-      "attackCooldownSec": 1.7,
-      "trainTimeSec": 8,
+      "attackCooldownSec": 1.65,
+      "trainTimeSec": 18,
       "canBuild": false,
       "gatherCycleSec": 0,
       "carryCapacity": 0,
+      "armorPiercing": 0.5,
+      "upkeepPerSec": {
+        "food": 0.2
+      },
       "cost": {
-        "food": 55,
-        "wood": 45,
+        "food": 70,
+        "wood": 40,
         "stone": 0,
-        "iron": 25,
-        "gold": 20,
-        "coal": 10
+        "iron": 30,
+        "gold": 0,
+        "coal": 0
+      }
+    },
+    "kipchak_horse_archer": {
+      "id": "kipchak_horse_archer",
+      "name": "ყივჩაღი ცხენოსანი მოისარი",
+      "description": "სწრაფი ცხენოსანი მოისარი მოძრაობაში სროლის უნარით. ითხოვს სასროლეთს Lv3 და აკადემიას Lv2.",
+      "branch": "ranged",
+      "requiredBuildingLevel": 3,
+      "requirements": [
+        {
+          "kind": "building",
+          "buildingId": "academy",
+          "minLevel": 2
+        }
+      ],
+      "maxHp": 270,
+      "baseAttack": 21,
+      "baseDefense": 7,
+      "baseSpeed": 2.75,
+      "attackRange": 4.4,
+      "attackCooldownSec": 1.35,
+      "trainTimeSec": 22,
+      "canBuild": false,
+      "gatherCycleSec": 0,
+      "carryCapacity": 0,
+      "isMounted": true,
+      "fireWhileMoving": true,
+      "upkeepPerSec": {
+        "food": 0.2,
+        "gold": 0.15
+      },
+      "cost": {
+        "food": 150,
+        "wood": 60,
+        "stone": 0,
+        "iron": 0,
+        "gold": 70,
+        "coal": 0
       }
     },
     "cavalry": {
       "id": "cavalry",
-      "name": "მხედარი",
-      "description": "აზნაური კავალერისტი. გამოირჩევა მაღალი სიჩქარითა და ძლიერი შეტევით.",
+      "name": "მსუბუქი მხედარი",
+      "description": "სწრაფი კავალერისტი ფლანგური იერიშებისა და მზვერავი რეიდებისთვის.",
       "branch": "cavalry",
       "requiredBuildingLevel": 1,
+      "requirements": [],
       "maxHp": 350,
       "baseAttack": 24,
       "baseDefense": 9,
       "baseSpeed": 2.8,
-      "attackRange": 1.5,
+      "attackRange": 1.2,
       "attackCooldownSec": 1.1,
-      "trainTimeSec": 8,
+      "trainTimeSec": 18,
       "canBuild": false,
       "gatherCycleSec": 0,
       "carryCapacity": 0,
+      "isMounted": true,
+      "upkeepPerSec": {
+        "food": 0.25
+      },
       "cost": {
-        "food": 500,
-        "wood": 100,
+        "food": 120,
+        "wood": 0,
         "stone": 0,
-        "iron": 150,
-        "gold": 100,
+        "iron": 0,
+        "gold": 40,
         "coal": 0
       }
     },
     "heavy_cavalry": {
       "id": "heavy_cavalry",
       "name": "აზნაური მხედარი",
-      "description": "აბჯროსანი ქართველი აზნაური კავალერისტი. იხსნება მხედრების ყაზარმის II დონეზე.",
+      "description": "აბჯროსანი ქართველი აზნაური კავალერისტი. იხსნება საჯინიბოს II დონეზე.",
       "branch": "cavalry",
       "requiredBuildingLevel": 2,
-      "maxHp": 240,
-      "baseAttack": 32,
-      "baseDefense": 13,
+      "requirements": [],
+      "maxHp": 420,
+      "baseAttack": 34,
+      "baseDefense": 14,
       "baseSpeed": 2.55,
-      "attackRange": 1.6,
+      "attackRange": 1.2,
       "attackCooldownSec": 1.15,
-      "trainTimeSec": 10,
+      "trainTimeSec": 25,
       "canBuild": false,
       "gatherCycleSec": 0,
       "carryCapacity": 0,
+      "isMounted": true,
+      "upkeepPerSec": {
+        "food": 0.25,
+        "gold": 0.15
+      },
       "cost": {
-        "food": 95,
-        "wood": 25,
+        "food": 180,
+        "wood": 0,
         "stone": 0,
-        "iron": 50,
-        "gold": 45,
-        "coal": 25
+        "iron": 80,
+        "gold": 90,
+        "coal": 0
+      }
+    },
+    "monaspa_cavalry": {
+      "id": "monaspa_cavalry",
+      "name": "მონასპა მხედარი (სამეფო გვარდია)",
+      "description": "უმძლავრესი სამეფო მძიმე კავალერია. ითხოვს საჯინიბოს Lv3 და სადროშო დარბაზს Lv3.",
+      "branch": "cavalry",
+      "requiredBuildingLevel": 3,
+      "requirements": [
+        {
+          "kind": "building",
+          "buildingId": "samamasakhliso",
+          "minLevel": 3
+        }
+      ],
+      "maxHp": 540,
+      "baseAttack": 44,
+      "baseDefense": 19,
+      "baseSpeed": 2.65,
+      "attackRange": 1.3,
+      "attackCooldownSec": 1.1,
+      "trainTimeSec": 32,
+      "canBuild": false,
+      "gatherCycleSec": 0,
+      "carryCapacity": 0,
+      "isMounted": true,
+      "upkeepPerSec": {
+        "food": 0.3,
+        "gold": 0.25
+      },
+      "cost": {
+        "food": 250,
+        "wood": 0,
+        "stone": 0,
+        "iron": 120,
+        "gold": 160,
+        "coal": 0
       }
     },
     "cannon": {
       "id": "cannon",
-      "name": "ზარბაზანი",
-      "description": "ბრინჯაოს საალყო ზარბაზანი. ანგრევს კედლებსა და ნაგებობებს შორი მანძილიდან და აზიანებს ახლომდებარე მტრებს.",
+      "name": "ბრინჯაოს საველე ზარბაზანი",
+      "description": "შორი მანძილის საველე არტილერია (9.0 რადიუსი, 1.8 AoE). გასროლა: 3 რკინა, 4 ნახშირი. დაუცველი შესაძლოა მტერმა ჩაიგდოს.",
       "branch": "artillery",
       "requiredBuildingLevel": 1,
+      "requirements": [],
       "maxHp": 220,
-      "baseAttack": 55,
+      "baseAttack": 95,
       "baseDefense": 4,
       "baseSpeed": 0.9,
-      "attackRange": 6.5,
+      "attackRange": 9,
       "attackCooldownSec": 3.4,
-      "trainTimeSec": 16,
+      "trainTimeSec": 35,
       "canBuild": false,
       "gatherCycleSec": 0,
       "carryCapacity": 0,
-      "splashRadius": 1.4,
-      "buildingDamageMultiplier": 2.5,
+      "splashRadius": 1.8,
+      "buildingDamageMultiplier": 1.5,
+      "capturableWhenUnguarded": true,
+      "isHeavyArtillery": true,
+      "upkeepPerSec": {
+        "gold": 0.35
+      },
+      "ammoCostPerShot": {
+        "iron": 3,
+        "coal": 4
+      },
       "cost": {
-        "food": 60,
-        "wood": 120,
+        "food": 0,
+        "wood": 0,
         "stone": 0,
-        "iron": 90,
-        "gold": 75,
-        "coal": 60
+        "iron": 300,
+        "gold": 200,
+        "coal": 250
+      }
+    },
+    "multi_barrel_organ": {
+      "id": "multi_barrel_organ",
+      "name": "მრავალლულიანი არღანი",
+      "description": "მძლავრი ზალპური არტილერია დიდი გაშლის რადიუსით (2.6 AoE). გასროლა: 6 რკინა, 8 ნახშირი. იხსნება არსენალის II დონეზე.",
+      "branch": "artillery",
+      "requiredBuildingLevel": 2,
+      "requirements": [],
+      "maxHp": 200,
+      "baseAttack": 140,
+      "baseDefense": 3,
+      "baseSpeed": 0.85,
+      "attackRange": 7.5,
+      "attackCooldownSec": 3.8,
+      "trainTimeSec": 45,
+      "canBuild": false,
+      "gatherCycleSec": 0,
+      "carryCapacity": 0,
+      "splashRadius": 2.6,
+      "buildingDamageMultiplier": 1.25,
+      "capturableWhenUnguarded": true,
+      "isHeavyArtillery": true,
+      "upkeepPerSec": {
+        "gold": 0.45
+      },
+      "ammoCostPerShot": {
+        "iron": 6,
+        "coal": 8
+      },
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 400,
+        "gold": 350,
+        "coal": 400
+      }
+    },
+    "siege_bombard": {
+      "id": "siege_bombard",
+      "name": "საალყო ბომბარდა",
+      "description": "უმძიმესი საალყო ქვემეხი (11.0 რადიუსი, 2.5× ზიანი შენობებსა და გალავნებზე). გასროლა: 8 რკინა, 10 ნახშირი.",
+      "branch": "artillery",
+      "requiredBuildingLevel": 3,
+      "requirements": [],
+      "maxHp": 260,
+      "baseAttack": 260,
+      "baseDefense": 5,
+      "baseSpeed": 0.7,
+      "attackRange": 11,
+      "attackCooldownSec": 4.6,
+      "trainTimeSec": 55,
+      "canBuild": false,
+      "gatherCycleSec": 0,
+      "carryCapacity": 0,
+      "splashRadius": 2.2,
+      "buildingDamageMultiplier": 2.5,
+      "capturableWhenUnguarded": true,
+      "isHeavyArtillery": true,
+      "upkeepPerSec": {
+        "gold": 0.55
+      },
+      "ammoCostPerShot": {
+        "iron": 8,
+        "coal": 10
+      },
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 500,
+        "gold": 450,
+        "coal": 500
       }
     }
   },
@@ -1631,91 +2654,224 @@ export const RAW_GAME_PARAMETERS = {
       "description": "ზრდის გლეხების ტვირთამწეობას (+10 ერთეული).",
       "buildingModuleId": "warehouse",
       "requiredBuildingLevel": 1,
-      "researchTimeSec": 10,
+      "researchTimeSec": 25,
       "value": 10,
       "effectKind": "carry_capacity_flat",
       "cost": {
-        "food": 40,
-        "wood": 90,
+        "food": 100,
+        "wood": 200,
         "stone": 0,
-        "iron": 15,
-        "gold": 15,
+        "iron": 0,
+        "gold": 0,
         "coal": 0
       },
       "requirements": []
     },
-    "tech_bronze_ordnance": {
-      "id": "tech_bronze_ordnance",
-      "name": "ბრინჯაოს ზარბაზნების ჩამოსხმა",
-      "description": "აძლიერებს საარტილერიო და საბრძოლო შენაერთების შეტევას (+25%).",
-      "buildingModuleId": "artillery_foundry",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 16,
-      "value": 25,
-      "effectKind": "attack_percent",
+    "tech_stonemasonry": {
+      "id": "tech_stonemasonry",
+      "name": "ქვისმთლელთა გილდია",
+      "description": "ზრდის გლეხების მიერ ქვის მოპოვების სიჩქარეს (+35%).",
+      "buildingModuleId": "warehouse",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 35,
+      "value": 35,
+      "effectKind": "stone_gather_percent",
       "cost": {
-        "food": 70,
-        "wood": 80,
-        "stone": 60,
-        "iron": 85,
-        "gold": 75,
-        "coal": 70
-      },
-      "requirements": []
-    },
-    "tech_steel_forging": {
-      "id": "tech_steel_forging",
-      "name": "ფოლადის წრთობა",
-      "description": "ზრდის ყველა საბრძოლო იუნიტის შეტევას.",
-      "buildingModuleId": "smithy",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
-      "value": 20,
-      "effectKind": "attack_percent",
-      "cost": {
-        "food": 40,
+        "food": 300,
         "wood": 0,
         "stone": 0,
-        "iron": 45,
-        "gold": 25,
-        "coal": 35
-      },
-      "requirements": []
-    },
-    "tech_royal_tactics": {
-      "id": "tech_royal_tactics",
-      "name": "სამეფო სტრატეგია",
-      "description": "ზრდის ყველა რესურსის შეგროვების სიჩქარეს.",
-      "buildingModuleId": "academy",
-      "requiredBuildingLevel": 2,
-      "researchTimeSec": 16,
-      "value": 20,
-      "effectKind": "gather_speed_percent",
-      "cost": {
-        "food": 90,
-        "wood": 90,
-        "stone": 60,
-        "iron": 35,
-        "gold": 75,
-        "coal": 25
+        "iron": 150,
+        "gold": 0,
+        "coal": 0
       },
       "requirements": []
     },
     "tech_iron_plow": {
       "id": "tech_iron_plow",
       "name": "რკინის გუთანი",
-      "description": "აჩქარებს ფერმიდან საჭმლის მოსავლის აღებას.",
+      "description": "აჩქარებს ფერმიდან საჭმლის მოსავლის აღებას (+25%).",
       "buildingModuleId": "farm",
       "requiredBuildingLevel": 1,
-      "researchTimeSec": 10,
+      "researchTimeSec": 30,
       "value": 25,
       "effectKind": "farm_gather_percent",
       "cost": {
-        "food": 50,
-        "wood": 60,
+        "food": 0,
+        "wood": 220,
         "stone": 0,
-        "iron": 25,
-        "gold": 10,
+        "iron": 120,
+        "gold": 0,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_irrigation_channels": {
+      "id": "tech_irrigation_channels",
+      "name": "სარწყავი არხები",
+      "description": "მნიშვნელოვნად ზრდის საჭმლის მოპოვების სიჩქარეს (+35%).",
+      "buildingModuleId": "farm",
+      "requiredBuildingLevel": 3,
+      "researchTimeSec": 45,
+      "value": 35,
+      "effectKind": "farm_gather_percent",
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 450,
+        "iron": 0,
+        "gold": 250,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_steel_forging": {
+      "id": "tech_steel_forging",
+      "name": "ფოლადის წრთობა",
+      "description": "ზრდის ყველა ხელჩართული და კავალერიის იუნიტის შეტევას (+20%).",
+      "buildingModuleId": "smithy",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 35,
+      "value": 20,
+      "effectKind": "melee_cavalry_attack_percent",
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 300,
+        "gold": 0,
+        "coal": 200
+      },
+      "requirements": []
+    },
+    "tech_deep_shafts": {
+      "id": "tech_deep_shafts",
+      "name": "ღრმა შახტის გამაგრება",
+      "description": "ზრდის ყველა მაღაროს მოპოვების სიჩქარეს (+25%).",
+      "buildingModuleId": "smithy",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 40,
+      "value": 25,
+      "effectKind": "mine_output_percent",
+      "cost": {
+        "food": 0,
+        "wood": 400,
+        "stone": 0,
+        "iron": 250,
+        "gold": 0,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_chainmail_armor": {
+      "id": "tech_chainmail_armor",
+      "name": "ჯაჭვის პერანგის გამოჭედვა",
+      "description": "ზრდის ყველა ბიოლოგიური საბრძოლო იუნიტის დაცვას (+20%).",
+      "buildingModuleId": "smithy",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 45,
+      "value": 20,
+      "effectKind": "defense_percent",
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 400,
+        "gold": 0,
+        "coal": 300
+      },
+      "requirements": []
+    },
+    "tech_damascus_steel": {
+      "id": "tech_damascus_steel",
+      "name": "ბულატის (დამასკური) ფოლადი",
+      "description": "ზრდის ყველა ხელჩართული და კავალერიის იუნიტის შეტევას (+25%).",
+      "buildingModuleId": "smithy",
+      "requiredBuildingLevel": 3,
+      "researchTimeSec": 60,
+      "value": 25,
+      "effectKind": "melee_cavalry_attack_percent",
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 750,
+        "gold": 450,
+        "coal": 600
+      },
+      "requirements": []
+    },
+    "tech_infantry_drill": {
+      "id": "tech_infantry_drill",
+      "name": "სპას საბრძოლო წყობა",
+      "description": "აძლიერებს ქვეითი სპას შეტევას (+18%).",
+      "buildingModuleId": "infantry_barracks",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 30,
+      "value": 18,
+      "effectKind": "infantry_attack_percent",
+      "cost": {
+        "food": 300,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 200,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_heavy_shields": {
+      "id": "tech_heavy_shields",
+      "name": "მძიმე ფარები",
+      "description": "აძლევს ქვეითებს +5 დამატებით დაცვას ისრებისა და მსროლელების წინააღმდეგ.",
+      "buildingModuleId": "infantry_barracks",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 40,
+      "value": 5,
+      "effectKind": "infantry_ranged_defense_flat",
+      "cost": {
+        "food": 0,
+        "wood": 350,
+        "stone": 0,
+        "iron": 250,
+        "gold": 0,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_fletching": {
+      "id": "tech_fletching",
+      "name": "ფოლადის ისრისპირები",
+      "description": "ზრდის მშვილდოსნების, მეარბალეტეებისა და ცხენოსანი მოისრების შეტევას (+18%).",
+      "buildingModuleId": "archer_barracks",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 30,
+      "value": 18,
+      "effectKind": "ranged_attack_percent",
+      "cost": {
+        "food": 0,
+        "wood": 250,
+        "stone": 0,
+        "iron": 200,
+        "gold": 0,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_extended_bow_range": {
+      "id": "tech_extended_bow_range",
+      "name": "მშვილდის გაძლიერებული ლარი",
+      "description": "ზრდის ყველა მსროლელი იუნიტის სროლის მანძილს (+0.8 უჯრა).",
+      "buildingModuleId": "archer_barracks",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 40,
+      "value": 0.8,
+      "effectKind": "ranged_range_flat",
+      "cost": {
+        "food": 0,
+        "wood": 350,
+        "stone": 0,
+        "iron": 0,
+        "gold": 250,
         "coal": 0
       },
       "requirements": []
@@ -1723,133 +2879,190 @@ export const RAW_GAME_PARAMETERS = {
     "tech_stirrups": {
       "id": "tech_stirrups",
       "name": "რკინის უზანგი",
-      "description": "ზრდის მხედრების გადაადგილების სიჩქარეს.",
+      "description": "ზრდის მხედრების გადაადგილების სიჩქარეს (+15%).",
       "buildingModuleId": "cavalry_barracks",
       "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
+      "researchTimeSec": 30,
       "value": 15,
       "effectKind": "cavalry_speed_percent",
       "cost": {
-        "food": 70,
-        "wood": 30,
+        "food": 300,
+        "wood": 0,
         "stone": 0,
-        "iron": 35,
-        "gold": 35,
-        "coal": 15
+        "iron": 200,
+        "gold": 0,
+        "coal": 0
       },
       "requirements": []
     },
-    "tech_infantry_drill": {
-      "id": "tech_infantry_drill",
-      "name": "სპას საბრძოლო წყობა",
-      "description": "აძლიერებს ქვეითი სპას შეტევას.",
-      "buildingModuleId": "infantry_barracks",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
-      "value": 18,
-      "effectKind": "infantry_attack_percent",
-      "cost": {
-        "food": 60,
-        "wood": 20,
-        "stone": 0,
-        "iron": 35,
-        "gold": 30,
-        "coal": 10
-      },
-      "requirements": []
-    },
-    "tech_fletching": {
-      "id": "tech_fletching",
-      "name": "ფოლადის ისრისპირები",
-      "description": "ზრდის მშვილდოსნებისა და მეარბალეტეების შეტევას.",
-      "buildingModuleId": "archer_barracks",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
-      "value": 18,
-      "effectKind": "ranged_attack_percent",
-      "cost": {
-        "food": 50,
-        "wood": 70,
-        "stone": 0,
-        "iron": 30,
-        "gold": 25,
-        "coal": 10
-      },
-      "requirements": []
-    },
-    "tech_deep_shafts": {
-      "id": "tech_deep_shafts",
-      "name": "ღრმა შახტის გამაგრება",
-      "description": "ზრდის ყველა მაღაროს მოპოვების სიჩქარეს.",
-      "buildingModuleId": "smithy",
-      "requiredBuildingLevel": 1,
-      "researchTimeSec": 12,
+    "tech_horse_barding": {
+      "id": "tech_horse_barding",
+      "name": "ცხენის ჯავშანი (ბარდი)",
+      "description": "ზრდის ყველა მხედრის სიცოცხლეს (+25% HP).",
+      "buildingModuleId": "cavalry_barracks",
+      "requiredBuildingLevel": 3,
+      "researchTimeSec": 50,
       "value": 25,
-      "effectKind": "mine_output_percent",
+      "effectKind": "cavalry_hp_percent",
       "cost": {
-        "food": 30,
-        "wood": 100,
-        "stone": 40,
-        "iron": 30,
-        "gold": 20,
-        "coal": 20
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 600,
+        "gold": 500,
+        "coal": 0
       },
       "requirements": []
     },
     "tech_architecture": {
       "id": "tech_architecture",
       "name": "ქართული ხუროთმოძღვრება",
-      "description": "აჩქარებს ყველა შენობის მშენებლობას.",
+      "description": "აჩქარებს ყველა შენობის მშენებლობას და შეკეთებას (+25%).",
       "buildingModuleId": "academy",
       "requiredBuildingLevel": 1,
-      "researchTimeSec": 14,
+      "researchTimeSec": 40,
       "value": 25,
       "effectKind": "build_speed_percent",
       "cost": {
-        "food": 60,
-        "wood": 110,
-        "stone": 90,
-        "iron": 20,
-        "gold": 45,
-        "coal": 15
-      },
-      "requirements": []
-    },
-    "tech_chainmail_armor": {
-      "id": "tech_chainmail_armor",
-      "name": "ჯაჭვის პერანგის გამოჭედვა",
-      "description": "ზრდის ყველა იუნიტის თავდაცვას.",
-      "buildingModuleId": "smithy",
-      "requiredBuildingLevel": 2,
-      "researchTimeSec": 14,
-      "value": 20,
-      "effectKind": "defense_percent",
-      "cost": {
-        "food": 50,
+        "food": 0,
         "wood": 0,
-        "stone": 0,
-        "iron": 60,
-        "gold": 35,
-        "coal": 45
+        "stone": 400,
+        "iron": 0,
+        "gold": 300,
+        "coal": 0
       },
       "requirements": []
     },
     "tech_stone_bridges": {
       "id": "tech_stone_bridges",
       "name": "ქვის ხიდების არქიტექტურა",
-      "description": "ხსნის მრავალთაღიანი ქვის ხიდების აშენებას და ხის ხიდების ქვაზე გადაყვანას.",
+      "description": "ხსნის ქვის მრავალთაღიანი ხიდის აშენებას და ხის ხიდების ქვაზე გადაყვანას.",
       "buildingModuleId": "academy",
       "requiredBuildingLevel": 1,
-      "researchTimeSec": 15,
+      "researchTimeSec": 40,
       "value": 1,
       "effectKind": "stone_bridges",
       "cost": {
-        "food": 40,
-        "wood": 60,
-        "stone": 120,
-        "iron": 20,
-        "gold": 80,
-        "coal": 10
+        "food": 0,
+        "wood": 200,
+        "stone": 500,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_royal_roads": {
+      "id": "tech_royal_roads",
+      "name": "სამეფო საფოსტო გზების მოწყობა",
+      "description": "ხსნის სამეფო გზის მშენებლობას (+80% გადაადგილების სიჩქარე).",
+      "buildingModuleId": "academy",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 45,
+      "value": 1,
+      "effectKind": "royal_roads",
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 600,
+        "iron": 0,
+        "gold": 450,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_royal_tactics": {
+      "id": "tech_royal_tactics",
+      "name": "სამეფო სტრატეგია (ამირსპასალარის რეფორმა)",
+      "description": "ზრდის გლეხების მიერ ყველა რესურსის მოპოვების სიჩქარეს (+20%).",
+      "buildingModuleId": "academy",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 55,
+      "value": 20,
+      "effectKind": "gather_speed_percent",
+      "cost": {
+        "food": 600,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 600,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_ballistics_gunpowder": {
+      "id": "tech_ballistics_gunpowder",
+      "name": "დენთისა და ბალისტიკის ფორმულა",
+      "description": "ამცირებს ყველა არტილერიის გადატენის დროს (-25%).",
+      "buildingModuleId": "academy",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 50,
+      "value": 25,
+      "effectKind": "artillery_reload_percent",
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 500,
+        "coal": 500
+      },
+      "requirements": []
+    },
+    "tech_royal_mint": {
+      "id": "tech_royal_mint",
+      "name": "სამეფო ზარაფხანა",
+      "description": "ამცირებს არმიის ოქროს შენახვის ხარჯს (-40%).",
+      "buildingModuleId": "academy",
+      "requiredBuildingLevel": 3,
+      "researchTimeSec": 65,
+      "value": 40,
+      "effectKind": "gold_upkeep_reduction_percent",
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 500,
+        "iron": 0,
+        "gold": 1000,
+        "coal": 0
+      },
+      "requirements": []
+    },
+    "tech_bronze_ordnance": {
+      "id": "tech_bronze_ordnance",
+      "name": "ბრინჯაოს ზარბაზნების ჩამოსხმა",
+      "description": "აძლიერებს არტილერიის შეტევას (+25%) და ხსნის სათოფური კოშკის II დონეს (ზარბაზნის ბირთვები).",
+      "buildingModuleId": "artillery_foundry",
+      "requiredBuildingLevel": 1,
+      "researchTimeSec": 45,
+      "value": 25,
+      "effectKind": "artillery_attack_percent",
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 400,
+        "gold": 0,
+        "coal": 400
+      },
+      "requirements": []
+    },
+    "tech_grapeshot_canister": {
+      "id": "tech_grapeshot_canister",
+      "name": "კარტეჩის (ფინდიხის) გასროლა",
+      "description": "ზრდის არტილერიის ახლო მანძილის AoE გაშლას (+60%, ანუ 1.6×).",
+      "buildingModuleId": "artillery_foundry",
+      "requiredBuildingLevel": 2,
+      "researchTimeSec": 55,
+      "value": 60,
+      "effectKind": "artillery_close_aoe_percent",
+      "cost": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 600,
+        "gold": 400,
+        "coal": 600
       },
       "requirements": []
     }
@@ -1859,14 +3072,19 @@ export const RAW_GAME_PARAMETERS = {
     "smithyDefenseBonusPercent": 0,
     "smithyMaxStacks": 0,
     "extraWorkerBuildSpeedPercent": 45,
-    "mineOnDepositBonusPercent": 60,
+    "mineOnDepositBonusPercent": 0,
     "mineOutputBonusPerLevelPercent": 50,
-    "farmAdjacentHallBonusPercent": 20,
+    "farmAdjacentHallBonusPercent": 0,
     "defenseMitigationPercentPerPoint": 3,
     "maxDefenseMitigationPercent": 65,
     "minimumDamage": 2,
-    "bulkBuildingCostIncreasePercent": 150,
-    "gatherVillageBonusPercent": 15
+    "bulkBuildingCostIncreasePercent": 0,
+    "gatherVillageBonusPercent": 0,
+    "demolishRefundRatio": 0.5,
+    "starvationHpLossPerSec": 5,
+    "bankruptcyAttackPenalty": 0.5,
+    "marketBaseFeePercent": 20,
+    "marketPriceShiftPer100": 0.05
   },
   "factions": {
     "playerHouseColors": [

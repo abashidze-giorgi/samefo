@@ -875,7 +875,20 @@ export const UniversalBuildingUpgradeIcon: React.FC<BuildingUpgradeIconProps> = 
           </g>
         )}
 
-        {/* 16. GATE */}
+        {/* 15b. WOODEN GATE */}
+        {buildingId === 'wood_gate' && (
+          <g>
+            <rect x="8" y="18" width="8" height="22" fill={`url(#${uid}-wood)`} stroke="#3B210E" strokeWidth="1.1" />
+            <rect x="32" y="18" width="8" height="22" fill={`url(#${uid}-wood)`} stroke="#3B210E" strokeWidth="1.1" />
+            <polygon points="6,19 24,10 42,19" fill={`url(#${uid}-wood)`} stroke="#3B210E" strokeWidth="1.2" />
+            <path d="M16 19 H32 V27 C32 21.5 16 21.5 16 27 Z" fill="#8C5A2B" stroke="#3B210E" strokeWidth="1" />
+            <path d="M17 40 V28 C17 22.5 31 22.5 31 28 V40 Z" fill="#6E411C" stroke="#2D1708" strokeWidth="1.2" />
+            <line x1="24" y1="24" x2="24" y2="40" stroke="#2D1708" strokeWidth="1.2" />
+            <path d="M18 30 H30 M18 35 H30" stroke="#A67C52" strokeWidth="1.2" />
+          </g>
+        )}
+
+        {/* 16. STONE GATE */}
         {buildingId === 'gate' && (
           <g>
             <rect x="8" y="17" width="8" height="23" fill={`url(#${uid}-stone)`} stroke="#1E293B" strokeWidth="1.1" />
@@ -914,6 +927,7 @@ export const UniversalBuildingUpgradeIcon: React.FC<BuildingUpgradeIconProps> = 
           'academy',
           'artillery_foundry',
           'palisade',
+          'wood_gate',
           'stone_wall',
           'gate',
           'watchtower',
@@ -997,6 +1011,61 @@ export const UniversalModuleEmblemIcon: React.FC<{
           />
           <circle cx="29" cy="33" r="6.5" fill="#1D1610" stroke="#C4864B" strokeWidth="2.2" />
           <circle cx="29" cy="33" r="2" fill={`url(#${uid}-gold)`} />
+        </IconFrame>
+      </svg>
+    );
+  }
+
+  if (moduleId === 'multi_barrel_organ') {
+    return (
+      <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+        <IconFrame uid={uid} tone="crimson">
+          <g transform="rotate(-10 24 22)">
+            {[13, 16.5, 20, 23.5].map((yy) => (
+              <rect
+                key={yy}
+                x="11"
+                y={yy}
+                width="24"
+                height="2.6"
+                rx="1"
+                fill={`url(#${uid}-gold)`}
+                stroke="#5A3C12"
+                strokeWidth="0.7"
+              />
+            ))}
+            <rect x="20" y="12" width="4" height="15" rx="1" fill={`url(#${uid}-wood)`} stroke="#3A200E" strokeWidth="1" />
+          </g>
+          <path d="M11 33 L28 28 L31 32 L14 37 Z" fill={`url(#${uid}-wood)`} stroke="#3A200E" strokeWidth="1.2" />
+          <circle cx="29" cy="34" r="6" fill="#1D1610" stroke="#C4864B" strokeWidth="2.1" />
+          <circle cx="29" cy="34" r="1.8" fill={`url(#${uid}-gold)`} />
+        </IconFrame>
+      </svg>
+    );
+  }
+
+  if (moduleId === 'siege_bombard') {
+    return (
+      <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+        <IconFrame uid={uid} tone="crimson">
+          <g transform="rotate(-18 24 22)">
+            <rect
+              x="9"
+              y="14"
+              width="28"
+              height="12.5"
+              rx="3.2"
+              fill={`url(#${uid}-steel)`}
+              stroke="#1E293B"
+              strokeWidth="1.4"
+            />
+            <rect x="15" y="13.5" width="3" height="13.5" fill="#94A3B8" />
+            <rect x="24" y="13.5" width="3" height="13.5" fill="#94A3B8" />
+            <rect x="34.5" y="12.5" width="4.5" height="15.5" rx="1.4" fill="#CBD5E1" stroke="#334155" strokeWidth="1.1" />
+          </g>
+          <rect x="10" y="31" width="28" height="6.5" rx="2" fill={`url(#${uid}-wood)`} stroke="#3A200E" strokeWidth="1.3" />
+          <circle cx="17" cy="37.5" r="4" fill="#1D1610" stroke="#94A3B8" strokeWidth="1.8" />
+          <circle cx="31" cy="37.5" r="4" fill="#1D1610" stroke="#94A3B8" strokeWidth="1.8" />
         </IconFrame>
       </svg>
     );

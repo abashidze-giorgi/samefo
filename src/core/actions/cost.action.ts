@@ -60,14 +60,40 @@ export const bulkBuildingScalingCostCalculator: CalculatorModule<
   label: 'მრავალი შენობის მასშტაბირება',
   order: 20,
   compute: (ctx, current) => {
-    const pctPerExtra = ctx.params.modifiers.bulkBuildingCostIncreasePercent;
     const bParams = EntityRegistry.getBuilding(ctx.moduleId)?.getParams(ctx.params);
     if (
       ctx.entityType !== 'building' ||
       bParams?.isFortification ||
-      ctx.existingSameTypeCount <= 0 ||
-      pctPerExtra <= 0
+      ctx.existingSameTypeCount <= 0
     ) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+
+    const perExistingMult = bParams?.costMultiplierPerExisting;
+    if (typeof perExistingMult === 'number' && Number.isFinite(perExistingMult)) {
+      if (perExistingMult <= 1) {
+        return { value: current, delta: 0, skipIfZero: true };
+      }
+      const scaleFactor = Math.pow(perExistingMult, ctx.existingSameTypeCount);
+      const next = { ...current };
+      let addedTotal = 0;
+      for (const id of RESOURCE_IDS) {
+        if (next[id] > 0) {
+          const scaled = Math.round(next[id] * scaleFactor);
+          addedTotal += scaled - next[id];
+          next[id] = scaled;
+        }
+      }
+      return {
+        value: next,
+        delta: addedTotal,
+        reason: `უკვე აშენებულია ${ctx.existingSameTypeCount} (×${scaleFactor.toFixed(2)})`,
+        skipIfZero: true,
+      };
+    }
+
+    const pctPerExtra = ctx.params.modifiers.bulkBuildingCostIncreasePercent;
+    if (pctPerExtra <= 0) {
       return { value: current, delta: 0, skipIfZero: true };
     }
     const totalPct = ctx.existingSameTypeCount * pctPerExtra;

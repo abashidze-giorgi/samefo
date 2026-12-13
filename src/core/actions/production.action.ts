@@ -42,12 +42,16 @@ export const baseProductionCalculator: CalculatorModule<
     let total = 0;
 
     if (bParams?.extractsResources && bParams.extractsResources.length > 0) {
-      const cycleSec = Math.max(1, bParams.productionCycleSec);
+      const cycleSec = Math.max(0.5, bParams.productionCycleSec || 1);
       const rateParts: string[] = [];
       for (const id of bParams.extractsResources) {
         const resParam = ctx.params.resources[id];
-        const speed = Math.max(0, Number(resParam?.gatherSpeedPerSec ?? 0));
-        const amt = speed > 0 ? Math.max(1, Math.round(speed * cycleSec)) : 0;
+        const explicitPerCycle = Number(bParams.productionPerCycle?.[id] ?? 0);
+        const speed =
+          explicitPerCycle > 0
+            ? explicitPerCycle / cycleSec
+            : Math.max(0, Number(resParam?.gatherSpeedPerSec ?? 0));
+        const amt = explicitPerCycle > 0 ? explicitPerCycle : Number((speed * cycleSec).toFixed(2));
         bundle[id] = amt;
         total += amt;
         if (speed > 0 && resParam) {
@@ -101,14 +105,14 @@ export const mineLevelUpgradeBonusCalculator: CalculatorModule<
     let added = 0;
     for (const id of RESOURCE_IDS) {
       if (next[id] > 0) {
-        const extra = Math.max(1, Math.round((next[id] * totalPct) / 100));
-        next[id] += extra;
+        const extra = Number(((next[id] * totalPct) / 100).toFixed(2));
+        next[id] = Number((next[id] + extra).toFixed(2));
         added += extra;
       }
     }
     return {
       value: next,
-      delta: added,
+      delta: Number(added.toFixed(2)),
       reason: `შენობის დონე ${lvl} (+${totalPct}%)`,
       skipIfZero: true,
     };
