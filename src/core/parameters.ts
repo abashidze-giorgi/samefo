@@ -705,10 +705,32 @@ export function getFootprintCells(
   return cells;
 }
 
+export function getEntityFootprintCells(
+  cx: number,
+  cy: number,
+  bParams: BuildingParam | undefined,
+  orientation?: GateOrientation,
+): Array<{ x: number; y: number }> {
+  if (bParams?.isGate && (orientation === 'horiz' || orientation === 'vert')) {
+    const span = Math.max(2, Math.round(bParams.footprintW ?? 3));
+    const minOff = -Math.floor((span - 1) / 2);
+    const stepX = 1;
+    const stepY = orientation === 'horiz' ? -1 : 1;
+    const cells: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < span; i++) {
+      const k = minOff + i;
+      cells.push({ x: cx + k * stepX, y: cy + k * stepY });
+    }
+    return cells;
+  }
+  const fp = getBuildingFootprint(bParams, orientation);
+  return getFootprintCells(cx, cy, fp.w, fp.h);
+}
+
 /**
- * Automatically chooses gate orientation ('ew' along gx, 'ns' along gy)
+ * Automatically chooses gate orientation ('ew', 'ns', 'horiz' SW-NE, or 'vert' NW-SE)
  * for any gate width (3×1 wooden gate OR 4×1 stone gate) by inspecting
- * walls underneath the footprint AND walls at both outer attachment ends.
+ * walls underneath the candidate span AND walls at both outer attachment ends.
  */
 export function resolveAutoGateOrientation(
   gx: number,
@@ -722,47 +744,74 @@ export function resolveAutoGateOrientation(
     if (ent.entityType !== 'building') continue;
     const bp = params.buildings[ent.moduleId];
     if (!bp?.allowAdjacentWall) continue;
-    const fp = getBuildingFootprint(bp, ent.orientation);
-    for (const c of getFootprintCells(Math.round(ent.x), Math.round(ent.y), fp.w, fp.h)) {
+    for (const c of getEntityFootprintCells(Math.round(ent.x), Math.round(ent.y), bp, ent.orientation)) {
       wallSet.add(`${c.x},${c.y}`);
     }
   }
 
   const span = Math.max(2, Math.round(footprintW));
-  const ewMinX = gx - Math.floor((span - 1) / 2);
-  const ewMaxX = ewMinX + span - 1;
-  const nsMinY = gy - Math.floor((span - 1) / 2);
-  const nsMaxY = nsMinY + span - 1;
+  const minOff = -Math.floor((span - 1) / 2);
+  const maxOff = minOff + span - 1;
 
-  let ewScore = 0;
-  let nsScore = 0;
+  const candidates: Array<{ orient: GateOrientation; stepX: number; stepY: number }> = [
+    { orient: 'ew', stepX: 1, stepY: 0 },
+    { orient: 'ns', stepX: 0, stepY: 1 },
+    { orient: 'horiz', stepX: 1, stepY: -1 },
+    { orient: 'vert', stepX: 1, stepY: 1 },
+  ];
 
-  // Walls directly along the gate span strongly indicate the exact wall run
-  for (let x = ewMinX; x <= ewMaxX; x++) {
-    if (x !== gx && wallSet.has(`${x},${gy}`)) ewScore += 4;
+  let bestOrient: GateOrientation = 'ew';
+  let bestScore = -1;
+
+  for (const cand of candidates) {
+    let score = 0;
+    for (let k = minOff; k <= maxOff; k++) {
+      if (k === 0) continue;
+      if (wallSet.has(`${gx + k * cand.stepX},${gy + k * cand.stepY}`)) {
+        score += 4;
+      }
+    }
+    // Outer attachment ends directly collinear with the wall run
+    const endBeforeX = gx + (minOff - 1) * cand.stepX;
+    const endBeforeY = gy + (minOff - 1) * cand.stepY;
+    const endAfterX = gx + (maxOff + 1) * cand.stepX;
+    const endAfterY = gy + (maxOff + 1) * cand.stepY;
+    if (wallSet.has(`${endBeforeX},${endBeforeY}`)) score += 3;
+    if (wallSet.has(`${endAfterX},${endAfterY}`)) score += 3;
+
+    // Secondary corner turn cues beside outer ends
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        if (ox === 0 && oy === 0) continue;
+        if (wallSet.has(`${endBeforeX + ox},${endBeforeY + oy}`)) {
+          score += 0.5;
+          break;
+        }
+      }
+    }
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        if (ox === 0 && oy === 0) continue;
+        if (wallSet.has(`${endAfterX + ox},${endAfterY + oy}`)) {
+          score += 0.5;
+          break;
+        }
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestOrient = cand.orient;
+    }
   }
-  for (let y = nsMinY; y <= nsMaxY; y++) {
-    if (y !== gy && wallSet.has(`${gx},${y}`)) nsScore += 4;
-  }
 
-  // Outer attachment ends
-  if (wallSet.has(`${ewMinX - 1},${gy}`)) ewScore += 3;
-  if (wallSet.has(`${ewMaxX + 1},${gy}`)) ewScore += 3;
-  if (wallSet.has(`${ewMinX - 1},${gy - 1}`) || wallSet.has(`${ewMinX - 1},${gy + 1}`)) ewScore += 1;
-  if (wallSet.has(`${ewMaxX + 1},${gy - 1}`) || wallSet.has(`${ewMaxX + 1},${gy + 1}`)) ewScore += 1;
-
-  if (wallSet.has(`${gx},${nsMinY - 1}`)) nsScore += 3;
-  if (wallSet.has(`${gx},${nsMaxY + 1}`)) nsScore += 3;
-  if (wallSet.has(`${gx - 1},${nsMinY - 1}`) || wallSet.has(`${gx + 1},${nsMinY - 1}`)) nsScore += 1;
-  if (wallSet.has(`${gx - 1},${nsMaxY + 1}`) || wallSet.has(`${gx + 1},${nsMaxY + 1}`)) nsScore += 1;
-
-  return nsScore > ewScore ? 'ns' : 'ew';
+  return bestScore > 0 ? bestOrient : 'ew';
 }
 
 /**
  * Returns a gate's footprint tiles, center archway tiles (1 lane for 3×1 wood gate,
  * 2 parallel lanes for 4×1 stone gate), outer solid pier tiles, and the corresponding
- * entrance road tiles on BOTH sides of the archway.
+ * entrance road tiles on BOTH sides of the archway across all 4 gate orientations.
  */
 export function getGateEntranceRoadCells(
   gx: number,
@@ -777,6 +826,41 @@ export function getGateEntranceRoadCells(
   pierTiles: Array<{ x: number; y: number }>;
   entrances: Array<{ x: number; y: number }>;
 } {
+  if (orientation === 'horiz' || orientation === 'vert') {
+    const span = Math.max(2, Math.round(footprintW));
+    const minOff = -Math.floor((span - 1) / 2);
+    const stepX = 1;
+    const stepY = orientation === 'horiz' ? -1 : 1;
+    // Perpendicular road passage vectors:
+    // 'horiz' wall (dx=+1, dy=-1) is crossed along (-1,-1) <-> (+1,+1) (up/down on screen)
+    // 'vert' wall (dx=+1, dy=+1) is crossed along (-1,+1) <-> (+1,-1) (left/right on screen)
+    const passX = orientation === 'horiz' ? 1 : 1;
+    const passY = orientation === 'horiz' ? 1 : -1;
+
+    const footprint: Array<{ x: number; y: number }> = [];
+    const archTiles: Array<{ x: number; y: number }> = [];
+    const pierTiles: Array<{ x: number; y: number }> = [];
+
+    for (let i = 0; i < span; i++) {
+      const k = minOff + i;
+      const cell = { x: gx + k * stepX, y: gy + k * stepY };
+      footprint.push(cell);
+      if (span >= 3 && (i === 0 || i === span - 1)) {
+        pierTiles.push(cell);
+      } else {
+        archTiles.push(cell);
+      }
+    }
+
+    const archTile = archTiles[0] ?? { x: gx, y: gy };
+    const entrances: Array<{ x: number; y: number }> = [];
+    for (const ac of archTiles) {
+      entrances.push({ x: ac.x - passX, y: ac.y - passY });
+      entrances.push({ x: ac.x + passX, y: ac.y + passY });
+    }
+    return { footprint, archTile, archTiles, pierTiles, entrances };
+  }
+
   const w = orientation === 'ns' ? footprintH : footprintW;
   const h = orientation === 'ns' ? footprintW : footprintH;
   const minX = gx - Math.floor((w - 1) / 2);
@@ -1042,7 +1126,7 @@ export function validateBuildingPlacementShared(args: {
       resolveAutoGateOrientation(gx, gy, entities, params, bParams.footprintW)
     : undefined;
   const { w, h } = getBuildingFootprint(bParams, resolvedOrientation);
-  const cells = getFootprintCells(gx, gy, w, h);
+  const cells = getEntityFootprintCells(gx, gy, bParams, resolvedOrientation);
   const requiredTerrain = bParams.requiredTerrain ?? null;
 
   let matchedOreCount = 0;
@@ -1125,23 +1209,20 @@ export function validateBuildingPlacementShared(args: {
   }
 
   const gap = Math.max(0, Math.round(params.general.buildingMinSpacingTiles ?? 1));
-  const minX = gx - Math.floor((w - 1) / 2);
-  const maxX = minX + w - 1;
-  const minY = gy - Math.floor((h - 1) / 2);
-  const maxY = minY + h - 1;
+  const cellSet = new Set(cells.map((c) => `${c.x},${c.y}`));
   const replacedWallIds: string[] = [];
 
   for (const other of Object.values(entities)) {
     if (other.entityType !== 'building') continue;
     const otherParams = params.buildings[other.moduleId];
-    const otherFp = getBuildingFootprint(otherParams, other.orientation);
-    const ox0 = Math.round(other.x) - Math.floor((otherFp.w - 1) / 2);
-    const ox1 = ox0 + otherFp.w - 1;
-    const oy0 = Math.round(other.y) - Math.floor((otherFp.h - 1) / 2);
-    const oy1 = oy0 + otherFp.h - 1;
+    const otherCells = getEntityFootprintCells(
+      Math.round(other.x),
+      Math.round(other.y),
+      otherParams,
+      other.orientation,
+    );
 
-    const overlapsDirectly =
-      minX <= ox1 && maxX >= ox0 && minY <= oy1 && maxY >= oy0;
+    const overlapsDirectly = otherCells.some((oc) => cellSet.has(`${oc.x},${oc.y}`));
     if (overlapsDirectly) {
       const canReplaceWallWithGate =
         bParams.isGate &&
@@ -1161,11 +1242,13 @@ export function validateBuildingPlacementShared(args: {
       bParams.allowAdjacentWall && otherParams?.allowAdjacentWall ? 0 : gap;
 
     if (effectiveGap > 0) {
-      const violatesGap =
-        minX <= ox1 + effectiveGap &&
-        maxX >= ox0 - effectiveGap &&
-        minY <= oy1 + effectiveGap &&
-        maxY >= oy0 - effectiveGap;
+      const violatesGap = cells.some((c) =>
+        otherCells.some(
+          (oc) =>
+            Math.abs(c.x - oc.x) <= effectiveGap &&
+            Math.abs(c.y - oc.y) <= effectiveGap,
+        ),
+      );
       if (violatesGap) {
         return {
           ok: false,

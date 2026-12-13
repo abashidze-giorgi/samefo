@@ -16,6 +16,7 @@ import {
 import { pickFarmAtWheatGrid } from '../game/farmWheatField.ts';
 import {
   getBuildingFootprint,
+  getEntityFootprintCells,
   resolveAutoGateOrientation,
   UNIFIED_MINE_BUILD_ID,
   validateBuildingPlacementShared,
@@ -575,13 +576,14 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             const isBlockedByBuilding = (gx: number, gy: number) =>
               Object.values(snapshot.entities).some((ent) => {
                 if (ent.entityType !== 'building') return false;
-                const fp = getBuildingFootprint(
+                const cells = getEntityFootprintCells(
+                  Math.round(ent.x),
+                  Math.round(ent.y),
                   snapshot.parameters.buildings[ent.moduleId],
                   ent.orientation,
                 );
-                return (
-                  Math.abs(gx - ent.x) <= fp.w * 0.5 + 0.15 &&
-                  Math.abs(gy - ent.y) <= fp.h * 0.5 + 0.15
+                return cells.some(
+                  (c) => Math.abs(gx - c.x) <= 0.65 && Math.abs(gy - c.y) <= 0.65,
                 );
               });
 
@@ -839,23 +841,43 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       if (ent.entityType === 'building') {
         const bParams = snapshot.parameters.buildings[ent.moduleId];
         const fp = getBuildingFootprint(bParams, ent.orientation);
-        const anchorX = bParams?.isGate
-          ? Math.round(ent.x) - Math.floor((fp.w - 1) / 2) + (fp.w - 1) * 0.5
-          : ent.x;
-        const anchorY = bParams?.isGate
-          ? Math.round(ent.y) - Math.floor((fp.h - 1) / 2) + (fp.h - 1) * 0.5
-          : ent.y;
+        let anchorX = ent.x;
+        let anchorY = ent.y;
+        if (bParams?.isGate) {
+          const gateCells = getEntityFootprintCells(
+            Math.round(ent.x),
+            Math.round(ent.y),
+            bParams,
+            ent.orientation,
+          );
+          if (gateCells.length > 0) {
+            anchorX = gateCells.reduce((s, c) => s + c.x, 0) / gateCells.length;
+            anchorY = gateCells.reduce((s, c) => s + c.y, 0) / gateCells.length;
+          }
+        }
         const pos = gridToScreen(anchorX, anchorY, cam, size.width, size.height);
         const visualH = HUMAN_REF_HEIGHT_PX * cam.zoom * (bParams?.visualScale ?? 4.0);
+        const isVertGate = Boolean(bParams?.isGate && ent.orientation === 'vert');
+        const isHorizGate = Boolean(bParams?.isGate && ent.orientation === 'horiz');
         const rx =
           ent.moduleId === 'farm'
             ? 52 * cam.zoom
-            : Math.max(30, Math.max(fp.w, fp.h) * 22 + 8) * cam.zoom;
+            : isVertGate
+              ? 24 * cam.zoom
+              : isHorizGate
+                ? (ent.moduleId === 'wood_gate' ? 98 : 130) * cam.zoom
+                : Math.max(30, Math.max(fp.w, fp.h) * 22 + 8) * cam.zoom;
         const ry =
           ent.moduleId === 'farm'
             ? Math.max(22, visualH * 0.42)
-            : Math.max(26, visualH * 0.48);
-        const centerY = pos.sy - visualH * 0.34;
+            : isVertGate
+              ? (ent.moduleId === 'wood_gate' ? 74 : 82) * cam.zoom
+              : isHorizGate
+                ? (ent.moduleId === 'wood_gate' ? 46 : 68) * cam.zoom
+                : Math.max(26, visualH * 0.48);
+        const centerY = isVertGate
+          ? pos.sy - 20 * cam.zoom
+          : pos.sy - visualH * 0.34;
         const nx = (sx - pos.sx) / rx;
         const ny = (sy - centerY) / ry;
         if (nx * nx + ny * ny <= 1) {

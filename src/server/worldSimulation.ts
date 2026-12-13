@@ -38,6 +38,7 @@ import {
   getBuildingUpgradeLevelDef,
   getDefaultParameters,
   getDefaultUnitStance,
+  getEntityFootprintCells,
   getFarmMaxFoodReserve,
   getFootprintCells,
   getGateEntranceRoadCells,
@@ -636,8 +637,7 @@ export class WorldSimulationEngine {
     ): boolean => {
       const bParams = this.parameters.buildings[moduleId];
       if (!bParams) return true;
-      const fp = getBuildingFootprint(bParams, orientation);
-      const cells = getFootprintCells(cx, cy, fp.w, fp.h);
+      const cells = getEntityFootprintCells(cx, cy, bParams, orientation);
       let hasMatchingOre = false;
       for (const cell of cells) {
         if (cell.x < 1 || cell.y < 1 || cell.x >= mapW - 1 || cell.y >= mapH - 1) {
@@ -661,8 +661,12 @@ export class WorldSimulationEngine {
         if (other.entityType !== 'building' || other.hp <= 0 || other.id === ignoreEntityId) {
           continue;
         }
-        const otherFp = getBuildingFootprint(this.parameters.buildings[other.moduleId], other.orientation);
-        const otherCells = getFootprintCells(other.x, other.y, otherFp.w, otherFp.h);
+        const otherCells = getEntityFootprintCells(
+          other.x,
+          other.y,
+          this.parameters.buildings[other.moduleId],
+          other.orientation,
+        );
         for (const c1 of cells) {
           for (const c2 of otherCells) {
             if (c1.x === c2.x && c1.y === c2.y) {
@@ -1095,13 +1099,20 @@ export class WorldSimulationEngine {
   }
 
   private getGateArchGeometry(gate: EntityInstance): {
+    orientation: GateOrientation;
     isNS: boolean;
+    isDiagonal: boolean;
     archTiles: Array<{ x: number; y: number }>;
     minArchAxis: number;
     maxArchAxis: number;
     passAxisCoord: number;
     centerX: number;
     centerY: number;
+    tangentX: number;
+    tangentY: number;
+    normalX: number;
+    normalY: number;
+    halfArchLen: number;
   } {
     const bParams = this.parameters.buildings[gate.moduleId];
     const orientation: GateOrientation = gate.orientation ?? 'ew';
@@ -1115,18 +1126,61 @@ export class WorldSimulationEngine {
       bParams?.footprintH ?? 1,
     );
     const isNS = orientation === 'ns';
+    const isDiagonal = orientation === 'horiz' || orientation === 'vert';
+    let sumX = 0;
+    let sumY = 0;
+    for (const c of archTiles) {
+      sumX += c.x;
+      sumY += c.y;
+    }
+    const centerX = archTiles.length > 0 ? sumX / archTiles.length : gx;
+    const centerY = archTiles.length > 0 ? sumY / archTiles.length : gy;
+
+    let tangentX = 1;
+    let tangentY = 0;
+    let normalX = 0;
+    let normalY = 1;
+    if (orientation === 'ns') {
+      tangentX = 0;
+      tangentY = 1;
+      normalX = 1;
+      normalY = 0;
+    } else if (orientation === 'horiz') {
+      tangentX = Math.SQRT1_2;
+      tangentY = -Math.SQRT1_2;
+      normalX = Math.SQRT1_2;
+      normalY = Math.SQRT1_2;
+    } else if (orientation === 'vert') {
+      tangentX = Math.SQRT1_2;
+      tangentY = Math.SQRT1_2;
+      normalX = Math.SQRT1_2;
+      normalY = -Math.SQRT1_2;
+    }
+
+    let halfArchLen = 0;
+    for (const c of archTiles) {
+      const projT = Math.abs((c.x - centerX) * tangentX + (c.y - centerY) * tangentY);
+      if (projT > halfArchLen) halfArchLen = projT;
+    }
+
     const coords = archTiles.map((c) => (isNS ? c.y : c.x));
     const minArchAxis = coords.length > 0 ? Math.min(...coords) : isNS ? gy : gx;
     const maxArchAxis = coords.length > 0 ? Math.max(...coords) : isNS ? gy : gx;
-    const midArch = (minArchAxis + maxArchAxis) * 0.5;
     return {
+      orientation,
       isNS,
+      isDiagonal,
       archTiles,
       minArchAxis,
       maxArchAxis,
       passAxisCoord: isNS ? gx : gy,
-      centerX: isNS ? gx : midArch,
-      centerY: isNS ? midArch : gy,
+      centerX,
+      centerY,
+      tangentX,
+      tangentY,
+      normalX,
+      normalY,
+      halfArchLen,
     };
   }
 
@@ -1151,8 +1205,13 @@ export class WorldSimulationEngine {
     const occupiedByOther = new Set<string>();
     for (const ent of Object.values(this.entities)) {
       if (ent.entityType !== 'building' || ent.hp <= 0 || ent.id === gateEntityId) continue;
-      const fp = getBuildingFootprint(this.parameters.buildings[ent.moduleId], ent.orientation);
-      for (const c of getFootprintCells(Math.round(ent.x), Math.round(ent.y), fp.w, fp.h)) {
+      const otherCells = getEntityFootprintCells(
+        Math.round(ent.x),
+        Math.round(ent.y),
+        this.parameters.buildings[ent.moduleId],
+        ent.orientation,
+      );
+      for (const c of otherCells) {
         occupiedByOther.add(tileKey(c.x, c.y));
       }
     }
@@ -1189,74 +1248,112 @@ export class WorldSimulationEngine {
   ): number {
     const bParams = this.parameters.buildings[gateModuleId];
     if (!bParams?.isGate) return 0;
-    const fp = getBuildingFootprint(bParams, orientation);
-    const minX = gx - Math.floor((fp.w - 1) / 2);
-    const maxX = minX + fp.w - 1;
-    const minY = gy - Math.floor((fp.h - 1) / 2);
-    const maxY = minY + fp.h - 1;
 
-    const edgeProbes: Array<{
+    let edgeProbes: Array<{
       gapX: number;
       gapY: number;
       beyondCells: Array<{ x: number; y: number }>;
-    }> =
-      orientation === 'ns'
-        ? [
-            {
-              gapX: gx,
-              gapY: minY - 1,
-              beyondCells: [
-                { x: gx, y: minY - 2 },
-                { x: gx - 1, y: minY - 2 },
-                { x: gx + 1, y: minY - 2 },
-                { x: gx - 1, y: minY - 1 },
-                { x: gx + 1, y: minY - 1 },
-              ],
-            },
-            {
-              gapX: gx,
-              gapY: maxY + 1,
-              beyondCells: [
-                { x: gx, y: maxY + 2 },
-                { x: gx - 1, y: maxY + 2 },
-                { x: gx + 1, y: maxY + 2 },
-                { x: gx - 1, y: maxY + 1 },
-                { x: gx + 1, y: maxY + 1 },
-              ],
-            },
-          ]
-        : [
-            {
-              gapX: minX - 1,
-              gapY: gy,
-              beyondCells: [
-                { x: minX - 2, y: gy },
-                { x: minX - 2, y: gy - 1 },
-                { x: minX - 2, y: gy + 1 },
-                { x: minX - 1, y: gy - 1 },
-                { x: minX - 1, y: gy + 1 },
-              ],
-            },
-            {
-              gapX: maxX + 1,
-              gapY: gy,
-              beyondCells: [
-                { x: maxX + 2, y: gy },
-                { x: maxX + 2, y: gy - 1 },
-                { x: maxX + 2, y: gy + 1 },
-                { x: maxX + 1, y: gy - 1 },
-                { x: maxX + 1, y: gy + 1 },
-              ],
-            },
-          ];
+    }>;
+
+    if (orientation === 'horiz' || orientation === 'vert') {
+      const span = Math.max(2, Math.round(bParams.footprintW));
+      const minOff = -Math.floor((span - 1) / 2);
+      const maxOff = minOff + span - 1;
+      const stepX = 1;
+      const stepY = orientation === 'horiz' ? -1 : 1;
+      const bX = gx + (minOff - 1) * stepX;
+      const bY = gy + (minOff - 1) * stepY;
+      const aX = gx + (maxOff + 1) * stepX;
+      const aY = gy + (maxOff + 1) * stepY;
+      edgeProbes = [
+        {
+          gapX: bX,
+          gapY: bY,
+          beyondCells: [
+            { x: bX - stepX, y: bY - stepY },
+            { x: bX - 1, y: bY },
+            { x: bX + 1, y: bY },
+            { x: bX, y: bY - 1 },
+            { x: bX, y: bY + 1 },
+          ],
+        },
+        {
+          gapX: aX,
+          gapY: aY,
+          beyondCells: [
+            { x: aX + stepX, y: aY + stepY },
+            { x: aX - 1, y: aY },
+            { x: aX + 1, y: aY },
+            { x: aX, y: aY - 1 },
+            { x: aX, y: aY + 1 },
+          ],
+        },
+      ];
+    } else {
+      const fp = getBuildingFootprint(bParams, orientation);
+      const minX = gx - Math.floor((fp.w - 1) / 2);
+      const maxX = minX + fp.w - 1;
+      const minY = gy - Math.floor((fp.h - 1) / 2);
+      const maxY = minY + fp.h - 1;
+
+      edgeProbes =
+        orientation === 'ns'
+          ? [
+              {
+                gapX: gx,
+                gapY: minY - 1,
+                beyondCells: [
+                  { x: gx, y: minY - 2 },
+                  { x: gx - 1, y: minY - 2 },
+                  { x: gx + 1, y: minY - 2 },
+                  { x: gx - 1, y: minY - 1 },
+                  { x: gx + 1, y: minY - 1 },
+                ],
+              },
+              {
+                gapX: gx,
+                gapY: maxY + 1,
+                beyondCells: [
+                  { x: gx, y: maxY + 2 },
+                  { x: gx - 1, y: maxY + 2 },
+                  { x: gx + 1, y: maxY + 2 },
+                  { x: gx - 1, y: maxY + 1 },
+                  { x: gx + 1, y: maxY + 1 },
+                ],
+              },
+            ]
+          : [
+              {
+                gapX: minX - 1,
+                gapY: gy,
+                beyondCells: [
+                  { x: minX - 2, y: gy },
+                  { x: minX - 2, y: gy - 1 },
+                  { x: minX - 2, y: gy + 1 },
+                  { x: minX - 1, y: gy - 1 },
+                  { x: minX - 1, y: gy + 1 },
+                ],
+              },
+              {
+                gapX: maxX + 1,
+                gapY: gy,
+                beyondCells: [
+                  { x: maxX + 2, y: gy },
+                  { x: maxX + 2, y: gy - 1 },
+                  { x: maxX + 2, y: gy + 1 },
+                  { x: maxX + 1, y: gy - 1 },
+                  { x: maxX + 1, y: gy + 1 },
+                ],
+              },
+            ];
+    }
 
     const wallByTile = new Map<string, EntityInstance>();
     for (const ent of Object.values(this.entities)) {
       if (ent.entityType !== 'building' || ent.hp <= 0) continue;
       const bp = this.parameters.buildings[ent.moduleId];
       if (!bp?.allowAdjacentWall) continue;
-      const efp = getBuildingFootprint(bp, ent.orientation);
-      for (const c of getFootprintCells(Math.round(ent.x), Math.round(ent.y), efp.w, efp.h)) {
+      for (const c of getEntityFootprintCells(Math.round(ent.x), Math.round(ent.y), bp, ent.orientation)) {
         wallByTile.set(tileKey(c.x, c.y), ent);
       }
     }
@@ -1333,18 +1430,12 @@ export class WorldSimulationEngine {
     halfPassDepth = 0.62,
   ): boolean {
     const geom = this.getGateArchGeometry(gate);
-    if (geom.isNS) {
-      return (
-        py >= geom.minArchAxis - halfArchPad &&
-        py <= geom.maxArchAxis + halfArchPad &&
-        Math.abs(px - geom.passAxisCoord) <= halfPassDepth
-      );
-    }
-    return (
-      px >= geom.minArchAxis - halfArchPad &&
-      px <= geom.maxArchAxis + halfArchPad &&
-      Math.abs(py - geom.passAxisCoord) <= halfPassDepth
-    );
+    const dx = px - geom.centerX;
+    const dy = py - geom.centerY;
+    const tProj = Math.abs(dx * geom.tangentX + dy * geom.tangentY);
+    const nProj = Math.abs(dx * geom.normalX + dy * geom.normalY);
+    const depthPad = geom.isDiagonal ? halfPassDepth * Math.SQRT2 : halfPassDepth;
+    return tProj <= geom.halfArchLen + halfArchPad && nProj <= depthPad;
   }
 
   private isTileGateArchway(gx: number, gy: number): boolean {
@@ -1502,12 +1593,34 @@ export class WorldSimulationEngine {
     };
   }
 
+  private isDiagonalGate(building: EntityInstance): boolean {
+    return (
+      Boolean(this.parameters.buildings[building.moduleId]?.isGate) &&
+      (building.orientation === 'horiz' || building.orientation === 'vert')
+    );
+  }
+
   private isInsideBuilding(
     px: number,
     py: number,
     building: EntityInstance,
     pad = 0,
   ): boolean {
+    if (this.isDiagonalGate(building)) {
+      const cells = getEntityFootprintCells(
+        Math.round(building.x),
+        Math.round(building.y),
+        this.parameters.buildings[building.moduleId],
+        building.orientation,
+      );
+      return cells.some(
+        (c) =>
+          px > c.x - 0.5 - pad &&
+          px < c.x + 0.5 + pad &&
+          py > c.y - 0.5 - pad &&
+          py < c.y + 0.5 + pad,
+      );
+    }
     const b = this.getBuildingBounds(building);
     return (
       px > b.minX - pad &&
@@ -1525,6 +1638,22 @@ export class WorldSimulationEngine {
     if (target.entityType !== 'building') {
       return Math.hypot(target.x - unitX, target.y - unitY);
     }
+    if (this.isDiagonalGate(target)) {
+      const cells = getEntityFootprintCells(
+        Math.round(target.x),
+        Math.round(target.y),
+        this.parameters.buildings[target.moduleId],
+        target.orientation,
+      );
+      let minDist = Infinity;
+      for (const c of cells) {
+        const dx = Math.max(c.x - 0.5 - unitX, 0, unitX - (c.x + 0.5));
+        const dy = Math.max(c.y - 0.5 - unitY, 0, unitY - (c.y + 0.5));
+        const d = Math.hypot(dx, dy);
+        if (d < minDist) minDist = d;
+      }
+      return Number.isFinite(minDist) ? minDist : Math.hypot(target.x - unitX, target.y - unitY);
+    }
     const b = this.getBuildingBounds(target);
     const dx = Math.max(b.minX - unitX, 0, unitX - b.maxX);
     const dy = Math.max(b.minY - unitY, 0, unitY - b.maxY);
@@ -1538,12 +1667,6 @@ export class WorldSimulationEngine {
     margin = 0.35,
     unitId?: string,
   ): { x: number; y: number } {
-    const b = this.getBuildingBounds(building);
-    const outMinX = b.minX - margin;
-    const outMaxX = b.maxX + margin;
-    const outMinY = b.minY - margin;
-    const outMaxY = b.maxY + margin;
-
     const maxW = this.parameters.general.mapWidth - 1;
     const maxH = this.parameters.general.mapHeight - 1;
 
@@ -1556,6 +1679,40 @@ export class WorldSimulationEngine {
       }
       jitter = ((Math.abs(hash) % 9) - 4) * 0.14;
     }
+
+    if (this.isDiagonalGate(building)) {
+      const geom = this.getGateArchGeometry(building);
+      const cells = getEntityFootprintCells(
+        Math.round(building.x),
+        Math.round(building.y),
+        this.parameters.buildings[building.moduleId],
+        building.orientation,
+      );
+      let bestCell = cells[0] ?? { x: Math.round(building.x), y: Math.round(building.y) };
+      let bestDist = Infinity;
+      for (const c of cells) {
+        const d = Math.hypot(unitX - c.x, unitY - c.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestCell = c;
+        }
+      }
+      const nDot = (unitX - geom.centerX) * geom.normalX + (unitY - geom.centerY) * geom.normalY;
+      const side = nDot >= 0 ? 1 : -1;
+      const pushDist = Math.SQRT1_2 + margin;
+      const sx = bestCell.x + side * geom.normalX * pushDist + geom.tangentX * jitter;
+      const sy = bestCell.y + side * geom.normalY * pushDist + geom.tangentY * jitter;
+      return {
+        x: clamp(sx, 0.1, maxW - 0.1),
+        y: clamp(sy, 0.1, maxH - 0.1),
+      };
+    }
+
+    const b = this.getBuildingBounds(building);
+    const outMinX = b.minX - margin;
+    const outMaxX = b.maxX + margin;
+    const outMinY = b.minY - margin;
+    const outMaxY = b.maxY + margin;
 
     const inside =
       unitX >= outMinX && unitX <= outMaxX && unitY >= outMinY && unitY <= outMaxY;
@@ -1704,28 +1861,27 @@ export class WorldSimulationEngine {
     if (!this.isInsideBuilding(unit.x, unit.y, building, 0.02)) return;
     const bParams = this.parameters.buildings[building.moduleId];
     if (bParams?.isGate) {
-      // Push units out strictly along the gate passage axis onto the nearer entrance road (supports 1-lane wood & 2-lane stone gates)
+      // Push units out strictly along the gate passage normal onto the nearer entrance road (supports all 4 orientations)
       const geom = this.getGateArchGeometry(building);
       const maxW = this.parameters.general.mapWidth - 1;
       const maxH = this.parameters.general.mapHeight - 1;
-      const offset = 0.52 + margin;
-      if (geom.isNS) {
-        const dir = unit.x >= geom.passAxisCoord ? 1 : -1;
-        unit.x = clamp(geom.passAxisCoord + dir * offset, 0.2, maxW - 0.2);
-        unit.y = clamp(
-          clamp(unit.y, geom.minArchAxis - 0.3, geom.maxArchAxis + 0.3),
-          0.2,
-          maxH - 0.2,
-        );
-      } else {
-        const dir = unit.y >= geom.passAxisCoord ? 1 : -1;
-        unit.x = clamp(
-          clamp(unit.x, geom.minArchAxis - 0.3, geom.maxArchAxis + 0.3),
-          0.2,
-          maxW - 0.2,
-        );
-        unit.y = clamp(geom.passAxisCoord + dir * offset, 0.2, maxH - 0.2);
-      }
+      const dx = unit.x - geom.centerX;
+      const dy = unit.y - geom.centerY;
+      const nDot = dx * geom.normalX + dy * geom.normalY;
+      const tDot = dx * geom.tangentX + dy * geom.tangentY;
+      const side = nDot >= 0 ? 1 : -1;
+      const clampedT = clamp(tDot, -geom.halfArchLen - 0.3, geom.halfArchLen + 0.3);
+      const offset = (geom.isDiagonal ? 0.88 : 0.52) + margin;
+      unit.x = clamp(
+        geom.centerX + geom.tangentX * clampedT + geom.normalX * side * offset,
+        0.2,
+        maxW - 0.2,
+      );
+      unit.y = clamp(
+        geom.centerY + geom.tangentY * clampedT + geom.normalY * side * offset,
+        0.2,
+        maxH - 0.2,
+      );
       return;
     }
     const p = this.getExteriorStandPoint(unit.x, unit.y, building, margin, unit.id);
@@ -7125,18 +7281,15 @@ export class WorldSimulationEngine {
     for (const ent of Object.values(this.entities)) {
       if (ent.entityType !== 'building' || ent.hp <= 0) continue;
       const bParams = this.parameters.buildings[ent.moduleId];
-      const fp = getBuildingFootprint(bParams, ent.orientation);
-      const cx = Math.round(ent.x);
-      const cy = Math.round(ent.y);
-      const minX = cx - Math.floor((fp.w - 1) / 2);
-      const minY = cy - Math.floor((fp.h - 1) / 2);
-      for (let dy = 0; dy < fp.h; dy++) {
-        for (let dx = 0; dx < fp.w; dx++) {
-          const tx = minX + dx;
-          const ty = minY + dy;
-          if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
-          mask[ty * w + tx] = 1;
-        }
+      const cells = getEntityFootprintCells(
+        Math.round(ent.x),
+        Math.round(ent.y),
+        bParams,
+        ent.orientation,
+      );
+      for (const c of cells) {
+        if (c.x < 0 || c.y < 0 || c.x >= w || c.y >= h) continue;
+        mask[c.y * w + c.x] = 1;
       }
 
       if (bParams?.isGate && ent.completed) {
@@ -7175,16 +7328,24 @@ export class WorldSimulationEngine {
     for (let i = 0; i < unit.id.length; i++) {
       hash = (hash * 31 + unit.id.charCodeAt(i)) | 0;
     }
-    const spread = ((Math.abs(hash) % 7) - 3) * 0.22;
-    if (geom.isNS) {
-      const side = unit.x >= geom.passAxisCoord ? 1 : -1;
-      const wx = clamp(geom.passAxisCoord + side * 1.25, 0.5, this.parameters.general.mapWidth - 1.5);
-      const wy = clamp(geom.centerY + spread, geom.minArchAxis - 0.35, geom.maxArchAxis + 0.35);
-      return { x: wx, y: wy };
-    }
-    const side = unit.y >= geom.passAxisCoord ? 1 : -1;
-    const wx = clamp(geom.centerX + spread, geom.minArchAxis - 0.35, geom.maxArchAxis + 0.35);
-    const wy = clamp(geom.passAxisCoord + side * 1.25, 0.5, this.parameters.general.mapHeight - 1.5);
+    const spread = clamp(
+      ((Math.abs(hash) % 7) - 3) * 0.22,
+      -geom.halfArchLen - 0.35,
+      geom.halfArchLen + 0.35,
+    );
+    const nDot = (unit.x - geom.centerX) * geom.normalX + (unit.y - geom.centerY) * geom.normalY;
+    const side = nDot >= 0 ? 1 : -1;
+    const waitDist = geom.isDiagonal ? 1.45 : 1.25;
+    const wx = clamp(
+      geom.centerX + geom.normalX * side * waitDist + geom.tangentX * spread,
+      0.5,
+      this.parameters.general.mapWidth - 1.5,
+    );
+    const wy = clamp(
+      geom.centerY + geom.normalY * side * waitDist + geom.tangentY * spread,
+      0.5,
+      this.parameters.general.mapHeight - 1.5,
+    );
     return { x: wx, y: wy };
   }
 
@@ -7948,21 +8109,16 @@ export class WorldSimulationEngine {
           (!blocker.gateLocked && this.isUnitFriendlyToGate(unit, blocker)));
       if (canPassBlockerGate) {
         const geom = this.getGateArchGeometry(blocker);
-        const crossingGate = geom.isNS
-          ? (unit.x - geom.passAxisCoord) * (destX - geom.passAxisCoord) <= 0.25
-          : (unit.y - geom.passAxisCoord) * (destY - geom.passAxisCoord) <= 0.25;
-        if (crossingGate) {
-          const curAxis = geom.isNS ? unit.y : unit.x;
-          const targetAxis = clamp(
-            curAxis,
-            geom.minArchAxis - 0.15,
-            geom.maxArchAxis + 0.15,
-          );
-          const lateralErr = targetAxis - curAxis;
+        const curN = (unit.x - geom.centerX) * geom.normalX + (unit.y - geom.centerY) * geom.normalY;
+        const destN = (destX - geom.centerX) * geom.normalX + (destY - geom.centerY) * geom.normalY;
+        if (curN * destN <= 0.25) {
+          const curT = (unit.x - geom.centerX) * geom.tangentX + (unit.y - geom.centerY) * geom.tangentY;
+          const targetT = clamp(curT, -geom.halfArchLen - 0.15, geom.halfArchLen + 0.15);
+          const lateralErr = targetT - curT;
           if (Math.abs(lateralErr) > 0.06) {
             const funnelStep = Math.sign(lateralErr) * Math.min(Math.abs(lateralErr), stepDist);
-            const fx = geom.isNS ? unit.x : clamp(unit.x + funnelStep, 0, maxW);
-            const fy = geom.isNS ? clamp(unit.y + funnelStep, 0, maxH) : unit.y;
+            const fx = clamp(unit.x + geom.tangentX * funnelStep, 0, maxW);
+            const fy = clamp(unit.y + geom.tangentY * funnelStep, 0, maxH);
             if (
               !this.findBlockingBuilding(fx, fy, unit) &&
               !this.isImpassableAt(Math.round(fx), Math.round(fy))

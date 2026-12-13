@@ -89,8 +89,22 @@ export function getBuildingSprite(
     loadAndProcessBuildingSprite(cacheKey, spec, fallbackUrl);
   }
 
-  // Smooth transition: if state sprite is still decoding, show cached 'active' sprite so building never flickers
+  // Smooth transition: if state sprite is still decoding, show cached 'active' sprite (preserving subState/direction first) so building never flickers
   if (state !== 'active' || subState || direction) {
+    if (state !== 'active' && (subState || direction)) {
+      const orientedActiveSpec = getBuildingSpriteSpec(
+        styleId,
+        buildingModuleId,
+        'active',
+        subState,
+        direction,
+      );
+      if (orientedActiveSpec) {
+        const orientedKey = `bld|${orientedActiveSpec.url}|${orientedActiveSpec.keyInteriorWhite ? 'yard' : 'std'}`;
+        const orientedCached = spriteCache.get(orientedKey);
+        if (orientedCached) return orientedCached;
+      }
+    }
     const baseSpec = getBuildingSpriteSpec(styleId, buildingModuleId, 'active');
     if (baseSpec) {
       const baseKey = `bld|${baseSpec.url}|${baseSpec.keyInteriorWhite ? 'yard' : 'std'}`;
@@ -105,8 +119,8 @@ export function getBuildingSprite(
 const PALISADE_SPRITE_PARTS: PalisadeSpritePart[] = ['iso', 'horiz', 'vert', 'post'];
 
 function triggerPalisadePartLoad(part: PalisadeSpritePart): void {
-  const url = `/assets/sprites/adjara/buildings/palisade/${part}/sprite.jpg?v=25`;
-  const cacheKey = `palisade|${part}`;
+  const url = `/assets/sprites/adjara/buildings/palisade/${part}/sprite.jpg?v=26`;
+  const cacheKey = `palisade|v26|${part}`;
   if (palisadePartCache.has(cacheKey) || loadingUrls.has(cacheKey)) return;
   loadingUrls.add(cacheKey);
 
@@ -124,7 +138,7 @@ function triggerPalisadePartLoad(part: PalisadeSpritePart): void {
       }
       if (!decoded) return;
       try {
-        const processed = keyWhiteBackgroundAndTrim(decoded, 360, false);
+        const processed = keyWhiteBackgroundAndTrim(decoded, 360, true);
         palisadePartCache.set(cacheKey, processed);
       } catch {
         const fallback = drawFallbackCanvas(decoded);
@@ -156,7 +170,7 @@ function triggerPalisadePartLoad(part: PalisadeSpritePart): void {
 export function getPalisadePartSprite(
   part: PalisadeSpritePart,
 ): ProcessedPalisadePart | null {
-  const cacheKey = `palisade|${part}`;
+  const cacheKey = `palisade|v26|${part}`;
   const cached = palisadePartCache.get(cacheKey);
   if (cached) return cached;
   // Preload all 4 modular parts together so straight, diagonal, and corner pieces appear simultaneously
@@ -633,12 +647,34 @@ function keyWhiteBackgroundAndTrim(
     if (cy < h - 1) enqueue(cur + w);
   }
 
-  // Optional pass for enclosed pure-white gaps (farm courtyard, horse legs, bowstring, basket handle)
+  // Optional seeded flood-fill pass for enclosed pure-white gaps (palisade between-log slits, gate archways, courtyard)
+  // Expands from bright neutral seeds (>=240 lum, <=14 sat) through compressed near-white fringes (>=216 lum, <=24 sat)
+  // so 1-3px enclosed JPEG slits clear completely without touching warm brown bark or stone highlights.
   if (keyInteriorWhite) {
+    const iQueue = new Int32Array(total);
+    let iHead = 0;
+    let iTail = 0;
     for (let i = 0; i < total; i++) {
-      if (!isBg[i] && isNearWhite(i, 247, 9)) {
+      if (!isBg[i] && isNearWhite(i, 240, 14)) {
         isBg[i] = 1;
+        iQueue[iTail++] = i;
       }
+    }
+    while (iHead < iTail) {
+      const cur = iQueue[iHead++];
+      const cx = cur % w;
+      const cy = (cur - cx) / w;
+      const checkNeighbor = (nIdx: number) => {
+        if (isBg[nIdx]) return;
+        if (isNearWhite(nIdx, 216, 24)) {
+          isBg[nIdx] = 1;
+          iQueue[iTail++] = nIdx;
+        }
+      };
+      if (cx > 0) checkNeighbor(cur - 1);
+      if (cx < w - 1) checkNeighbor(cur + 1);
+      if (cy > 0) checkNeighbor(cur - w);
+      if (cy < h - 1) checkNeighbor(cur + w);
     }
 
     // Dissolve opaque neutral-gray studio floor cast shadows connected to the white exterior (e.g. behind farm gable)

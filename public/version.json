@@ -1,12 +1,12 @@
 {
-  "version": "2.1.13-c2a9de17",
-  "buildId": "2.1.13-d14f6557",
-  "baseVersion": "2.1.13",
-  "buildTimestamp": 1797092160954,
+  "version": "2.1.15-6c09abbc",
+  "buildId": "2.1.15-aebeed39",
+  "baseVersion": "2.1.15",
+  "buildTimestamp": 1797168417453,
   "minClientVersion": "1.0.0",
   "githubBaseUrl": "https://raw.githubusercontent.com/abashidze-giorgi/samefo/main",
-  "totalBytes": 30982568,
-  "assetCount": 58,
+  "totalBytes": 60342618,
+  "assetCount": 107,
   "assets": [
     {
       "id": "sprite:adjara/buildings/academy/active/sprite.jpg",
@@ -57,6 +57,46 @@
       "hash": "84f8dce60307a266"
     },
     {
+      "id": "sprite:adjara/buildings/gate/active/horiz/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/gate/active/horiz/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/gate/active/horiz/sprite.jpg",
+      "size": 893239,
+      "hash": "e78934bb0d24f5c5"
+    },
+    {
+      "id": "sprite:adjara/buildings/gate/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/gate/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/gate/active/sprite.jpg",
+      "size": 666383,
+      "hash": "0e2c6f81aaf106ae"
+    },
+    {
+      "id": "sprite:adjara/buildings/gate/active/vert/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/gate/active/vert/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/gate/active/vert/sprite.jpg",
+      "size": 517582,
+      "hash": "0a81277fd20a7891"
+    },
+    {
+      "id": "sprite:adjara/buildings/gate/working/horiz/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/gate/working/horiz/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/gate/working/horiz/sprite.jpg",
+      "size": 889249,
+      "hash": "59b10d98ee487692"
+    },
+    {
+      "id": "sprite:adjara/buildings/gate/working/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/gate/working/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/gate/working/sprite.jpg",
+      "size": 696262,
+      "hash": "a3ba3fdaa213c1c9"
+    },
+    {
       "id": "sprite:adjara/buildings/gold_mine/active/sprite.jpg",
       "category": "image",
       "url": "/assets/sprites/adjara/buildings/gold_mine/active/sprite.jpg",
@@ -97,6 +137,38 @@
       "hash": "bfa6fb7035462d5c"
     },
     {
+      "id": "sprite:adjara/buildings/palisade/horiz/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/palisade/horiz/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/palisade/horiz/sprite.jpg",
+      "size": 921919,
+      "hash": "afb7abe5fae3c0f1"
+    },
+    {
+      "id": "sprite:adjara/buildings/palisade/iso/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/palisade/iso/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/palisade/iso/sprite.jpg",
+      "size": 595269,
+      "hash": "4797e4931366d3c3"
+    },
+    {
+      "id": "sprite:adjara/buildings/palisade/post/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/palisade/post/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/palisade/post/sprite.jpg",
+      "size": 633032,
+      "hash": "861ee4735567cf4b"
+    },
+    {
+      "id": "sprite:adjara/buildings/palisade/vert/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/palisade/vert/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/palisade/vert/sprite.jpg",
+      "size": 313828,
+      "hash": "d8282bc2d5d71e0d"
+    },
+    {
       "id": "sprite:adjara/buildings/samamasakhliso/active/sprite.jpg",
       "category": "image",
       "url": "/assets/sprites/adjara/buildings/samamasakhliso/active/sprite.jpg",
@@ -119,6 +191,62 @@
       "githubPath": "public/assets/sprites/adjara/buildings/warehouse/active/sprite.jpg",
       "size": 725374,
       "hash": "c19efe45f43cf965"
+    },
+    {
+      "id": "sprite:adjara/buildings/watchtower/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/watchtower/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/watchtower/active/sprite.jpg",
+      "size": 463098,
+      "hash": "e006f6bd9bdff2af"
+    },
+    {
+      "id": "sprite:adjara/buildings/watchtower/working/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/watchtower/working/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/watchtower/working/sprite.jpg",
+      "size": 556420,
+      "hash": "d9eba55026a75bee"
+    },
+    {
+      "id": "sprite:adjara/buildings/wood_gate/active/horiz/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/wood_gate/active/horiz/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/wood_gate/active/horiz/sprite.jpg",
+      "size": 807066,
+      "hash": "a639a530a3a42abd"
+    },
+    {
+      "id": "sprite:adjara/buildings/wood_gate/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/wood_gate/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/wood_gate/active/sprite.jpg",
+      "size": 663419,
+      "hash": "2fccaea1461539f2"
+    },
+    {
+      "id": "sprite:adjara/buildings/wood_gate/active/vert/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/wood_gate/active/vert/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/wood_gate/active/vert/sprite.jpg",
+      "size": 502649,
+      "hash": "0cd27af193756f2f"
+    },
+    {
+      "id": "sprite:adjara/buildings/wood_gate/working/horiz/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/wood_gate/working/horiz/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/wood_gate/working/horiz/sprite.jpg",
+      "size": 804095,
+      "hash": "74ff986d4064ff26"
+    },
+    {
+      "id": "sprite:adjara/buildings/wood_gate/working/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/wood_gate/working/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/wood_gate/working/sprite.jpg",
+      "size": 689150,
+      "hash": "7b4eeeb3c3139c9b"
     },
     {
       "id": "sprite:adjara/units/archer/idle/sprite.jpg",
@@ -241,6 +369,22 @@
       "hash": "db5341ce1d8a6ec1"
     },
     {
+      "id": "sprite:adjara/units/worker_female/work/harvest/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/harvest/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/harvest/sprite.png",
+      "size": 299215,
+      "hash": "bdf4904e9433afac"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/work/seed/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/seed/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/seed/sprite.png",
+      "size": 270680,
+      "hash": "00a7b1863c93d7b0"
+    },
+    {
       "id": "sprite:adjara/units/worker_male/idle/sprite.jpg",
       "category": "image",
       "url": "/assets/sprites/adjara/units/worker_male/idle/sprite.jpg",
@@ -311,6 +455,22 @@
       "githubPath": "public/assets/sprites/adjara/units/worker_male/walk/w/sprite.png",
       "size": 263316,
       "hash": "558a1ff3199a9b9c"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/harvest/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/harvest/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/harvest/sprite.png",
+      "size": 234274,
+      "hash": "5a899121d5c26121"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/seed/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/seed/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/seed/sprite.png",
+      "size": 247371,
+      "hash": "94283bc1b367a6af"
     },
     {
       "id": "map:georgia-country-blueprint.json",
@@ -417,12 +577,212 @@
       "hash": "f5cff1b33a65e564"
     },
     {
+      "id": "image:adjara_gate_closed_1797159413464.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_gate_closed_1797159413464.jpg",
+      "githubPath": "src/assets/images/adjara_gate_closed_1797159413464.jpg",
+      "size": 660454,
+      "hash": "94d7d012809a4e86"
+    },
+    {
+      "id": "image:adjara_gate_open_1797159414508.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_gate_open_1797159414508.jpg",
+      "githubPath": "src/assets/images/adjara_gate_open_1797159414508.jpg",
+      "size": 665405,
+      "hash": "4b0e08aace54e7c3"
+    },
+    {
       "id": "image:adjara_landscape_concept_1796535406730.jpg",
       "category": "image",
       "url": "/src/assets/images/adjara_landscape_concept_1796535406730.jpg",
       "githubPath": "src/assets/images/adjara_landscape_concept_1796535406730.jpg",
       "size": 1054070,
       "hash": "a0e4f22bf7fa026a"
+    },
+    {
+      "id": "image:adjara_palisade_horiz_1797163066377.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_palisade_horiz_1797163066377.jpg",
+      "githubPath": "src/assets/images/adjara_palisade_horiz_1797163066377.jpg",
+      "size": 449354,
+      "hash": "82f796fd919a61bb"
+    },
+    {
+      "id": "image:adjara_palisade_horiz_v2_1797163094612.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_palisade_horiz_v2_1797163094612.jpg",
+      "githubPath": "src/assets/images/adjara_palisade_horiz_v2_1797163094612.jpg",
+      "size": 921919,
+      "hash": "afb7abe5fae3c0f1"
+    },
+    {
+      "id": "image:adjara_palisade_iso_1797163065705.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_palisade_iso_1797163065705.jpg",
+      "githubPath": "src/assets/images/adjara_palisade_iso_1797163065705.jpg",
+      "size": 595269,
+      "hash": "4797e4931366d3c3"
+    },
+    {
+      "id": "image:adjara_palisade_post_1797163066235.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_palisade_post_1797163066235.jpg",
+      "githubPath": "src/assets/images/adjara_palisade_post_1797163066235.jpg",
+      "size": 633032,
+      "hash": "861ee4735567cf4b"
+    },
+    {
+      "id": "image:adjara_palisade_vert_1797163066097.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_palisade_vert_1797163066097.jpg",
+      "githubPath": "src/assets/images/adjara_palisade_vert_1797163066097.jpg",
+      "size": 313828,
+      "hash": "d8282bc2d5d71e0d"
+    },
+    {
+      "id": "image:adjara_stone_gate_4x1_closed_1797162305405.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_stone_gate_4x1_closed_1797162305405.jpg",
+      "githubPath": "src/assets/images/adjara_stone_gate_4x1_closed_1797162305405.jpg",
+      "size": 707759,
+      "hash": "71a78c27495eedd6"
+    },
+    {
+      "id": "image:adjara_stone_gate_4x1_closed_v2_1797162342458.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_stone_gate_4x1_closed_v2_1797162342458.jpg",
+      "githubPath": "src/assets/images/adjara_stone_gate_4x1_closed_v2_1797162342458.jpg",
+      "size": 635974,
+      "hash": "657edc08baabe8ad"
+    },
+    {
+      "id": "image:adjara_stone_gate_4x1_wide_closed_1797162368583.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_stone_gate_4x1_wide_closed_1797162368583.jpg",
+      "githubPath": "src/assets/images/adjara_stone_gate_4x1_wide_closed_1797162368583.jpg",
+      "size": 666383,
+      "hash": "0e2c6f81aaf106ae"
+    },
+    {
+      "id": "image:adjara_stone_gate_4x1_wide_open_1797162385845.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_stone_gate_4x1_wide_open_1797162385845.jpg",
+      "githubPath": "src/assets/images/adjara_stone_gate_4x1_wide_open_1797162385845.jpg",
+      "size": 696262,
+      "hash": "a3ba3fdaa213c1c9"
+    },
+    {
+      "id": "image:adjara_stone_gate_horiz_closed_1797167814282.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_stone_gate_horiz_closed_1797167814282.jpg",
+      "githubPath": "src/assets/images/adjara_stone_gate_horiz_closed_1797167814282.jpg",
+      "size": 893239,
+      "hash": "e78934bb0d24f5c5"
+    },
+    {
+      "id": "image:adjara_stone_gate_horiz_open_1797167815472.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_stone_gate_horiz_open_1797167815472.jpg",
+      "githubPath": "src/assets/images/adjara_stone_gate_horiz_open_1797167815472.jpg",
+      "size": 889249,
+      "hash": "59b10d98ee487692"
+    },
+    {
+      "id": "image:adjara_stone_gate_vert_closed_1797167815944.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_stone_gate_vert_closed_1797167815944.jpg",
+      "githubPath": "src/assets/images/adjara_stone_gate_vert_closed_1797167815944.jpg",
+      "size": 517582,
+      "hash": "0a81277fd20a7891"
+    },
+    {
+      "id": "image:adjara_watchtower_lv1_1797159413872.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_watchtower_lv1_1797159413872.jpg",
+      "githubPath": "src/assets/images/adjara_watchtower_lv1_1797159413872.jpg",
+      "size": 463098,
+      "hash": "e006f6bd9bdff2af"
+    },
+    {
+      "id": "image:adjara_watchtower_lv2_1797159411279.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_watchtower_lv2_1797159411279.jpg",
+      "githubPath": "src/assets/images/adjara_watchtower_lv2_1797159411279.jpg",
+      "size": 556420,
+      "hash": "d9eba55026a75bee"
+    },
+    {
+      "id": "image:adjara_wood_gate_3x1_closed_1797162307219.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_wood_gate_3x1_closed_1797162307219.jpg",
+      "githubPath": "src/assets/images/adjara_wood_gate_3x1_closed_1797162307219.jpg",
+      "size": 663419,
+      "hash": "2fccaea1461539f2"
+    },
+    {
+      "id": "image:adjara_wood_gate_3x1_open_1797162344365.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_wood_gate_3x1_open_1797162344365.jpg",
+      "githubPath": "src/assets/images/adjara_wood_gate_3x1_open_1797162344365.jpg",
+      "size": 689150,
+      "hash": "7b4eeeb3c3139c9b"
+    },
+    {
+      "id": "image:adjara_wood_gate_closed_1797161475408.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_wood_gate_closed_1797161475408.jpg",
+      "githubPath": "src/assets/images/adjara_wood_gate_closed_1797161475408.jpg",
+      "size": 629787,
+      "hash": "0877256dd1c5ee74"
+    },
+    {
+      "id": "image:adjara_wood_gate_horiz_closed_1797167812031.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_wood_gate_horiz_closed_1797167812031.jpg",
+      "githubPath": "src/assets/images/adjara_wood_gate_horiz_closed_1797167812031.jpg",
+      "size": 807066,
+      "hash": "a639a530a3a42abd"
+    },
+    {
+      "id": "image:adjara_wood_gate_horiz_open_1797167811949.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_wood_gate_horiz_open_1797167811949.jpg",
+      "githubPath": "src/assets/images/adjara_wood_gate_horiz_open_1797167811949.jpg",
+      "size": 804095,
+      "hash": "74ff986d4064ff26"
+    },
+    {
+      "id": "image:adjara_wood_gate_open_1797161473663.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_wood_gate_open_1797161473663.jpg",
+      "githubPath": "src/assets/images/adjara_wood_gate_open_1797161473663.jpg",
+      "size": 645187,
+      "hash": "2bf1521b907186a4"
+    },
+    {
+      "id": "image:adjara_wood_gate_vert_closed_1797167815294.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_wood_gate_vert_closed_1797167815294.jpg",
+      "githubPath": "src/assets/images/adjara_wood_gate_vert_closed_1797167815294.jpg",
+      "size": 502649,
+      "hash": "0cd27af193756f2f"
+    },
+    {
+      "id": "image:adjarian_worker_harvesting_1797144579187.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjarian_worker_harvesting_1797144579187.jpg",
+      "githubPath": "src/assets/images/adjarian_worker_harvesting_1797144579187.jpg",
+      "size": 623577,
+      "hash": "50a16da0fd54b4f7"
+    },
+    {
+      "id": "image:adjarian_worker_sowing_1797144565013.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjarian_worker_sowing_1797144565013.jpg",
+      "githubPath": "src/assets/images/adjarian_worker_sowing_1797144565013.jpg",
+      "size": 409735,
+      "hash": "ce2f0b394d89ea42"
     },
     {
       "id": "image:feodalebi_app_icon_1796731087711.jpg",
@@ -465,12 +825,44 @@
       "hash": "bd51dcce7be1d3fe"
     },
     {
+      "id": "image:worker_female_harvest_sheet_1797149611024.jpg",
+      "category": "image",
+      "url": "/src/assets/images/worker_female_harvest_sheet_1797149611024.jpg",
+      "githubPath": "src/assets/images/worker_female_harvest_sheet_1797149611024.jpg",
+      "size": 400872,
+      "hash": "2b203845b88853fd"
+    },
+    {
+      "id": "image:worker_female_seed_sheet_1797149609491.jpg",
+      "category": "image",
+      "url": "/src/assets/images/worker_female_seed_sheet_1797149609491.jpg",
+      "githubPath": "src/assets/images/worker_female_seed_sheet_1797149609491.jpg",
+      "size": 399821,
+      "hash": "01686162a626cd49"
+    },
+    {
+      "id": "image:worker_male_harvest_sheet_1797149609802.jpg",
+      "category": "image",
+      "url": "/src/assets/images/worker_male_harvest_sheet_1797149609802.jpg",
+      "githubPath": "src/assets/images/worker_male_harvest_sheet_1797149609802.jpg",
+      "size": 415498,
+      "hash": "ddec03754f168577"
+    },
+    {
+      "id": "image:worker_male_seed_sheet_1797149608256.jpg",
+      "category": "image",
+      "url": "/src/assets/images/worker_male_seed_sheet_1797149608256.jpg",
+      "githubPath": "src/assets/images/worker_male_seed_sheet_1797149608256.jpg",
+      "size": 393965,
+      "hash": "b207495c335186c7"
+    },
+    {
       "id": "config:game-parameters.json",
       "category": "config",
       "url": "/config/game-parameters.json",
       "githubPath": "config/game-parameters.json",
-      "size": 44276,
-      "hash": "a7bca6722632ff24"
+      "size": 90078,
+      "hash": "a2f4c640a18c5b26"
     }
   ]
 }

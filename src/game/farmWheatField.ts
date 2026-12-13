@@ -1,5 +1,5 @@
 import type { EntityInstance, GameParameters, TerrainType, WorldSnapshot } from '../core/types.ts';
-import { getBuildingFootprint } from '../core/parameters.ts';
+import { getBuildingFootprint, getEntityFootprintCells } from '../core/parameters.ts';
 import { getEffectiveTerrainAt } from '../core/map/defaultTerrain.ts';
 
 export type FarmWheatPhase = 'depleted' | 'sowing' | 'growing' | 'mature';
@@ -103,15 +103,14 @@ export function buildBuildingOwnerByTile(
   const map = new Map<string, string>();
   for (const ent of entities) {
     if (ent.entityType !== 'building') continue;
-    const fp = getBuildingFootprint(params.buildings[ent.moduleId], ent.orientation);
-    const cx = Math.round(ent.x);
-    const cy = Math.round(ent.y);
-    const minX = cx - Math.floor((fp.w - 1) / 2);
-    const minY = cy - Math.floor((fp.h - 1) / 2);
-    for (let dx = 0; dx < fp.w; dx++) {
-      for (let dy = 0; dy < fp.h; dy++) {
-        map.set(`${minX + dx},${minY + dy}`, ent.id);
-      }
+    const cells = getEntityFootprintCells(
+      Math.round(ent.x),
+      Math.round(ent.y),
+      params.buildings[ent.moduleId],
+      ent.orientation,
+    );
+    for (const c of cells) {
+      map.set(`${c.x},${c.y}`, ent.id);
     }
   }
   return map;

@@ -11,6 +11,7 @@ import {
 import {
   getBuildingFootprint,
   getDiplomaticColor,
+  getEntityFootprintCells,
   getGateEntranceRoadCells,
   resolveDiplomaticRelation,
 } from '../core/parameters.ts';
@@ -88,7 +89,32 @@ function computeGateSpriteRect(
   centerSx: number,
   centerSy: number,
   z: number,
+  orientation: GateOrientation = 'ew',
 ): { drawLeft: number; drawTop: number; drawW: number; drawH: number } {
+  if (orientation === 'horiz') {
+    const drawW = (moduleId === 'wood_gate' ? 195 : 258) * z;
+    const drawH = drawW / Math.max(0.5, spriteAspect);
+    const anchor = moduleId === 'wood_gate' ? 0.91 : 0.96;
+    const footLift = (moduleId === 'wood_gate' ? 5.5 : 11.0) * z;
+    return {
+      drawLeft: centerSx - drawW / 2,
+      drawTop: centerSy + footLift - drawH * anchor,
+      drawW,
+      drawH,
+    };
+  }
+  if (orientation === 'vert') {
+    const drawH = (moduleId === 'wood_gate' ? 148 : 162) * z;
+    const drawW = drawH * Math.max(0.12, spriteAspect);
+    const anchor = moduleId === 'wood_gate' ? 0.87 : 0.97;
+    const footLift = (moduleId === 'wood_gate' ? 48 : 56) * z;
+    return {
+      drawLeft: centerSx - drawW / 2,
+      drawTop: centerSy + footLift - drawH * anchor,
+      drawW,
+      drawH,
+    };
+  }
   const footprintScreenW = (fw + fh) * (ISO_TILE_W * 0.5) * z;
   const widthFit = moduleId === 'wood_gate' ? 0.96 : 1.04;
   const drawW = footprintScreenW * widthFit;
@@ -284,10 +310,15 @@ export function renderIsometricWorld(
         placementPreview.pinned ? 2.6 : 2,
       );
     } else {
-      drawFootprintOutline(
+      const previewGateParams = placementPreview?.moduleId
+        ? params.buildings[placementPreview.moduleId]
+        : undefined;
+      drawEntityFootprintHighlight(
         ctx,
         previewGx,
         previewGy,
+        previewGateParams,
+        placementPreview?.orientation,
         fw,
         fh,
         camera,
@@ -297,9 +328,6 @@ export function renderIsometricWorld(
         strokeCol,
         placementPreview?.pinned ? 2.6 : 2,
       );
-      const previewGateParams = placementPreview?.moduleId
-        ? params.buildings[placementPreview.moduleId]
-        : undefined;
       if (previewGateParams?.isGate && placementPreview?.orientation) {
         const { archTiles, entrances } = getGateEntranceRoadCells(
           previewGx,
@@ -351,23 +379,35 @@ export function renderIsometricWorld(
     // Translucent building sprite preview so players can inspect exact orientation & fit before confirming
     if (placementPreview && placementPreview.entityType === 'building') {
       const previewBParams = params.buildings[placementPreview.moduleId];
+      const previewSubState =
+        previewBParams?.isGate &&
+        (placementPreview.orientation === 'horiz' || placementPreview.orientation === 'vert')
+          ? placementPreview.orientation
+          : null;
       const previewSprite = getBuildingSprite(
         placementPreview.regionalStyle ?? 'adjara',
         placementPreview.moduleId,
         'active',
+        previewSubState,
       );
       if (previewSprite && previewBParams) {
         const z = camera.zoom;
         const aspect = previewSprite.width / Math.max(1, previewSprite.height);
-        const minGX = Math.round(previewGx) - Math.floor((fw - 1) / 2);
-        const minGY = Math.round(previewGy) - Math.floor((fh - 1) / 2);
-        const centerPt = gridToScreen(
-          previewBParams.isGate ? minGX + (fw - 1) * 0.5 : previewGx,
-          previewBParams.isGate ? minGY + (fh - 1) * 0.5 : previewGy,
-          camera,
-          width,
-          height,
-        );
+        let anchorGx = previewGx;
+        let anchorGy = previewGy;
+        if (previewBParams.isGate) {
+          const gateCells = getEntityFootprintCells(
+            Math.round(previewGx),
+            Math.round(previewGy),
+            previewBParams,
+            placementPreview.orientation,
+          );
+          if (gateCells.length > 0) {
+            anchorGx = gateCells.reduce((s, c) => s + c.x, 0) / gateCells.length;
+            anchorGy = gateCells.reduce((s, c) => s + c.y, 0) / gateCells.length;
+          }
+        }
+        const centerPt = gridToScreen(anchorGx, anchorGy, camera, width, height);
         let drawW: number;
         let drawH: number;
         let drawLeft: number;
@@ -382,6 +422,7 @@ export function renderIsometricWorld(
             centerPt.sx,
             centerPt.sy,
             z,
+            placementPreview.orientation ?? 'ew',
           );
           drawLeft = rect.drawLeft;
           drawTop = rect.drawTop;
@@ -668,8 +709,23 @@ export function renderIsometricWorld(
     // Slightly bias building depth by bottom edge of its footprint for natural foreground sorting
     let depthBias = 0;
     if (ent.entityType === 'building') {
-      const fp = getBuildingFootprint(params.buildings[ent.moduleId], ent.orientation);
-      depthBias = (fp.w + fp.h - 2) * 0.14;
+      const bParams = params.buildings[ent.moduleId];
+      if (bParams?.isGate && (ent.orientation === 'horiz' || ent.orientation === 'vert')) {
+        const gateCells = getEntityFootprintCells(
+          Math.round(ent.x),
+          Math.round(ent.y),
+          bParams,
+          ent.orientation,
+        );
+        if (gateCells.length > 0) {
+          const avgX = gateCells.reduce((s, c) => s + c.x, 0) / gateCells.length;
+          const avgY = gateCells.reduce((s, c) => s + c.y, 0) / gateCells.length;
+          depthBias = avgX + avgY - (ent.x + ent.y) + 0.08;
+        }
+      } else {
+        const fp = getBuildingFootprint(bParams, ent.orientation);
+        depthBias = (fp.w + fp.h - 2) * 0.14;
+      }
     }
     queue.push({
       kind: 'entity',
@@ -894,6 +950,55 @@ function drawFootprintOutline(
     maxX,
     minY,
     maxY,
+    camera,
+    canvasWidth,
+    canvasHeight,
+    fillStyle,
+    strokeStyle,
+    lineWidth,
+  );
+}
+
+function drawEntityFootprintHighlight(
+  ctx: CanvasRenderingContext2D,
+  gx: number,
+  gy: number,
+  bParams: GameParameters['buildings'][string] | undefined,
+  orientation: GateOrientation | undefined,
+  fw: number,
+  fh: number,
+  camera: CameraState,
+  canvasWidth: number,
+  canvasHeight: number,
+  fillStyle: string,
+  strokeStyle: string,
+  lineWidth: number,
+): void {
+  if (bParams?.isGate && (orientation === 'horiz' || orientation === 'vert')) {
+    const cells = getEntityFootprintCells(Math.round(gx), Math.round(gy), bParams, orientation);
+    for (const c of cells) {
+      drawFootprintOutline(
+        ctx,
+        c.x,
+        c.y,
+        1,
+        1,
+        camera,
+        canvasWidth,
+        canvasHeight,
+        fillStyle,
+        strokeStyle,
+        lineWidth,
+      );
+    }
+    return;
+  }
+  drawFootprintOutline(
+    ctx,
+    gx,
+    gy,
+    fw,
+    fh,
     camera,
     canvasWidth,
     canvasHeight,
@@ -1877,24 +1982,26 @@ function drawAdjarianBuilding(
   const visualScale = bParams?.visualScale ?? 4.0;
   const targetH = HUMAN_REF_HEIGHT_PX * z * visualScale;
 
-  // For asymmetric 2x1 / 1x2 gates, anchor visual center cleanly on the geometric midpoint of both tiles
+  // For multi-tile gates, anchor visual center cleanly on the geometric midpoint of all occupied tiles
   let drawCx = cx;
   let drawCy = cy;
-  if (bParams?.isGate && (fw !== 1 || fh !== 1)) {
-    const minGX = Math.round(ent.x) - Math.floor((fw - 1) / 2);
-    const minGY = Math.round(ent.y) - Math.floor((fh - 1) / 2);
-    const midPt = gridToScreen(
-      minGX + (fw - 1) * 0.5,
-      minGY + (fh - 1) * 0.5,
-      camera,
-      canvasWidth,
-      canvasHeight,
+  if (bParams?.isGate) {
+    const gateCells = getEntityFootprintCells(
+      Math.round(ent.x),
+      Math.round(ent.y),
+      bParams,
+      ent.orientation,
     );
-    drawCx = midPt.sx;
-    drawCy = midPt.sy;
+    if (gateCells.length > 1) {
+      const avgX = gateCells.reduce((s, c) => s + c.x, 0) / gateCells.length;
+      const avgY = gateCells.reduce((s, c) => s + c.y, 0) / gateCells.length;
+      const midPt = gridToScreen(avgX, avgY, camera, canvasWidth, canvasHeight);
+      drawCx = midPt.sx;
+      drawCy = midPt.sy;
+    }
   }
 
-  // 1. Selection diamond around footprint (tight fence bounds for Farm, exact footprint bounds for others including 1x1 Watchtower & 2x1/1x2 Gate)
+  // 1. Selection diamond around footprint (tight fence bounds for Farm, exact footprint bounds for others including 4-axis Gates)
   if (isSelected) {
     if (ent.moduleId === 'farm') {
       const fenceBounds = getFarmFenceBounds(
@@ -1916,10 +2023,12 @@ function drawAdjarianBuilding(
         2.6,
       );
     } else {
-      drawFootprintOutline(
+      drawEntityFootprintHighlight(
         ctx,
         Math.round(ent.x),
         Math.round(ent.y),
+        bParams,
+        ent.orientation,
         fw,
         fh,
         camera,
@@ -1934,7 +2043,16 @@ function drawAdjarianBuilding(
 
   // 3. Draw high-res principality & state-aware pre-rendered building sprite
   const buildingState = resolveBuildingSpriteState(ent);
-  const sprite = getBuildingSprite(ent.regionalStyle, ent.moduleId, buildingState);
+  const gateSubState =
+    bParams?.isGate && (ent.orientation === 'horiz' || ent.orientation === 'vert')
+      ? ent.orientation
+      : null;
+  const sprite = getBuildingSprite(
+    ent.regionalStyle,
+    ent.moduleId,
+    buildingState,
+    gateSubState,
+  );
   let flagX = drawCx;
   let flagY = drawCy - targetH * 0.78;
   let topBarY = drawCy - targetH * 0.88;
@@ -1955,6 +2073,7 @@ function drawAdjarianBuilding(
         drawCx,
         drawCy,
         z,
+        ent.orientation ?? 'ew',
       );
       drawLeft = rect.drawLeft;
       drawTop = rect.drawTop;
@@ -1994,6 +2113,28 @@ function drawAdjarianBuilding(
       ctx.translate(-drawCx, 0);
     }
     ctx.drawImage(sprite.canvas, drawLeft, drawTop, drawW, drawH);
+
+    // Open-passage doorway visual & swung-open oak doors for vertical ('vert') gates
+    if (bParams?.isGate && ent.orientation === 'vert' && ent.completed && ent.gateOpen) {
+      const archCy = drawTop + drawH * (ent.moduleId === 'wood_gate' ? 0.57 : 0.50);
+      const halfPassW = Math.max(12 * z, drawW * 0.62);
+      const passH = (ent.moduleId === 'wood_gate' ? 11 : 15) * z;
+      // Warm sunlit passable roadway ribbon through the central arch
+      ctx.fillStyle = 'rgba(214, 184, 118, 0.62)';
+      ctx.beginPath();
+      ctx.ellipse(drawCx, archCy, halfPassW, passH * 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Left & right swung-open iron-strapped oak gate wings
+      ctx.fillStyle = '#5B3418';
+      ctx.strokeStyle = '#241307';
+      ctx.lineWidth = Math.max(0.8, 1.0 * z);
+      const wingW = 4.2 * z;
+      const wingH = passH * 0.92;
+      ctx.fillRect(drawCx - drawW * 0.48 - wingW, archCy - wingH * 0.65, wingW, wingH);
+      ctx.strokeRect(drawCx - drawW * 0.48 - wingW, archCy - wingH * 0.65, wingW, wingH);
+      ctx.fillRect(drawCx + drawW * 0.48, archCy - wingH * 0.65, wingW, wingH);
+      ctx.strokeRect(drawCx + drawW * 0.48, archCy - wingH * 0.65, wingW, wingH);
+    }
     ctx.restore();
 
     if (!ent.completed) {
@@ -2986,15 +3127,11 @@ function drawProceduralFortification(args: {
       if (other.id === ent.id || other.entityType !== 'building') return false;
       const bp = params.buildings[other.moduleId];
       if (!bp?.isFortification && !bp?.allowAdjacentWall) return false;
-      const fp = getBuildingFootprint(bp, other.orientation);
       const ox = Math.round(other.x);
       const oy = Math.round(other.y);
-      if (fp.w === 1 && fp.h === 1) {
-        return ox === nx && oy === ny;
-      }
-      const minX = ox - Math.floor((fp.w - 1) / 2);
-      const minY = oy - Math.floor((fp.h - 1) / 2);
-      return nx >= minX && nx < minX + fp.w && ny >= minY && ny < minY + fp.h;
+      return getEntityFootprintCells(ox, oy, bp, other.orientation).some(
+        (c) => c.x === nx && c.y === ny,
+      );
     });
 
   // All 8 grid directions: N, E, S, W + NE, SE, SW, NW (supports horizontal, vertical, diagonals & corners)
@@ -3278,12 +3415,11 @@ function drawProceduralFortification(args: {
           if (other.id === ent.id || other.entityType !== 'building') return false;
           const bp = params.buildings[other.moduleId];
           if (!bp?.isGate) return false;
-          const fp = getBuildingFootprint(bp, other.orientation);
           const ox = Math.round(other.x);
           const oy = Math.round(other.y);
-          const minX = ox - Math.floor((fp.w - 1) / 2);
-          const minY = oy - Math.floor((fp.h - 1) / 2);
-          return nx >= minX && nx < minX + fp.w && ny >= minY && ny < minY + fp.h;
+          return getEntityFootprintCells(ox, oy, bp, other.orientation).some(
+            (c) => c.x === nx && c.y === ny,
+          );
         });
 
       const touchesGateStraight =

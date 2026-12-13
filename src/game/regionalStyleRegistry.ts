@@ -435,7 +435,7 @@ export function getBuildingSpriteSpec(
   const withGateVersion = (spec: BuildingSpriteSpec | null): BuildingSpriteSpec | null => {
     if (!spec) return null;
     if ((buildingModuleId === 'gate' || buildingModuleId === 'wood_gate') && !spec.url.includes('?')) {
-      return { ...spec, url: `${spec.url}?v=24` };
+      return { ...spec, url: `${spec.url}?v=26` };
     }
     return spec;
   };

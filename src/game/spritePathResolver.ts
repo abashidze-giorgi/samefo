@@ -332,6 +332,12 @@ function buildCandidateKeysForPrincipality(
   if (sub) {
     keys.push(`${p}/${category}/${elementId}/${requestedState}/${sub}`);
   }
+  if (requestedState !== baseState && sub) {
+    if (dir) {
+      keys.push(`${p}/${category}/${elementId}/${baseState}/${sub}/${dir}`);
+    }
+    keys.push(`${p}/${category}/${elementId}/${baseState}/${sub}`);
+  }
   if (dir) {
     keys.push(`${p}/${category}/${elementId}/${requestedState}/${dir}`);
   }

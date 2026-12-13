@@ -17,7 +17,7 @@ export type RoadTerrainType = 'road_dirt' | 'road_cobble' | 'road_royal';
 export type RoadTier = 1 | 2 | 3;
 
 export type BridgeOrientation = 'NW_SE' | 'NE_SW' | 'E_W' | 'N_S';
-export type GateOrientation = 'ew' | 'ns';
+export type GateOrientation = 'ew' | 'ns' | 'horiz' | 'vert';
 export type BridgeMaterial = 'wood' | 'stone';
 export type BridgeWidthTier = 1 | 2 | 3;
 

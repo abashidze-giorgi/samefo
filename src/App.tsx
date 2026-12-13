@@ -80,6 +80,7 @@ import {
   formatResourceCost,
   getBuildingFootprint,
   getDefaultParameters,
+  getEntityFootprintCells,
   getRoadBuildConfig,
   resolveDiplomaticRelation,
   sanitizeParameters,
@@ -2158,13 +2159,14 @@ export default function App() {
       const isBlockedByBuilding = (tx: number, ty: number) =>
         Object.values(snapshot.entities).some((ent) => {
           if (ent.entityType !== 'building') return false;
-          const fp = getBuildingFootprint(
+          const cells = getEntityFootprintCells(
+            Math.round(ent.x),
+            Math.round(ent.y),
             snapshot.parameters.buildings[ent.moduleId],
             ent.orientation,
           );
-          return (
-            Math.abs(tx - ent.x) <= fp.w * 0.5 + 0.15 &&
-            Math.abs(ty - ent.y) <= fp.h * 0.5 + 0.15
+          return cells.some(
+            (c) => Math.abs(tx - c.x) <= 0.65 && Math.abs(ty - c.y) <= 0.65,
           );
         });
 
@@ -2795,7 +2797,15 @@ export default function App() {
         (e.code === 'KeyR' || e.key === 'r' || e.key === 'R' || e.key === 'რ')
       ) {
         e.preventDefault();
-        setPendingGateOrientation((prev) => (prev === 'ns' ? 'ew' : 'ns'));
+        setPendingGateOrientation((prev) =>
+          prev === 'ew'
+            ? 'horiz'
+            : prev === 'horiz'
+              ? 'ns'
+              : prev === 'ns'
+                ? 'vert'
+                : 'ew',
+        );
         tacticalAudio.play('click');
         return;
       }
@@ -3257,13 +3267,14 @@ export default function App() {
                   const isBlockedByBuilding = (tx: number, ty: number) =>
                     Object.values(snapshot.entities).some((ent) => {
                       if (ent.entityType !== 'building') return false;
-                      const fp = getBuildingFootprint(
+                      const cells = getEntityFootprintCells(
+                        Math.round(ent.x),
+                        Math.round(ent.y),
                         snapshot.parameters.buildings[ent.moduleId],
                         ent.orientation,
                       );
-                      return (
-                        Math.abs(tx - ent.x) <= fp.w * 0.5 + 0.15 &&
-                        Math.abs(ty - ent.y) <= fp.h * 0.5 + 0.15
+                      return cells.some(
+                        (c) => Math.abs(tx - c.x) <= 0.65 && Math.abs(ty - c.y) <= 0.65,
                       );
                     });
                   const plan = planBridgeBlueprint({
@@ -3512,11 +3523,19 @@ export default function App() {
                             {isGateBuild && (
                               <span className="text-[11px] font-semibold text-[#C8B99F]">
                                 ·{' '}
-                                {pendingGateOrientation === 'auto'
-                                  ? `ავტო (${activeOrient === 'ns' ? `1×${gateSpan}` : `${gateSpan}×1`})`
-                                  : pendingGateOrientation === 'ew'
-                                    ? `${gateSpan}×1 (აღმ–დას)`
-                                    : `1×${gateSpan} (ჩრდ–სამხ)`}
+                                {(() => {
+                                  const labelFor = (o: GateOrientation) =>
+                                    o === 'horiz'
+                                      ? `${gateSpan}×1 (ჰორიზ ─)`
+                                      : o === 'vert'
+                                        ? `${gateSpan}×1 (ვერტ │)`
+                                        : o === 'ns'
+                                          ? `1×${gateSpan} (ჩრდ–სამხ ╱)`
+                                          : `${gateSpan}×1 (აღმ–დას ╲)`;
+                                  return pendingGateOrientation === 'auto'
+                                    ? `ავტო · ${labelFor(activeOrient)}`
+                                    : labelFor(pendingGateOrientation);
+                                })()}
                               </span>
                             )}
                           </div>
@@ -3549,7 +3568,13 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 setPendingGateOrientation((prev) =>
-                                  prev === 'ns' ? 'ew' : 'ns',
+                                  prev === 'ew'
+                                    ? 'horiz'
+                                    : prev === 'horiz'
+                                      ? 'ns'
+                                      : prev === 'ns'
+                                        ? 'vert'
+                                        : 'ew',
                                 );
                                 tacticalAudio.play('click');
                               }}
