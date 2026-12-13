@@ -40,6 +40,7 @@ export interface ProcessedUnitSprite {
 }
 
 export type PalisadeSpritePart = 'iso' | 'horiz' | 'vert' | 'post';
+export type StoneWallSpritePart = 'iso' | 'horiz' | 'vert' | 'post';
 
 export interface ProcessedPalisadePart {
   canvas: HTMLCanvasElement;
@@ -49,6 +50,7 @@ export interface ProcessedPalisadePart {
 
 const spriteCache = new Map<string, ProcessedSprite>();
 const palisadePartCache = new Map<string, ProcessedPalisadePart>();
+const stoneWallPartCache = new Map<string, ProcessedPalisadePart>();
 const unitSpriteCache = new Map<string, ProcessedUnitSprite>();
 const loadingUrls = new Set<string>();
 
@@ -117,11 +119,17 @@ export function getBuildingSprite(
 }
 
 const PALISADE_SPRITE_PARTS: PalisadeSpritePart[] = ['iso', 'horiz', 'vert', 'post'];
+const STONE_WALL_SPRITE_PARTS: StoneWallSpritePart[] = ['iso', 'horiz', 'vert', 'post'];
 
-function triggerPalisadePartLoad(part: PalisadeSpritePart): void {
-  const url = `/assets/sprites/adjara/buildings/palisade/${part}/sprite.jpg?v=26`;
-  const cacheKey = `palisade|v26|${part}`;
-  if (palisadePartCache.has(cacheKey) || loadingUrls.has(cacheKey)) return;
+function triggerWallPartLoad(
+  folder: 'palisade' | 'stone_wall',
+  part: PalisadeSpritePart,
+  versionTag: string,
+  cache: Map<string, ProcessedPalisadePart>,
+): void {
+  const url = `/assets/sprites/adjara/buildings/${folder}/${part}/sprite.jpg?v=${versionTag}`;
+  const cacheKey = `${folder}|v${versionTag}|${part}`;
+  if (cache.has(cacheKey) || loadingUrls.has(cacheKey)) return;
   loadingUrls.add(cacheKey);
 
   void (async () => {
@@ -138,11 +146,11 @@ function triggerPalisadePartLoad(part: PalisadeSpritePart): void {
       }
       if (!decoded) return;
       try {
-        const processed = keyWhiteBackgroundAndTrim(decoded, 360, true);
-        palisadePartCache.set(cacheKey, processed);
+        const processed = keyWhiteBackgroundAndTrim(decoded, 380, true);
+        cache.set(cacheKey, processed);
       } catch {
         const fallback = drawFallbackCanvas(decoded);
-        palisadePartCache.set(cacheKey, {
+        cache.set(cacheKey, {
           canvas: fallback,
           width: fallback.width,
           height: fallback.height,
@@ -173,9 +181,24 @@ export function getPalisadePartSprite(
   const cacheKey = `palisade|v26|${part}`;
   const cached = palisadePartCache.get(cacheKey);
   if (cached) return cached;
-  // Preload all 4 modular parts together so straight, diagonal, and corner pieces appear simultaneously
   for (const p of PALISADE_SPRITE_PARTS) {
-    triggerPalisadePartLoad(p);
+    triggerWallPartLoad('palisade', p, '26', palisadePartCache);
+  }
+  return null;
+}
+
+/**
+ * Returns a cached, alpha-keyed photorealistic Adjarian stone wall modular sprite part
+ * ('iso', 'horiz', 'vert', 'post') matching the Adjarian stone gatehouse.
+ */
+export function getStoneWallPartSprite(
+  part: StoneWallSpritePart,
+): ProcessedPalisadePart | null {
+  const cacheKey = `stone_wall|v27|${part}`;
+  const cached = stoneWallPartCache.get(cacheKey);
+  if (cached) return cached;
+  for (const p of STONE_WALL_SPRITE_PARTS) {
+    triggerWallPartLoad('stone_wall', p, '27', stoneWallPartCache);
   }
   return null;
 }

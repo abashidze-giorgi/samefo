@@ -10,9 +10,11 @@ import {
 } from '../core/types.ts';
 import {
   getBuildingFootprint,
+  getBuildingWallBounds,
   getDiplomaticColor,
   getEntityFootprintCells,
   getGateEntranceRoadCells,
+  hasTightBuildingWallBounds,
   resolveDiplomaticRelation,
 } from '../core/parameters.ts';
 import {
@@ -25,7 +27,12 @@ import { renderBridgeBlueprint, renderMapBridges } from './bridgeRenderer.ts';
 import type { BridgeBlueprintResult } from '../core/map/bridges.ts';
 import type { LineBlueprintPlan } from '../core/map/lineBlueprint.ts';
 import type { BridgeGridPoint, BridgeMaterial } from '../core/types.ts';
-import { getBuildingSprite, getPalisadePartSprite, getUnitSprite } from './spriteManager.ts';
+import {
+  getBuildingSprite,
+  getPalisadePartSprite,
+  getStoneWallPartSprite,
+  getUnitSprite,
+} from './spriteManager.ts';
 import {
   resolveBuildingSpriteState,
   resolveEntityDirection8,
@@ -92,10 +99,23 @@ function computeGateSpriteRect(
   orientation: GateOrientation = 'ew',
 ): { drawLeft: number; drawTop: number; drawW: number; drawH: number } {
   if (orientation === 'horiz') {
-    const drawW = (moduleId === 'wood_gate' ? 195 : 258) * z;
+    if (moduleId === 'wood_gate') {
+      // Exact 1:1 closed/open parity; outer palisade wings align flush with palisade/horiz height (37*z) & baseline (cy + 4*z)
+      const drawW = 194 * z;
+      const drawH = 96 * z;
+      const anchor = 0.89;
+      const footLift = 4.5 * z;
+      return {
+        drawLeft: centerSx - drawW / 2,
+        drawTop: centerSy + footLift - drawH * anchor,
+        drawW,
+        drawH,
+      };
+    }
+    const drawW = 258 * z;
     const drawH = drawW / Math.max(0.5, spriteAspect);
-    const anchor = moduleId === 'wood_gate' ? 0.91 : 0.96;
-    const footLift = (moduleId === 'wood_gate' ? 5.5 : 11.0) * z;
+    const anchor = 0.96;
+    const footLift = 11.0 * z;
     return {
       drawLeft: centerSx - drawW / 2,
       drawTop: centerSy + footLift - drawH * anchor,
@@ -104,10 +124,22 @@ function computeGateSpriteRect(
     };
   }
   if (orientation === 'vert') {
-    const drawH = (moduleId === 'wood_gate' ? 148 : 162) * z;
+    if (moduleId === 'wood_gate') {
+      const drawH = 136 * z;
+      const drawW = drawH * Math.max(0.12, spriteAspect);
+      const anchor = 0.88;
+      const footLift = 51 * z;
+      return {
+        drawLeft: centerSx - drawW / 2,
+        drawTop: centerSy + footLift - drawH * anchor,
+        drawW,
+        drawH,
+      };
+    }
+    const drawH = 162 * z;
     const drawW = drawH * Math.max(0.12, spriteAspect);
-    const anchor = moduleId === 'wood_gate' ? 0.87 : 0.97;
-    const footLift = (moduleId === 'wood_gate' ? 48 : 56) * z;
+    const anchor = 0.97;
+    const footLift = 56 * z;
     return {
       drawLeft: centerSx - drawW / 2,
       drawTop: centerSy + footLift - drawH * anchor,
@@ -115,14 +147,21 @@ function computeGateSpriteRect(
       drawH,
     };
   }
+  if (moduleId === 'wood_gate') {
+    // Stub-free 1:1 diagonal wood gate: outer palisade wings (35*z tall) align flush with palisade/iso (37*z) & exact 3-tile slope
+    const drawW = 114 * z;
+    const drawH = 98 * z;
+    return {
+      drawLeft: centerSx - drawW / 2,
+      drawTop: centerSy + 4.0 * z - drawH * 0.715,
+      drawW,
+      drawH,
+    };
+  }
   const footprintScreenW = (fw + fh) * (ISO_TILE_W * 0.5) * z;
-  const widthFit = moduleId === 'wood_gate' ? 0.96 : 1.04;
-  const drawW = footprintScreenW * widthFit;
+  const drawW = footprintScreenW * 1.04;
   const drawH = drawW / Math.max(0.5, spriteAspect);
-  const footLift =
-    moduleId === 'wood_gate'
-      ? (Math.max(fw, fh) * 0.5 * (ISO_TILE_H * 0.5) + 6.5) * z
-      : ((fw + fh) * (ISO_TILE_H * 0.25) + 1.5) * z;
+  const footLift = ((fw + fh) * (ISO_TILE_H * 0.25) + 1.5) * z;
   return {
     drawLeft: centerSx - drawW / 2,
     drawTop: centerSy + footLift - drawH * groundAnchorY,
@@ -290,18 +329,23 @@ export function renderIsometricWorld(
     const previewGx = placementPreview?.gx ?? hoverTile?.x ?? 0;
     const previewGy = placementPreview?.gy ?? hoverTile?.y ?? 0;
 
-    if (placementPreview?.moduleId === 'farm') {
-      const fenceBounds = getFarmFenceBounds(
+    if (
+      placementPreview?.entityType === 'building' &&
+      hasTightBuildingWallBounds(placementPreview.moduleId)
+    ) {
+      const wallBounds = getBuildingWallBounds(
         previewGx,
         previewGy,
-        params.buildings.farm?.visualScale ?? 3.8,
+        placementPreview.moduleId,
+        params.buildings[placementPreview.moduleId],
+        placementPreview.orientation,
       );
       drawBoundsOutline(
         ctx,
-        fenceBounds.minX,
-        fenceBounds.maxX,
-        fenceBounds.minY,
-        fenceBounds.maxY,
+        wallBounds.minX,
+        wallBounds.maxX,
+        wallBounds.minY,
+        wallBounds.maxY,
         camera,
         width,
         height,
@@ -2001,20 +2045,22 @@ function drawAdjarianBuilding(
     }
   }
 
-  // 1. Selection diamond around footprint (tight fence bounds for Farm, exact footprint bounds for others including 4-axis Gates)
+  // 1. Selection diamond strictly aligned to each building's actual walls (exterior flagstones stay outside)
   if (isSelected) {
-    if (ent.moduleId === 'farm') {
-      const fenceBounds = getFarmFenceBounds(
-        Math.round(ent.x),
-        Math.round(ent.y),
-        visualScale,
+    if (hasTightBuildingWallBounds(ent.moduleId)) {
+      const wallBounds = getBuildingWallBounds(
+        ent.x,
+        ent.y,
+        ent.moduleId,
+        bParams,
+        ent.orientation,
       );
       drawBoundsOutline(
         ctx,
-        fenceBounds.minX,
-        fenceBounds.maxX,
-        fenceBounds.minY,
-        fenceBounds.maxY,
+        wallBounds.minX,
+        wallBounds.maxX,
+        wallBounds.minY,
+        wallBounds.maxY,
         camera,
         canvasWidth,
         canvasHeight,
@@ -2114,17 +2160,15 @@ function drawAdjarianBuilding(
     }
     ctx.drawImage(sprite.canvas, drawLeft, drawTop, drawW, drawH);
 
-    // Open-passage doorway visual & swung-open oak doors for vertical ('vert') gates
-    if (bParams?.isGate && ent.orientation === 'vert' && ent.completed && ent.gateOpen) {
-      const archCy = drawTop + drawH * (ent.moduleId === 'wood_gate' ? 0.57 : 0.50);
+    // Open-passage doorway visual & swung-open oak doors for vertical ('vert') stone gate (wood_gate has dedicated working/vert sprite)
+    if (ent.moduleId === 'gate' && ent.orientation === 'vert' && ent.completed && ent.gateOpen) {
+      const archCy = drawTop + drawH * 0.50;
       const halfPassW = Math.max(12 * z, drawW * 0.62);
-      const passH = (ent.moduleId === 'wood_gate' ? 11 : 15) * z;
-      // Warm sunlit passable roadway ribbon through the central arch
+      const passH = 15 * z;
       ctx.fillStyle = 'rgba(214, 184, 118, 0.62)';
       ctx.beginPath();
       ctx.ellipse(drawCx, archCy, halfPassW, passH * 0.45, 0, 0, Math.PI * 2);
       ctx.fill();
-      // Left & right swung-open iron-strapped oak gate wings
       ctx.fillStyle = '#5B3418';
       ctx.strokeStyle = '#241307';
       ctx.lineWidth = Math.max(0.8, 1.0 * z);
@@ -3609,6 +3653,239 @@ function drawProceduralFortification(args: {
         flagX: cx,
         flagY: cy - logH - 6 * z,
         topBarY: cy - logH - 12 * z,
+      };
+    }
+  }
+
+  // Photorealistic Adjarian river-stone wall sprite compositor (all 8 directions + crenellated corner stone turrets)
+  if (isStone) {
+    const isoSprite = getStoneWallPartSprite('iso');
+    const horizSprite = getStoneWallPartSprite('horiz');
+    const vertSprite = getStoneWallPartSprite('vert');
+    const postSprite = getStoneWallPartSprite('post');
+
+    if (isoSprite && horizSprite && vertSprite && postSprite) {
+      const stoneH = (44 + (level - 1) * 3) * z;
+
+      // In stone_wall/iso/sprite.jpg (trimmed 977x858): masonry body spans 0.507 of height, bottom at 0.767 at u=0.50.
+      // Cropping clean interior u=0.30..0.70 removes slanted end caps and yields 1:1 unstretched masonry across 1 tile (35.6*z),
+      // while vertical shearY = -0.0924 locks top & bottom courses to exact 2:1 isometric tile slope (dy/dx = 0.5000).
+      const isoCropStart = 0.30;
+      const isoCropSpan = 0.40;
+      const isoW = 35.6 * z;
+      const isoH = stoneH / 0.507;
+      const isoLeft = cx - isoW * 0.5;
+      const isoTop = cy + 5.0 * z - 0.767 * isoH;
+
+      // In stone_wall/horiz/sprite.jpg (trimmed 740x437): clean interior u=0.05..0.95 spans 65.4*z horizontally at 1:1 stone scale.
+      const horizCropStart = 0.05;
+      const horizCropSpan = 0.90;
+      const horizW = 65.4 * z;
+      const horizH = stoneH * 1.04;
+      const horizLeft = cx - horizW / 2;
+      const horizTop = cy + 5.5 * z - horizH;
+
+      // In stone_wall/vert/sprite.jpg (trimmed 250x1123): front ashlar face + dual crenellated parapet & timber wall-walk.
+      const vertW = 19.6 * z;
+      const vertFullH = stoneH + 34.0 * z;
+
+      // Flush attachment into stone/wood gatehouse flanks without redundant corner bastion
+      const neighborIsGate = (nx: number, ny: number): boolean =>
+        allEntities.some((other) => {
+          if (other.id === ent.id || other.entityType !== 'building') return false;
+          const bp = params.buildings[other.moduleId];
+          if (!bp?.isGate) return false;
+          const ox = Math.round(other.x);
+          const oy = Math.round(other.y);
+          return getEntityFootprintCells(ox, oy, bp, other.orientation).some(
+            (c) => c.x === nx && c.y === ny,
+          );
+        });
+
+      const touchesGateStraight =
+        activeCount === 1 &&
+        ((connN && neighborIsGate(ex, ey - 1)) ||
+          (connE && neighborIsGate(ex + 1, ey)) ||
+          (connS && neighborIsGate(ex, ey + 1)) ||
+          (connW && neighborIsGate(ex - 1, ey)) ||
+          (connNE && neighborIsGate(ex + 1, ey - 1)) ||
+          (connNW && neighborIsGate(ex - 1, ey - 1)) ||
+          (connSE && neighborIsGate(ex + 1, ey + 1)) ||
+          (connSW && neighborIsGate(ex - 1, ey + 1)));
+
+      const drawTurret = isCornerOrJunction && !touchesGateStraight;
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.globalAlpha = ent.completed ? 1 : 0.72 + ent.buildProgress * 0.25;
+
+      // Ground cast shadow strip beneath stone curtain & corner turrets
+      ctx.strokeStyle = 'rgba(16, 20, 12, 0.24)';
+      ctx.lineWidth = Math.max(3, 9.0 * z);
+      ctx.lineCap = 'butt';
+      for (const d of activeDirs) {
+        const edgePt = gridToScreen(ex + d.dx, ey + d.dy, camera, canvasWidth, canvasHeight);
+        ctx.beginPath();
+        ctx.moveTo(cx + 3.0 * z, cy + 4.2 * z);
+        ctx.lineTo(edgePt.sx + 3.0 * z, edgePt.sy + 4.2 * z);
+        ctx.stroke();
+      }
+      if (drawTurret) {
+        ctx.fillStyle = 'rgba(16, 20, 12, 0.26)';
+        ctx.beginPath();
+        ctx.ellipse(cx + 3.5 * z, cy + 6.5 * z, 18.0 * z, 9.0 * z, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (!ent.completed) {
+        const bottomY = cy + 24 * z;
+        const totalRevealH = stoneH + 60 * z;
+        const shownH = totalRevealH * Math.max(0.22, ent.buildProgress);
+        ctx.beginPath();
+        ctx.rect(cx - 56 * z, bottomY - shownH, 112 * z, shownH + 8 * z);
+        ctx.clip();
+      }
+
+      const drawStoneIsoSlice = (mirror: boolean, half: 'full' | 'left' | 'right') => {
+        const sw = isoSprite.width;
+        const sh = isoSprite.height;
+        const uStart = half === 'right' ? 0.45 : 0;
+        const uSpan = half === 'full' ? 1 : 0.55;
+        const srcX = sw * (isoCropStart + isoCropSpan * uStart);
+        const srcW = sw * (isoCropSpan * uSpan);
+        ctx.save();
+        ctx.translate(cx, cy + 5.0 * z);
+        if (mirror) {
+          ctx.scale(-1, 1);
+        }
+        ctx.transform(1, -0.0924, 0, 1, 0, 0);
+        ctx.translate(-cx, -(cy + 5.0 * z));
+        ctx.drawImage(
+          isoSprite.canvas,
+          srcX,
+          0,
+          srcW,
+          sh,
+          isoLeft + isoW * uStart,
+          isoTop,
+          isoW * uSpan,
+          isoH,
+        );
+        ctx.restore();
+      };
+
+      const drawStoneHorizSlice = (half: 'full' | 'left' | 'right') => {
+        const sw = horizSprite.width;
+        const sh = horizSprite.height;
+        const uStart = half === 'right' ? 0.47 : 0;
+        const uSpan = half === 'full' ? 1 : 0.53;
+        const sx = sw * (horizCropStart + horizCropSpan * uStart);
+        const sWidth = sw * (horizCropSpan * uSpan);
+        ctx.drawImage(
+          horizSprite.canvas,
+          sx,
+          0,
+          sWidth,
+          sh,
+          horizLeft + horizW * uStart,
+          horizTop,
+          horizW * uSpan,
+          horizH,
+        );
+      };
+
+      const drawStoneVertSegment = (mode: 'full' | 'nw' | 'se') => {
+        const sw = vertSprite.width;
+        const sh = vertSprite.height;
+        if (mode === 'full') {
+          const baseY = cy + 21.0 * z;
+          ctx.drawImage(
+            vertSprite.canvas,
+            0,
+            0,
+            sw,
+            sh,
+            cx - vertW / 2,
+            baseY - vertFullH,
+            vertW,
+            vertFullH,
+          );
+          return;
+        }
+        if (mode === 'nw') {
+          const baseY = cy + 6.0 * z;
+          const nwH = stoneH + 19.0 * z;
+          ctx.drawImage(
+            vertSprite.canvas,
+            0,
+            0,
+            sw,
+            sh,
+            cx - vertW / 2,
+            baseY - nwH,
+            vertW,
+            nwH,
+          );
+          return;
+        }
+        const srcY = sh * 0.24;
+        const srcH = sh * 0.76;
+        const drawH = stoneH + 17.0 * z;
+        const baseY = cy + 21.0 * z;
+        ctx.drawImage(
+          vertSprite.canvas,
+          0,
+          srcY,
+          sw,
+          srcH,
+          cx - vertW / 2,
+          baseY - drawH,
+          vertW,
+          drawH,
+        );
+      };
+
+      if (isStraightPair && connW && connE) {
+        drawStoneIsoSlice(false, 'full');
+      } else if (isStraightPair && connN && connS) {
+        drawStoneIsoSlice(true, 'full');
+      } else if (isStraightPair && connSW && connNE) {
+        drawStoneHorizSlice('full');
+      } else if (isStraightPair && connNW && connSE) {
+        drawStoneVertSegment('full');
+      } else {
+        // Back half-segments (strict back-to-front isometric depth order)
+        if (connNW) drawStoneVertSegment('nw');
+        if (connN) drawStoneIsoSlice(true, drawTurret ? 'left' : 'full');
+        if (connW) drawStoneIsoSlice(false, drawTurret ? 'left' : 'full');
+        if (connNE) drawStoneHorizSlice(drawTurret ? 'right' : 'full');
+        if (connSW) drawStoneHorizSlice(drawTurret ? 'left' : 'full');
+
+        // Crenellated Adjarian stone corner/junction/endpoint turret matching stone gatehouse towers
+        if (drawTurret) {
+          const postH = stoneH * 1.38;
+          const postAspect = postSprite.width / Math.max(1, postSprite.height);
+          const postW = postH * postAspect;
+          ctx.drawImage(
+            postSprite.canvas,
+            cx - postW / 2,
+            cy + 11.5 * z - postH,
+            postW,
+            postH,
+          );
+        }
+
+        // Front half-segments (rendered in front of corner turret)
+        if (connE) drawStoneIsoSlice(false, drawTurret ? 'right' : 'full');
+        if (connS) drawStoneIsoSlice(true, drawTurret ? 'right' : 'full');
+        if (connSE) drawStoneVertSegment(drawTurret ? 'se' : 'full');
+      }
+
+      ctx.restore();
+      return {
+        flagX: cx,
+        flagY: cy - stoneH - 12 * z,
+        topBarY: cy - stoneH - 18 * z,
       };
     }
   }

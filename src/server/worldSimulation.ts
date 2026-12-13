@@ -42,6 +42,7 @@ import {
   getFarmMaxFoodReserve,
   getFootprintCells,
   getGateEntranceRoadCells,
+  getBuildingWallBounds,
   getPlayerUpkeepPerSec,
   getRoadBuildConfig,
   getTechBonusTotal,
@@ -49,6 +50,7 @@ import {
   getUnitEffectiveRange,
   getUnitEffectiveReloadSec,
   hasNonZeroResources,
+  hasTightBuildingWallBounds,
   MARKET_TRADE_QUANTITIES,
   resolveAutoGateOrientation,
   resolveDiplomaticRelation,
@@ -1426,16 +1428,17 @@ export class WorldSimulationEngine {
     px: number,
     py: number,
     gate: EntityInstance,
-    halfArchPad = 0.44,
-    halfPassDepth = 0.62,
+    halfArchPad = 0.30,
+    halfPassDepth = 0.56,
   ): boolean {
     const geom = this.getGateArchGeometry(gate);
     const dx = px - geom.centerX;
     const dy = py - geom.centerY;
     const tProj = Math.abs(dx * geom.tangentX + dy * geom.tangentY);
     const nProj = Math.abs(dx * geom.normalX + dy * geom.normalY);
-    const depthPad = geom.isDiagonal ? halfPassDepth * Math.SQRT2 : halfPassDepth;
-    return tProj <= geom.halfArchLen + halfArchPad && nProj <= depthPad;
+    const effArchPad = geom.isDiagonal ? halfArchPad * 1.18 : halfArchPad;
+    const depthPad = geom.isDiagonal ? halfPassDepth * 1.15 : halfPassDepth;
+    return tProj <= geom.halfArchLen + effArchPad && nProj <= depthPad;
   }
 
   private isTileGateArchway(gx: number, gy: number): boolean {
@@ -1555,8 +1558,8 @@ export class WorldSimulationEngine {
   }
 
   /**
-   * Tight collision bounds centered accurately on the building's rendered base
-   * (scaled by buildingCollisionScale so units never bump into empty meadow outside walls).
+   * Tight wall collision bounds calibrated directly to each building sprite's actual
+   * masonry/timber walls (exterior flagstones remain walkable outside the walls).
    */
   private getBuildingBounds(building: EntityInstance): {
     minX: number;
@@ -1564,33 +1567,14 @@ export class WorldSimulationEngine {
     minY: number;
     maxY: number;
   } {
-    if (building.moduleId === 'farm') {
-      return getFarmFenceBounds(
-        building.x,
-        building.y,
-        this.parameters.buildings[building.moduleId]?.visualScale ?? 3.8,
-      );
-    }
     const bParams = this.parameters.buildings[building.moduleId];
-    const { w, h } = getBuildingFootprint(bParams, building.orientation);
-    const scale = bParams?.isFortification
-      ? 1.0
-      : clamp(this.parameters.general.buildingCollisionScale ?? 0.72, 0.4, 1.0);
-    const halfW = w * 0.5 * scale;
-    const halfH = h * 0.5 * scale;
-    // Center asymmetric 2x1 / 1x2 gates accurately on the geometric midpoint of their footprint cells
-    const centerX = bParams?.isGate
-      ? Math.round(building.x) - Math.floor((w - 1) / 2) + (w - 1) * 0.5
-      : building.x;
-    const centerY = bParams?.isGate
-      ? Math.round(building.y) - Math.floor((h - 1) / 2) + (h - 1) * 0.5
-      : building.y;
-    return {
-      minX: centerX - halfW,
-      maxX: centerX + halfW,
-      minY: centerY - halfH,
-      maxY: centerY + halfH,
-    };
+    return getBuildingWallBounds(
+      building.x,
+      building.y,
+      building.moduleId,
+      bParams,
+      building.orientation,
+    );
   }
 
   private isDiagonalGate(building: EntityInstance): boolean {
@@ -1607,19 +1591,16 @@ export class WorldSimulationEngine {
     pad = 0,
   ): boolean {
     if (this.isDiagonalGate(building)) {
-      const cells = getEntityFootprintCells(
-        Math.round(building.x),
-        Math.round(building.y),
-        this.parameters.buildings[building.moduleId],
-        building.orientation,
-      );
-      return cells.some(
-        (c) =>
-          px > c.x - 0.5 - pad &&
-          px < c.x + 0.5 + pad &&
-          py > c.y - 0.5 - pad &&
-          py < c.y + 0.5 + pad,
-      );
+      const bParams = this.parameters.buildings[building.moduleId];
+      const span = Math.max(2, Math.round(bParams?.footprintW ?? 3));
+      const geom = this.getGateArchGeometry(building);
+      const dx = px - geom.centerX;
+      const dy = py - geom.centerY;
+      const tProj = Math.abs(dx * geom.tangentX + dy * geom.tangentY);
+      const nProj = Math.abs(dx * geom.normalX + dy * geom.normalY);
+      const halfSpan = span * Math.SQRT1_2;
+      const halfThick = 0.44;
+      return tProj < halfSpan + pad && nProj < halfThick + pad;
     }
     const b = this.getBuildingBounds(building);
     return (
@@ -1639,20 +1620,18 @@ export class WorldSimulationEngine {
       return Math.hypot(target.x - unitX, target.y - unitY);
     }
     if (this.isDiagonalGate(target)) {
-      const cells = getEntityFootprintCells(
-        Math.round(target.x),
-        Math.round(target.y),
-        this.parameters.buildings[target.moduleId],
-        target.orientation,
-      );
-      let minDist = Infinity;
-      for (const c of cells) {
-        const dx = Math.max(c.x - 0.5 - unitX, 0, unitX - (c.x + 0.5));
-        const dy = Math.max(c.y - 0.5 - unitY, 0, unitY - (c.y + 0.5));
-        const d = Math.hypot(dx, dy);
-        if (d < minDist) minDist = d;
-      }
-      return Number.isFinite(minDist) ? minDist : Math.hypot(target.x - unitX, target.y - unitY);
+      const bParams = this.parameters.buildings[target.moduleId];
+      const span = Math.max(2, Math.round(bParams?.footprintW ?? 3));
+      const geom = this.getGateArchGeometry(target);
+      const dx = unitX - geom.centerX;
+      const dy = unitY - geom.centerY;
+      const tProj = Math.abs(dx * geom.tangentX + dy * geom.tangentY);
+      const nProj = Math.abs(dx * geom.normalX + dy * geom.normalY);
+      const halfSpan = span * Math.SQRT1_2;
+      const halfThick = 0.44;
+      const dt = Math.max(0, tProj - halfSpan);
+      const dn = Math.max(0, nProj - halfThick);
+      return Math.hypot(dt, dn);
     }
     const b = this.getBuildingBounds(target);
     const dx = Math.max(b.minX - unitX, 0, unitX - b.maxX);
@@ -1905,8 +1884,8 @@ export class WorldSimulationEngine {
     const maxW = this.parameters.general.mapWidth - 1;
     const maxH = this.parameters.general.mapHeight - 1;
     return {
-      x: clamp(building.x - 0.08, 0.2, maxW - 0.2),
-      y: clamp(b.maxY + 0.2, 0.2, maxH - 0.2),
+      x: clamp((b.minX + b.maxX) * 0.5 - 0.04, 0.2, maxW - 0.2),
+      y: clamp(b.maxY + 0.14, 0.2, maxH - 0.2),
     };
   }
 
@@ -5991,7 +5970,7 @@ export class WorldSimulationEngine {
           // Walk directly to Darbazi's arched front door and step inside for darbaziDropoffDurationSec (default 1.0s)
           const door = this.getBuildingDoorPoint(dropoff);
           const distToDoor = Math.hypot(door.x - unit.x, door.y - unit.y);
-          const enterRange = Math.max(0.35, Math.min(0.6, this.parameters.general.dropoffRange * 0.72));
+          const enterRange = 0.34;
           if (distToDoor > enterRange) {
             this.moveUnitToward(unit, door.x, door.y, unitTerrain, dt);
           } else {
@@ -6005,11 +5984,11 @@ export class WorldSimulationEngine {
           }
           continue;
         } else {
-          // Warehouse exterior drop-off (Lv3 +10% dropoff bonus!)
+          // Warehouse exterior drop-off: workers walk right up against any exterior wall before depositing
           const dist = this.getPerimeterDistance(unit.x, unit.y, dropoff);
-          const dropRange = Math.max(0.45, this.parameters.general.dropoffRange);
+          const dropRange = 0.34;
           if (dist > dropRange) {
-            const stand = this.getExteriorStandPoint(unit.x, unit.y, dropoff, 0.32, unit.id);
+            const stand = this.getExteriorStandPoint(unit.x, unit.y, dropoff, 0.14, unit.id);
             this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
           } else {
             const ownerPlayer = this.players[unit.ownerUid];
@@ -6621,8 +6600,8 @@ export class WorldSimulationEngine {
         }
         if (
           gate.gateOpen &&
-          dist <= (geom.archTiles.length >= 2 ? 1.45 : 0.95) &&
-          this.isPointInGateArchway(u.x, u.y, gate, 0.52, 0.62)
+          dist <= (geom.archTiles.length >= 2 ? 1.35 : 0.90) &&
+          this.isPointInGateArchway(u.x, u.y, gate, 0.36, 0.58)
         ) {
           anyUnitInsideArch = true;
         }
@@ -7060,9 +7039,8 @@ export class WorldSimulationEngine {
       if (mover && mover.entityType === 'unit') {
         const bParams = this.parameters.buildings[ent.moduleId];
         if (bParams?.isGate && ent.completed) {
-          // Flanking stone piers are ALWAYS solid; ONLY the center archway tile is passable while open!
-          // While open, any unit (friendly OR enemy breaching in) may walk through the center arch.
-          if (ent.gateOpen === true && this.isPointInGateArchway(px, py, ent, 0.44, 0.62)) {
+          // Flanking stone/timber piers are ALWAYS solid; ONLY the narrow center archway opening is passable while open!
+          if (ent.gateOpen === true && this.isPointInGateArchway(px, py, ent, 0.30, 0.56)) {
             continue;
           }
         }
@@ -7157,7 +7135,7 @@ export class WorldSimulationEngine {
           b.completed &&
           !b.gateLocked &&
           this.isUnitFriendlyToGate(unit, b) &&
-          this.isPointInGateArchway(px, py, b, 0.44, 0.62);
+          this.isPointInGateArchway(px, py, b, 0.30, 0.56);
         if (!unlockedFriendlyArch) {
           return true;
         }
@@ -7281,15 +7259,45 @@ export class WorldSimulationEngine {
     for (const ent of Object.values(this.entities)) {
       if (ent.entityType !== 'building' || ent.hp <= 0) continue;
       const bParams = this.parameters.buildings[ent.moduleId];
-      const cells = getEntityFootprintCells(
-        Math.round(ent.x),
-        Math.round(ent.y),
-        bParams,
-        ent.orientation,
-      );
-      for (const c of cells) {
-        if (c.x < 0 || c.y < 0 || c.x >= w || c.y >= h) continue;
-        mask[c.y * w + c.x] = 1;
+      if (!bParams?.isGate && hasTightBuildingWallBounds(ent.moduleId)) {
+        // Mark ONLY integer tiles strictly covered by the building's actual walls so exterior flagstones stay walkable in A*
+        const wb = this.getBuildingBounds(ent);
+        const minTx = Math.max(0, Math.floor(wb.minX - 0.04));
+        const maxTx = Math.min(w - 1, Math.ceil(wb.maxX + 0.04));
+        const minTy = Math.max(0, Math.floor(wb.minY - 0.04));
+        const maxTy = Math.min(h - 1, Math.ceil(wb.maxY + 0.04));
+        let markedAny = false;
+        for (let ty = minTy; ty <= maxTy; ty++) {
+          for (let tx = minTx; tx <= maxTx; tx++) {
+            if (
+              tx >= wb.minX - 0.04 &&
+              tx <= wb.maxX + 0.04 &&
+              ty >= wb.minY - 0.04 &&
+              ty <= wb.maxY + 0.04
+            ) {
+              mask[ty * w + tx] = 1;
+              markedAny = true;
+            }
+          }
+        }
+        if (!markedAny) {
+          const rx = Math.round(ent.x);
+          const ry = Math.round(ent.y);
+          if (rx >= 0 && ry >= 0 && rx < w && ry < h) {
+            mask[ry * w + rx] = 1;
+          }
+        }
+      } else {
+        const cells = getEntityFootprintCells(
+          Math.round(ent.x),
+          Math.round(ent.y),
+          bParams,
+          ent.orientation,
+        );
+        for (const c of cells) {
+          if (c.x < 0 || c.y < 0 || c.x >= w || c.y >= h) continue;
+          mask[c.y * w + c.x] = 1;
+        }
       }
 
       if (bParams?.isGate && ent.completed) {
@@ -7707,7 +7715,7 @@ export class WorldSimulationEngine {
         destBlocker.completed &&
         !destBlocker.gateLocked &&
         this.isUnitFriendlyToGate(unit, destBlocker) &&
-        this.isPointInGateArchway(destX, destY, destBlocker, 0.44, 0.62);
+        this.isPointInGateArchway(destX, destY, destBlocker, 0.30, 0.56);
       if (!isFriendlyUnlockedArch) {
         const stand = this.getExteriorStandPoint(unit.x, unit.y, destBlocker, 0.18, unit.id);
         destX = stand.x;
@@ -8113,7 +8121,7 @@ export class WorldSimulationEngine {
         const destN = (destX - geom.centerX) * geom.normalX + (destY - geom.centerY) * geom.normalY;
         if (curN * destN <= 0.25) {
           const curT = (unit.x - geom.centerX) * geom.tangentX + (unit.y - geom.centerY) * geom.tangentY;
-          const targetT = clamp(curT, -geom.halfArchLen - 0.15, geom.halfArchLen + 0.15);
+          const targetT = clamp(curT, -geom.halfArchLen - 0.10, geom.halfArchLen + 0.10);
           const lateralErr = targetT - curT;
           if (Math.abs(lateralErr) > 0.06) {
             const funnelStep = Math.sign(lateralErr) * Math.min(Math.abs(lateralErr), stepDist);

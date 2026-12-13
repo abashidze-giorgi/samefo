@@ -688,6 +688,107 @@ export function getBuildingRadius(
   return Math.max(w, h) * 0.55;
 }
 
+export interface BuildingWallBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+interface CalibratedWallSpec {
+  refVisualScale: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/**
+ * Pixel-calibrated tight wall bounds in isometric grid units relative to (ent.x, ent.y)
+ * for every building sprite. Strictly wraps the building's actual stone/timber walls
+ * while leaving exterior cobblestone aprons and walkways outside as passable ground.
+ */
+const BUILDING_WALL_BOUNDS_SPECS: Record<string, CalibratedWallSpec> = {
+  samamasakhliso:    { refVisualScale: 5.6, minX: -0.52, maxX: 0.88, minY: -0.52, maxY: 0.90 },
+  warehouse:         { refVisualScale: 3.8, minX: -0.64, maxX: 0.56, minY: -0.58, maxY: 0.48 },
+  house:             { refVisualScale: 3.4, minX: -0.46, maxX: 0.44, minY: -0.46, maxY: 0.46 },
+  farm:              { refVisualScale: 3.8, minX: -0.64, maxX: 0.96, minY: -0.64, maxY: 0.96 },
+  market:            { refVisualScale: 4.2, minX: -0.50, maxX: 0.70, minY: -0.52, maxY: 0.68 },
+  smithy:            { refVisualScale: 4.0, minX: -0.64, maxX: 0.50, minY: -0.56, maxY: 0.46 },
+  infantry_barracks: { refVisualScale: 4.8, minX: -0.78, maxX: 1.02, minY: -0.78, maxY: 1.02 },
+  archer_barracks:   { refVisualScale: 4.2, minX: -0.72, maxX: 0.84, minY: -0.70, maxY: 0.84 },
+  cavalry_barracks:  { refVisualScale: 4.6, minX: -0.64, maxX: 0.98, minY: -0.64, maxY: 1.02 },
+  academy:           { refVisualScale: 5.2, minX: -0.58, maxX: 0.86, minY: -0.58, maxY: 0.86 },
+  artillery_foundry: { refVisualScale: 4.8, minX: -0.62, maxX: 0.96, minY: -0.62, maxY: 0.96 },
+  watchtower:        { refVisualScale: 4.5, minX: -0.20, maxX: 0.40, minY: -0.20, maxY: 0.40 },
+  coal_mine:         { refVisualScale: 3.6, minX: -0.48, maxX: 0.68, minY: -0.48, maxY: 0.68 },
+  iron_mine:         { refVisualScale: 3.6, minX: -0.48, maxX: 0.68, minY: -0.48, maxY: 0.68 },
+  gold_mine:         { refVisualScale: 3.6, minX: -0.48, maxX: 0.68, minY: -0.48, maxY: 0.68 },
+};
+
+export function hasTightBuildingWallBounds(moduleId: string): boolean {
+  return Boolean(BUILDING_WALL_BOUNDS_SPECS[moduleId]);
+}
+
+/**
+ * Returns the exact impassable wall bounds (used identically for green selection diamonds,
+ * unit wall collision, pathfinding obstacle cells, and exterior stand/drop-off points).
+ * Exterior flagstones outside the walls remain walkable; building placement spacing rules
+ * continue to use the full integer tile footprint.
+ */
+export function getBuildingWallBounds(
+  x: number,
+  y: number,
+  moduleId: string,
+  bParams: BuildingParam | undefined,
+  orientation?: GateOrientation,
+): BuildingWallBounds {
+  const spec = BUILDING_WALL_BOUNDS_SPECS[moduleId];
+  if (spec) {
+    const rawScale = (bParams?.visualScale ?? spec.refVisualScale) / spec.refVisualScale;
+    const scale = Math.max(0.6, Math.min(2.0, Number.isFinite(rawScale) ? rawScale : 1));
+    return {
+      minX: x + spec.minX * scale,
+      maxX: x + spec.maxX * scale,
+      minY: y + spec.minY * scale,
+      maxY: y + spec.maxY * scale,
+    };
+  }
+
+  const { w, h } = getBuildingFootprint(bParams, orientation);
+  if (bParams?.isGate) {
+    const centerX = Math.round(x) - Math.floor((w - 1) / 2) + (w - 1) * 0.5;
+    const centerY = Math.round(y) - Math.floor((h - 1) / 2) + (h - 1) * 0.5;
+    // Keep full span along wall tangent for flanking towers, tight wall thickness along pass normal
+    const halfW = orientation === 'ns' ? 0.44 : w * 0.5;
+    const halfH = orientation === 'ns' ? h * 0.5 : 0.44;
+    return {
+      minX: centerX - halfW,
+      maxX: centerX + halfW,
+      minY: centerY - halfH,
+      maxY: centerY + halfH,
+    };
+  }
+
+  if (bParams?.isFortification) {
+    return {
+      minX: x - 0.46,
+      maxX: x + 0.46,
+      minY: y - 0.46,
+      maxY: y + 0.46,
+    };
+  }
+
+  const halfW = w * 0.36;
+  const halfH = h * 0.36;
+  return {
+    minX: x - halfW,
+    maxX: x + halfW,
+    minY: y - halfH,
+    maxY: y + halfH,
+  };
+}
+
 export function getFootprintCells(
   cx: number,
   cy: number,

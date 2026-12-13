@@ -790,7 +790,20 @@ export function isBridgeStepAllowed(
   if (fromBridge && toBridge) {
     // Both tiles on the SAME completed bridge: allow movement along deck/lanes
     if (fromBridge.id === toBridge.id) {
-      return toBridge.completed;
+      if (!toBridge.completed) return false;
+      // On cardinal bridges, prevent diagonal steps from clipping across an off-deck corner
+      if (
+        fromBridge.stepX * fromBridge.stepY === 0 &&
+        fromX !== toX &&
+        fromY !== toY
+      ) {
+        const c1 = index.deckMap.get(tileKey(toX, fromY));
+        const c2 = index.deckMap.get(tileKey(fromX, toY));
+        if (c1?.id !== fromBridge.id || c2?.id !== fromBridge.id) {
+          return false;
+        }
+      }
+      return true;
     }
     return false;
   }
@@ -834,8 +847,8 @@ export function isBridgeStepAllowed(
 }
 
 /**
- * Clamps a continuous unit position (x, y) strictly inside the lateral railings of a bridge
- * when the unit is currently on that bridge deck (so separation forces never shove units off railings).
+ * Clamps a continuous unit position (x, y) strictly inside the visual lateral railings
+ * of a bridge (matching bridgeRenderer.ts deck half-widths for 1/2/3-lane cardinal & diagonal spans).
  */
 export function clampPositionInsideBridgeRailing(
   x: number,
@@ -863,7 +876,7 @@ export function clampPositionInsideBridgeRailing(
   const projU = rx * ux + ry * uy;
   const projV = rx * vx + ry * vy;
 
-  // Compute exact perpendicular bounds of the bridge deck tiles (minus a crisp railing inset)
+  // Match bridgeRenderer.ts visual deck half-widths minus timber/stone railing parapet width
   let minV = Infinity;
   let maxV = -Infinity;
   for (const d of bridge.deckTiles) {
@@ -872,10 +885,13 @@ export function clampPositionInsideBridgeRailing(
     if (pv > maxV) maxV = pv;
   }
 
-  const inset = 0.28;
-  const clampMinV = minV - (0.5 - inset);
-  const clampMaxV = maxV + (0.5 - inset);
-  const clampedV = Math.max(clampMinV, Math.min(clampMaxV, projV));
+  const visualHalfW =
+    bridge.widthTier === 3 ? 1.42 : bridge.widthTier === 2 ? 0.95 : 0.46;
+  const railingMargin = bridge.material === 'stone' ? 0.25 : 0.22;
+  const maxVisualWalkHalfW = Math.max(0.16, visualHalfW - railingMargin);
+  const tileWalkHalfW = (maxV - minV) * 0.5 + 0.22;
+  const effectiveHalfW = Math.min(maxVisualWalkHalfW, tileWalkHalfW);
+  const clampedV = Math.max(-effectiveHalfW, Math.min(effectiveHalfW, projV));
 
   return {
     x: cx + ux * projU + vx * clampedV,
