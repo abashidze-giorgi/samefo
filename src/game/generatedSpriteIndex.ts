@@ -62,6 +62,10 @@ export const AVAILABLE_SPRITE_PATHS: Record<string, string> = {
     '/assets/sprites/adjara/units/worker_female/walk/sw/sprite.png',
   'adjara/units/worker_female/walk/w':
     '/assets/sprites/adjara/units/worker_female/walk/w/sprite.png',
+  'adjara/units/worker_female/work/harvest':
+    '/assets/sprites/adjara/units/worker_female/work/harvest/sprite.png',
+  'adjara/units/worker_female/work/seed':
+    '/assets/sprites/adjara/units/worker_female/work/seed/sprite.png',
   'adjara/units/worker_male/idle':
     '/assets/sprites/adjara/units/worker_male/idle/sprite.jpg',
   'adjara/units/worker_male/walk/e':
@@ -80,4 +84,8 @@ export const AVAILABLE_SPRITE_PATHS: Record<string, string> = {
     '/assets/sprites/adjara/units/worker_male/walk/sw/sprite.png',
   'adjara/units/worker_male/walk/w':
     '/assets/sprites/adjara/units/worker_male/walk/w/sprite.png',
+  'adjara/units/worker_male/work/harvest':
+    '/assets/sprites/adjara/units/worker_male/work/harvest/sprite.png',
+  'adjara/units/worker_male/work/seed':
+    '/assets/sprites/adjara/units/worker_male/work/seed/sprite.png',
 };

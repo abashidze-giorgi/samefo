@@ -132,6 +132,19 @@ export function getUnitSprite(
     loadAndProcessUnitSprite(cacheKey, spec, fallbackUrl);
   }
 
+  if (state === 'walk' && direction) {
+    const fallbackWalkDirs: SpriteDirection8[] = ['s', 'e', 'se', 'sw', 'w', 'n', 'ne', 'nw'];
+    for (const dir of fallbackWalkDirs) {
+      if (dir === direction) continue;
+      const altSpec = getUnitSpriteSpec(unitModuleId, gender, styleId, 'walk', null, dir);
+      if (altSpec) {
+        const altKey = `unt|${altSpec.url}|${altSpec.tier2Overlay ?? 'base'}`;
+        const altCached = unitSpriteCache.get(altKey);
+        if (altCached) return altCached;
+      }
+    }
+  }
+
   if (state !== 'idle' || subState || direction) {
     const idleSpec = getUnitSpriteSpec(unitModuleId, gender, styleId, 'idle');
     if (idleSpec) {
@@ -342,7 +355,7 @@ function processLoadedUnitImage(
   const detectedFrameCount =
     aspectFrames > 1
       ? aspectFrames
-      : spec.frameCount && spec.frameCount > 1
+      : spec.frameCount && spec.frameCount > 1 && natW > natH * 1.5
         ? spec.frameCount
         : 1;
 

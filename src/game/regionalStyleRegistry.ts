@@ -421,12 +421,13 @@ export function getUnitSpriteSpec(
     });
     const cleanDir = direction?.trim().toLowerCase();
     const isDirectional = Boolean(cleanDir && url.includes(`/${cleanDir}/`));
-    const isWalkStrip = url.includes('/walk/') && url.endsWith('.png');
+    const isStripPng =
+      (url.includes('/walk/') || url.includes('/work/')) && url.endsWith('.png');
     return {
       ...uDefaults,
       url,
       isDirectional,
-      frameCount: isWalkStrip ? 8 : 1,
+      frameCount: isStripPng ? 8 : 1,
     };
   }
 

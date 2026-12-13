@@ -652,7 +652,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
   );
 
   return (
-    <section className="w-full max-w-[1380px] h-[90dvh] bg-[#1E1A16] border border-[#C89B3C]/40 rounded-lg flex flex-col overflow-hidden shadow-2xl">
+    <section className="w-full max-w-[1380px] max-h-[96dvh] sm:h-[90dvh] bg-[#1E1A16] border border-[#C89B3C]/40 rounded-lg flex flex-col overflow-hidden shadow-2xl my-auto">
       {/* Top Modal Bar */}
       <header className="px-4 py-3 border-b border-[#DAC8A8]/15 bg-[#171411] flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">

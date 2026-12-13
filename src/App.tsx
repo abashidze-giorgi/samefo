@@ -3545,7 +3545,7 @@ export default function App() {
 
             {/* Centered Near-Fullscreen Admin Modal (Default when Editor mode is open) */}
             {mode === 'editor' && admin && !mapEditorEnabled && (
-              <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-2 sm:p-5">
+              <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-1 sm:p-5 overflow-y-auto">
                 <AdminEditorPanel
                   parameters={snapshot.parameters}
                   permanentElements={permanentElements}

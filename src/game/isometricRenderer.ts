@@ -1905,6 +1905,8 @@ interface UnitMotionSample {
   vx: number;
   vy: number;
   walkPhaseFrames: number;
+  actionPhaseFrames: number;
+  lastDir8: SpriteDirection8;
   lastRenderMs: number;
 }
 
@@ -1939,6 +1941,8 @@ function updateUnitVisualMotion(
       vx: 0,
       vy: 0,
       walkPhaseFrames: hashUnitPhase(ent.id) * 8,
+      actionPhaseFrames: hashUnitPhase(ent.id) * 8,
+      lastDir8: 's',
       lastRenderMs: nowMs,
     };
     unitMotionCache.set(ent.id, motion);
@@ -1977,8 +1981,8 @@ function updateUnitVisualMotion(
     motion.targetX = ent.x;
     motion.targetY = ent.y;
     motion.stepStartMs = nowMs;
-    motion.vx = motion.lastMoveMs < 0 ? dx : motion.vx * 0.45 + dx * 0.55;
-    motion.vy = motion.lastMoveMs < 0 ? dy : motion.vy * 0.45 + dy * 0.55;
+    motion.vx = motion.lastMoveMs < 0 ? dx : motion.vx * 0.68 + dx * 0.32;
+    motion.vy = motion.lastMoveMs < 0 ? dy : motion.vy * 0.68 + dy * 0.32;
     motion.lastMoveMs = nowMs;
   }
 
@@ -2034,7 +2038,7 @@ function drawGeorgianUnit(
   const motion = providedMotion ?? updateUnitVisualMotion(ent, nowMs, baseTickMs);
 
   const isPhysicallyMoving =
-    nowMs - motion.lastMoveMs < Math.max(280, motion.stepDurationMs * 2.2);
+    nowMs - motion.lastMoveMs < Math.max(300, motion.stepDurationMs * 2.4);
 
   const isWorking =
     !isPhysicallyMoving &&
@@ -2185,6 +2189,7 @@ function drawGeorgianUnit(
     isPhysicallyMoving && Math.hypot(motion.vx, motion.vy) > 0.002
       ? vectorToDirection8(motion.vx, motion.vy)
       : resolveEntityDirection8(ent, targetPos);
+  motion.lastDir8 = unitDir8;
 
   const sprite = getUnitSprite(
     ent.moduleId,
@@ -2197,8 +2202,8 @@ function drawGeorgianUnit(
   let topBarY = uy - (isCavalry ? 32 : 22) * s;
 
   if (sprite) {
-    const hasWalkFrames = sprite.frameCount > 1;
-    const renderY = hasWalkFrames ? cy : uy;
+    const hasSpriteFrames = sprite.frameCount > 1;
+    const renderY = hasSpriteFrames ? cy : uy;
     const visibleCharH = HUMAN_REF_HEIGHT_PX * s * sprite.spec.heightMultiplier;
     const drawH = visibleCharH / Math.max(0.35, sprite.contentHeightRatio || 1);
     const aspect = sprite.width / Math.max(1, sprite.height);
@@ -2209,21 +2214,28 @@ function drawGeorgianUnit(
 
     const dtRenderSec = Math.min(0.08, Math.max(0, (nowMs - motion.lastRenderMs) / 1000));
     motion.lastRenderMs = nowMs;
-    const walkFps = sprite.frameCount >= 8 ? 9.6 : 5.4;
-    if (hasWalkFrames && isPhysicallyMoving) {
-      motion.walkPhaseFrames = (motion.walkPhaseFrames + dtRenderSec * walkFps) % 10000;
+    if (hasSpriteFrames) {
+      if (unitState === 'walk' && isPhysicallyMoving) {
+        const walkFps = sprite.frameCount >= 8 ? 9.6 : 5.4;
+        motion.walkPhaseFrames = (motion.walkPhaseFrames + dtRenderSec * walkFps) % 10000;
+      } else if (unitState === 'work' && isWorking) {
+        const workFps = 7.5;
+        motion.actionPhaseFrames = (motion.actionPhaseFrames + dtRenderSec * workFps) % 10000;
+      }
     }
-    const frameIdx = hasWalkFrames
-      ? Math.floor(motion.walkPhaseFrames) % sprite.frameCount
+    const activePhase =
+      unitState === 'work' ? motion.actionPhaseFrames : motion.walkPhaseFrames;
+    const frameIdx = hasSpriteFrames
+      ? Math.floor(activePhase) % sprite.frameCount
       : 0;
     const frameCanvas = sprite.frames[frameIdx] ?? sprite.canvas;
 
-    // Only mirror horizontally when falling back to a single non-directional sprite
+    // Only mirror horizontally when falling back to a single/non-directional sprite
     const shouldFlipLeft = !sprite.spec.isDirectional && faceLeft;
 
     ctx.save();
     ctx.translate(cx, anchorBottomY);
-    if (workSwing !== 0) {
+    if (workSwing !== 0 && !hasSpriteFrames) {
       ctx.rotate(workSwing);
     }
     if (shouldFlipLeft) {
