@@ -29,7 +29,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'gabashidze99@gmail.com' ||
+        (request.auth.token.email_verified == true && request.auth.token.email == 'gabashidze99@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -351,6 +351,73 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: EstateBackup
+    function isValidEstateBackup(data) {
+      return data.keys().hasAll([
+          'sectorId',
+          'regionId',
+          'ownerUid',
+          'ownerName',
+          'mapWidth',
+          'mapHeight',
+          'mapSeed',
+          'savedAtMs',
+          'buildingsCount',
+          'unitsCount',
+          'payloadJson',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sectorId',
+          'regionId',
+          'ownerUid',
+          'ownerName',
+          'mapWidth',
+          'mapHeight',
+          'mapSeed',
+          'savedAtMs',
+          'buildingsCount',
+          'unitsCount',
+          'payloadJson',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.sectorId)
+        && data.sectorId.size() <= 128
+        && isValidId(data.regionId)
+        && data.regionId.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && data.mapWidth is number
+        && data.mapWidth >= 24
+        && data.mapWidth <= 256
+        && data.mapHeight is number
+        && data.mapHeight >= 24
+        && data.mapHeight <= 256
+        && data.mapSeed is number
+        && data.savedAtMs is number
+        && data.savedAtMs >= 0
+        && data.buildingsCount is number
+        && data.buildingsCount >= 0
+        && data.buildingsCount <= 5000
+        && data.unitsCount is number
+        && data.unitsCount >= 0
+        && data.unitsCount <= 5000
+        && data.payloadJson is string
+        && data.payloadJson.size() >= 2
+        && data.payloadJson.size() <= 800000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isParentEstateOwner(sectorId) {
+      return exists(/databases/$(database)/documents/estates/$(sectorId))
+        && get(/databases/$(database)/documents/estates/$(sectorId)).data.ownerUid == request.auth.uid;
+    }
+
     // Collection: /users/{userId}
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
@@ -636,6 +703,50 @@ service cloud.firestore {
       allow delete: if isVerified()
         && isValidId(sectorId)
         && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      // Subcollection: /estates/{sectorId}/backups/{backupId}
+      match /backups/{backupId} {
+        allow get: if isSignedIn()
+          && isValidId(sectorId)
+          && isValidId(backupId)
+          && (isParentEstateOwner(sectorId) || isAdmin());
+        allow create: if isVerified()
+          && isValidId(sectorId)
+          && isValidId(backupId)
+          && backupId in ['latest', 'milestone']
+          && isValidEstateBackup(incoming())
+          && incoming().sectorId == sectorId
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isParentEstateOwner(sectorId) || isAdmin());
+        allow update: if isVerified()
+          && isValidId(sectorId)
+          && isValidId(backupId)
+          && backupId in ['latest', 'milestone']
+          && isValidEstateBackup(incoming())
+          && (isParentEstateOwner(sectorId) || isAdmin())
+          && incoming().sectorId == existing().sectorId
+          && incoming().regionId == existing().regionId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerName',
+            'mapWidth',
+            'mapHeight',
+            'mapSeed',
+            'savedAtMs',
+            'buildingsCount',
+            'unitsCount',
+            'payloadJson',
+            'updatedAt'
+          ]);
+        allow delete: if isVerified()
+          && isValidId(sectorId)
+          && isValidId(backupId)
+          && (isParentEstateOwner(sectorId) || isAdmin());
+      }
     }
   }
 }

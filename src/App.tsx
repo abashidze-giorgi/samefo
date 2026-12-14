@@ -27,6 +27,7 @@ import {
   leaveAllianceInFirestore,
   loadAllAlliancesFromFirestore,
   loadAllGlobalSectorsFromFirestore,
+  loadEstateBackupFromFirestore,
   loadEstateFromBrowser,
   loadEstateFromFirestore,
   loadEstateFromLocalDisk,
@@ -53,6 +54,19 @@ import {
   updatePlayerIdentityOneTime,
   upgradeVillageGlobalRoadTier,
 } from './firebase/worldRepository.ts';
+import {
+  computeEstateMetrics,
+  isLikelyEmptyStarterEstate,
+  isSuspiciousEstateCollapse,
+  loadEstateVaultBackups,
+  loadSectorWatermark,
+  rankHealthyEstateCandidates,
+  recordEstateBackupInVault,
+  wrapEstateAsCandidate,
+  type SectorProgressWatermark,
+  type VaultBackupEntry,
+} from './firebase/estateBackupVault.ts';
+import { clearPersistedFogForSector } from './game/fogOfWar.ts';
 import type {
   AllianceRecord,
   BridgeGridPoint,
@@ -62,6 +76,7 @@ import type {
   EntityInstance,
   GameParameters,
   GateOrientation,
+  GlobalRegionId,
   GlobalSectorDef,
   GlobalSectorRecord,
   PermanentMapElement,
@@ -307,6 +322,11 @@ export default function App() {
   } | null>(null);
   const [savingEstate, setSavingEstate] = useState(false);
   const [globalMapBusy, setGlobalMapBusy] = useState(false);
+  const [saveGuardBlocked, setSaveGuardBlocked] = useState(false);
+  const [menuBackups, setMenuBackups] = useState<VaultBackupEntry[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [fogResetSeq, setFogResetSeq] = useState(0);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [pendingBuildModuleId, setPendingBuildModuleId] = useState<string | null>(
@@ -404,6 +424,15 @@ export default function App() {
   >(new Map());
   const saveRequestSeqRef = useRef<number>(0);
   const seenEffectIdsRef = useRef<Set<string>>(new Set());
+  const saveGuardBlockedRef = useRef<boolean>(false);
+  const recoveryCandidatesBySectorRef = useRef<Map<string, VaultBackupEntry[]>>(
+    new Map(),
+  );
+  const sectorWatermarkRef = useRef<Map<string, SectorProgressWatermark>>(
+    new Map(),
+  );
+  const autoRecoveryAttemptedSigsRef = useRef<Set<string>>(new Set());
+  const pendingIntentionalFreshSectorRef = useRef<string | null>(null);
 
   const admin = isAdminUser(user);
 
@@ -606,14 +635,28 @@ export default function App() {
     void loadHardwareSettings();
   }, []);
 
-  // Pick newest server-signed estate between Hard Disk / Browser localStorage & Firestore
-  // and remember newest camera coordinates across local & cloud devices.
-  const loadBestSavedEstate = useCallback(
-    async (sectorId: string): Promise<SavedEstateSnapshot | null> => {
-      const [local, cloud] = await Promise.all([
-        loadEstateFromLocalDisk(sectorId),
-        loadEstateFromFirestore(sectorId),
-      ]);
+  // Gather and rank all estate candidates across IndexedDB 5-slot vault, localStorage/disk,
+  // Firestore primary, and Firestore backup so built estates ALWAYS beat empty starter wipeouts.
+  const loadRankedEstateCandidates = useCallback(
+    async (
+      sectorId: string,
+    ): Promise<{
+      candidates: VaultBackupEntry[];
+      watermark: SectorProgressWatermark | null;
+    }> => {
+      const [local, vaultBackups, cloud, cloudBackup, watermark] =
+        await Promise.all([
+          loadEstateFromLocalDisk(sectorId).catch(() => null),
+          loadEstateVaultBackups(sectorId).catch(() => [] as VaultBackupEntry[]),
+          loadEstateFromFirestore(sectorId).catch(() => null),
+          loadEstateBackupFromFirestore(sectorId, 'latest').catch(() => null),
+          loadSectorWatermark(sectorId).catch(() => null),
+        ]);
+
+      if (watermark) {
+        sectorWatermarkRef.current.set(sectorId, watermark);
+      }
+
       const localCam = loadLocalCameraForSector(sectorId);
       const estateCamCandidates: Array<{ cam: SavedCameraState; ts: number }> = [];
       if (localCam) {
@@ -622,22 +665,21 @@ export default function App() {
           ts: localCam.updatedAtMs ?? local?.savedAtMs ?? 0,
         });
       }
-      if (local?.lastCamera) {
-        const clean = sanitizeSavedCamera(local.lastCamera);
-        if (clean) {
-          estateCamCandidates.push({
-            cam: clean,
-            ts: clean.updatedAtMs ?? local.savedAtMs ?? 0,
-          });
-        }
-      }
-      if (cloud?.lastCamera) {
-        const clean = sanitizeSavedCamera(cloud.lastCamera);
-        if (clean) {
-          estateCamCandidates.push({
-            cam: clean,
-            ts: clean.updatedAtMs ?? cloud.savedAtMs ?? 0,
-          });
+      const camSources: Array<SavedEstateSnapshot | null | undefined> = [
+        local,
+        cloud,
+        cloudBackup,
+        vaultBackups[0]?.estate,
+      ];
+      for (const src of camSources) {
+        if (src?.lastCamera) {
+          const clean = sanitizeSavedCamera(src.lastCamera);
+          if (clean) {
+            estateCamCandidates.push({
+              cam: clean,
+              ts: clean.updatedAtMs ?? src.savedAtMs ?? 0,
+            });
+          }
         }
       }
       if (estateCamCandidates.length > 0) {
@@ -648,18 +690,146 @@ export default function App() {
         );
       }
 
-      if (local && cloud) {
-        const localSigned = Boolean(local.proof?.sig);
-        const cloudSigned = Boolean(cloud.proof?.sig);
-        if (localSigned !== cloudSigned) {
-          return cloudSigned ? cloud : local;
-        }
-        return local.savedAtMs >= cloud.savedAtMs ? local : cloud;
+      const rawCandidates: VaultBackupEntry[] = [...vaultBackups];
+      if (local) {
+        rawCandidates.push(wrapEstateAsCandidate(local, 'local_storage'));
       }
-      return local ?? cloud ?? null;
+      if (cloud) {
+        rawCandidates.push(wrapEstateAsCandidate(cloud, 'cloud_primary'));
+      }
+      if (cloudBackup) {
+        rawCandidates.push(wrapEstateAsCandidate(cloudBackup, 'cloud_backup'));
+      }
+
+      const candidates = rankHealthyEstateCandidates(rawCandidates, watermark);
+      recoveryCandidatesBySectorRef.current.set(sectorId, candidates);
+      return { candidates, watermark };
     },
     [],
   );
+
+  const loadBestSavedEstate = useCallback(
+    async (sectorId: string): Promise<SavedEstateSnapshot | null> => {
+      const { candidates } = await loadRankedEstateCandidates(sectorId);
+      return candidates[0]?.estate ?? null;
+    },
+    [loadRankedEstateCandidates],
+  );
+
+  const refreshMenuBackups = useCallback(
+    async (sectorId: string) => {
+      if (!sectorId) return;
+      setLoadingBackups(true);
+      try {
+        const { candidates } = await loadRankedEstateCandidates(sectorId);
+        setMenuBackups(candidates);
+      } finally {
+        setLoadingBackups(false);
+      }
+    },
+    [loadRankedEstateCandidates],
+  );
+
+  const attemptAutoRecoveryForSector = useCallback(
+    async (sectorId: string, regionId?: GlobalRegionId): Promise<boolean> => {
+      if (!user || isRaidingRef.current) return false;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+
+      let candidates = recoveryCandidatesBySectorRef.current.get(sectorId) ?? [];
+      if (candidates.length === 0) {
+        const loaded = await loadRankedEstateCandidates(sectorId);
+        candidates = loaded.candidates;
+      }
+
+      const nextHealthy = candidates.find((c) => {
+        if (c.estate.ownerUid !== user.uid) return false;
+        if (isLikelyEmptyStarterEstate(c.metrics)) return false;
+        const attemptKey = c.estate.proof?.sig || c.id;
+        return !autoRecoveryAttemptedSigsRef.current.has(attemptKey);
+      });
+
+      if (!nextHealthy) {
+        return false;
+      }
+
+      const attemptKey = nextHealthy.estate.proof?.sig || nextHealthy.id;
+      autoRecoveryAttemptedSigsRef.current.add(attemptKey);
+
+      const ctx = resolveHierarchyContextForSector(sectorId);
+      const secDef = getSectorById(sectorId);
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'estate:recover',
+            sectorId,
+            regionId:
+              regionId ||
+              nextHealthy.estate.regionId ||
+              secDef?.regionId ||
+              ctx.region.id ||
+              DEFAULT_REGION_ID,
+            savedEstate: nextHealthy.estate,
+          } satisfies ClientCommand),
+        );
+        showToast(
+          'ცარიელი გადაწერა დაიბლოკა — მიმდინარეობს სარეზერვო ასლიდან აღდგენა...',
+          'info',
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [user, loadRankedEstateCandidates, showToast],
+  );
+
+  const handleRestoreBackup = useCallback(
+    (entry: VaultBackupEntry) => {
+      if (!user || isRaiding) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        showToast('სერვერთან კავშირი არ არის — სცადეთ წამში.', 'error');
+        return;
+      }
+      setRestoringBackup(true);
+      autoRecoveryAttemptedSigsRef.current.clear();
+      pendingIntentionalFreshSectorRef.current = null;
+      latestSignedEstateRef.current = entry.estate;
+
+      const targetSecId = entry.estate.sectorId || activeSectorId;
+      const ctx = resolveHierarchyContextForSector(targetSecId);
+      const secDef = getSectorById(targetSecId);
+
+      // Sync Fog of War memory to the restored estate timeline so stale ghosts never linger
+      clearPersistedFogForSector(user.uid, targetSecId);
+      setFogResetSeq((s) => s + 1);
+
+      ws.send(
+        JSON.stringify({
+          type: 'estate:recover',
+          sectorId: targetSecId,
+          regionId:
+            entry.estate.regionId ||
+            secDef?.regionId ||
+            ctx.region.id ||
+            DEFAULT_REGION_ID,
+          savedEstate: entry.estate,
+        } satisfies ClientCommand),
+      );
+      setGameMenuOpen(false);
+      showToast('მიმდინარეობს სამფლობელოს აღდგენა სარეზერვო ასლიდან...');
+      window.setTimeout(() => setRestoringBackup(false), 3000);
+    },
+    [user, isRaiding, activeSectorId, showToast],
+  );
+
+  // Refresh backup list whenever the Game Menu opens
+  useEffect(() => {
+    if (gameMenuOpen && screen === 'world' && activeSectorId && user) {
+      void refreshMenuBackups(activeSectorId);
+    }
+  }, [gameMenuOpen, screen, activeSectorId, user, refreshMenuBackups]);
 
   const getMatchingCachedSignedEstate = useCallback(
     (sectorId: string, ownerUid: string): SavedEstateSnapshot | null => {
@@ -721,10 +891,19 @@ export default function App() {
     [user, isRaiding, mySectorId, getMatchingCachedSignedEstate],
   );
 
-  // Persist server-signed estate to Browser localStorage + Firestore
+  // Persist server-signed estate to IndexedDB 5-slot Vault, Browser localStorage & Firestore
   const persistOwnEstate = useCallback(
     async (opts?: { toCloud?: boolean; notify?: boolean; synchronous?: boolean }) => {
       if (!user || isRaiding) return;
+      if (saveGuardBlockedRef.current) {
+        if (opts?.notify) {
+          showToast(
+            'ცარიელი გადაწერა დაბლოკილია — აღადგინეთ სამფლობელო მენიუ → სარეზერვო ასლებიდან.',
+            'error',
+          );
+        }
+        return;
+      }
       const snap = snapshotRef.current;
       if (!snap.sectorId || snap.tick <= 0) return;
       if (mySectorId && snap.sectorId !== mySectorId) return;
@@ -756,6 +935,52 @@ export default function App() {
           }
         : rawSaved;
 
+      const isIntentionalFresh =
+        pendingIntentionalFreshSectorRef.current === saved.sectorId;
+      const metrics = computeEstateMetrics(saved);
+      const cachedWm = sectorWatermarkRef.current.get(saved.sectorId);
+
+      // Synchronous guard before touching localStorage / Firestore on tab-hide
+      if (
+        !isIntentionalFresh &&
+        isSuspiciousEstateCollapse(metrics, cachedWm)
+      ) {
+        saveGuardBlockedRef.current = true;
+        setSaveGuardBlocked(true);
+        showToast(
+          'ცარიელი მდგომარეობის შენახვა დაიბლოკა — ძველი სამფლობელო დაცულია.',
+          'error',
+        );
+        void attemptAutoRecoveryForSector(saved.sectorId, saved.regionId);
+        return;
+      }
+
+      // Record into 5-slot IndexedDB rolling vault (also enforces async watermark protection)
+      if (!opts?.synchronous) {
+        const vaultRes = await recordEstateBackupInVault(saved, {
+          allowEmpty: isIntentionalFresh,
+        });
+        if (vaultRes.watermark) {
+          sectorWatermarkRef.current.set(saved.sectorId, vaultRes.watermark);
+        }
+        if (vaultRes.blocked) {
+          saveGuardBlockedRef.current = true;
+          setSaveGuardBlocked(true);
+          showToast(
+            'ცარიელი გადაწერა დაიბლოკა — სარეზერვო ასლი დაცულია.',
+            'error',
+          );
+          void attemptAutoRecoveryForSector(saved.sectorId, saved.regionId);
+          return;
+        }
+      } else {
+        void recordEstateBackupInVault(saved, { allowEmpty: isIntentionalFresh });
+      }
+
+      if (isIntentionalFresh && (!isLikelyEmptyStarterEstate(metrics) || opts?.toCloud)) {
+        pendingIntentionalFreshSectorRef.current = null;
+      }
+
       saveEstateToBrowser(saved);
 
       if (opts?.toCloud) {
@@ -768,17 +993,12 @@ export default function App() {
             saved.ownerName ||
             user.displayName ||
             'ფეოდალი';
-          let bCount = 0;
-          let uCount = 0;
-          for (const ent of Object.values(saved.entities)) {
-            if (ent.ownerUid !== user.uid) continue;
-            if (ent.entityType === 'building') bCount++;
-            else uCount++;
-          }
+          const bCount = metrics.buildingsCount;
+          const uCount = metrics.unitsCount;
           const parsedPlot = parseVillagePlotId(saved.sectorId);
 
           await Promise.all([
-            saveEstateToFirestore(saved),
+            saveEstateToFirestore(saved, { forceBackup: Boolean(opts.notify) }),
             claimOrUpdateGlobalSectorInFirestore({
               sectorId: saved.sectorId,
               regionId: saved.regionId,
@@ -803,7 +1023,7 @@ export default function App() {
           lastCloudSaveMsRef.current = Date.now();
           if (opts.notify) {
             tacticalAudio.play('save');
-            showToast('სამფლობელო შენახულია და ხელმოწერილია ღრუბელში.');
+            showToast('სამფლობელო შენახულია (ლოკალური + ღრუბლის ბექაფი).');
           }
         } catch (err) {
           if (opts.notify) {
@@ -827,6 +1047,7 @@ export default function App() {
       showToast,
       getMatchingCachedSignedEstate,
       requestSignedEstateFromServer,
+      attemptAutoRecoveryForSector,
     ],
   );
 
@@ -856,14 +1077,15 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Periodic local save every 5s + reliable cloud sync every 45s (and immediately on structural changes / tab exit)
+  // Periodic local save every 5s + quota-safe cloud sync every 90s (and on structural changes / tab exit)
   useEffect(() => {
     if (!user || screen !== 'world' || isRaiding) return;
-    const CLOUD_AUTOSAVE_INTERVAL_MS = 45_000;
+    const CLOUD_AUTOSAVE_INTERVAL_MS = 90_000;
     const EXIT_SAVE_COOLDOWN_MS = 4_000;
 
     // Warm up an initial server-signed snapshot (and sync fresh claims to Firestore right away)
     const warmupTimer = window.setTimeout(() => {
+      if (saveGuardBlockedRef.current) return;
       const shouldInitialCloudSync =
         pendingFreshClaimCloudSyncRef.current === activeSectorId ||
         lastCloudSaveMsRef.current === 0;
@@ -871,7 +1093,7 @@ export default function App() {
         pendingFreshClaimCloudSyncRef.current = null;
       }
       void persistOwnEstate({ toCloud: shouldInitialCloudSync, notify: false });
-    }, 1_600);
+    }, 2_200);
 
     const localTimer = window.setInterval(() => {
       const now = Date.now();
@@ -946,9 +1168,10 @@ export default function App() {
     }
     if (structuralProgressSig === lastProgressedCloudSigRef.current) return;
     const timer = window.setTimeout(() => {
+      if (saveGuardBlockedRef.current) return;
       lastProgressedCloudSigRef.current = structuralProgressSig;
       void persistOwnEstate({ toCloud: true, notify: false });
-    }, 6_000);
+    }, 12_000);
     return () => window.clearTimeout(timer);
   }, [user, screen, isRaiding, structuralProgressSig, persistOwnEstate]);
 
@@ -1145,7 +1368,25 @@ export default function App() {
           } catch (err) {
             console.warn('World bootstrap fallback join:', err);
             const localProf = loadLocalUserProfile(user.uid);
-            const fallbackToken = await user.getIdToken().catch(() => '');
+            const fallbackSectorId =
+              loadMyClaimedSectorId(user.uid) ||
+              localProf?.homeSectorId ||
+              activeSectorIdRef.current ||
+              DEFAULT_SECTOR_ID;
+            const fallbackCtx = resolveHierarchyContextForSector(fallbackSectorId);
+            const fallbackDef = getSectorById(fallbackSectorId);
+            const [fallbackToken, fallbackRanked] = await Promise.all([
+              user.getIdToken().catch(() => ''),
+              loadRankedEstateCandidates(fallbackSectorId).catch(() => ({
+                candidates: [] as VaultBackupEntry[],
+                watermark: null,
+              })),
+            ]);
+            const fallbackSaved =
+              fallbackRanked.candidates[0]?.estate ??
+              loadEstateFromBrowser(fallbackSectorId);
+            setMySectorId(fallbackSectorId);
+            setActiveSectorId(fallbackSectorId);
             if (ws.readyState === WebSocket.OPEN && fallbackToken) {
               ws.send(
                 JSON.stringify({
@@ -1157,8 +1398,12 @@ export default function App() {
                   allianceId: localProf?.allianceId ?? null,
                   allianceName: localProf?.allianceName ?? null,
                   allianceKingdomName: localProf?.allianceKingdomName ?? null,
-                  sectorId: DEFAULT_SECTOR_ID,
-                  regionId: DEFAULT_REGION_ID,
+                  sectorId: fallbackSectorId,
+                  regionId:
+                    fallbackDef?.regionId ??
+                    fallbackCtx.region.id ??
+                    DEFAULT_REGION_ID,
+                  savedEstate: fallbackSaved ?? undefined,
                 } satisfies ClientCommand),
               );
             }
@@ -1171,7 +1416,17 @@ export default function App() {
           const msg = JSON.parse(String(event.data)) as ServerMessage;
           if (msg.type === 'estate:signed_snapshot') {
             latestSignedEstateRef.current = msg.savedEstate;
-            saveEstateToBrowser(msg.savedEstate);
+            const snapSecId = msg.savedEstate.sectorId;
+            const wm = sectorWatermarkRef.current.get(snapSecId);
+            const metrics = computeEstateMetrics(msg.savedEstate);
+            const isIntentionalFresh =
+              pendingIntentionalFreshSectorRef.current === snapSecId;
+            if (
+              !saveGuardBlockedRef.current &&
+              (isIntentionalFresh || !isSuspiciousEstateCollapse(metrics, wm))
+            ) {
+              saveEstateToBrowser(msg.savedEstate);
+            }
             const resolver = pendingSaveResolversRef.current.get(msg.requestId);
             if (resolver) {
               pendingSaveResolversRef.current.delete(msg.requestId);
@@ -1266,6 +1521,70 @@ export default function App() {
             const me = incoming.players[user.uid];
             const incomingSecId =
               incoming.sectorId || activeSectorIdRef.current || DEFAULT_SECTOR_ID;
+
+            // Empty-overwrite protection & automatic recovery check on every home world:init
+            if (
+              msg.type === 'world:init' &&
+              !isRaidingRef.current &&
+              (!incoming.estateOwnerUid || incoming.estateOwnerUid === user.uid)
+            ) {
+              setRestoringBackup(false);
+              const isIntentionalFresh =
+                pendingIntentionalFreshSectorRef.current === incomingSecId;
+              const liveMetrics = computeEstateMetrics({
+                ownerUid: user.uid,
+                entities: incoming.entities,
+                researchedTechs: me?.researchedTechs ?? [],
+                terrainOverrides: incoming.terrainOverrides ?? {},
+                bridges: incoming.bridges ?? [],
+              });
+              const wm = sectorWatermarkRef.current.get(incomingSecId);
+              const cachedCandidates =
+                recoveryCandidatesBySectorRef.current.get(incomingSecId) ?? [];
+              const hasHealthyBackup = cachedCandidates.some(
+                (c) =>
+                  c.estate.ownerUid === user.uid &&
+                  !isLikelyEmptyStarterEstate(c.metrics),
+              );
+              const suspiciousCollapse =
+                !isIntentionalFresh &&
+                (isSuspiciousEstateCollapse(liveMetrics, wm) ||
+                  (isLikelyEmptyStarterEstate(liveMetrics) && hasHealthyBackup));
+
+              if (
+                !isIntentionalFresh &&
+                (msg.hydrationStatus === 'rejected' ||
+                  (msg.hydrationStatus === 'fresh' && suspiciousCollapse))
+              ) {
+                saveGuardBlockedRef.current = true;
+                setSaveGuardBlocked(true);
+                void attemptAutoRecoveryForSector(
+                  incomingSecId,
+                  incoming.regionId,
+                ).then((dispatched) => {
+                  if (!dispatched) {
+                    showToast(
+                      'ძველი სამფლობელოს ავტომატური აღდგენა ვერ დასრულდა — ცარიელი გადაწერა დაბლოკილია. გახსენით მენიუ → სარეზერვო ასლები.',
+                      'error',
+                    );
+                  }
+                });
+              } else if (
+                msg.hydrationStatus === 'hydrated' ||
+                !isLikelyEmptyStarterEstate(liveMetrics) ||
+                isIntentionalFresh
+              ) {
+                const wasBlocked = saveGuardBlockedRef.current;
+                saveGuardBlockedRef.current = false;
+                setSaveGuardBlocked(false);
+                autoRecoveryAttemptedSigsRef.current.clear();
+                if (wasBlocked && msg.hydrationStatus === 'hydrated') {
+                  tacticalAudio.play('save');
+                  showToast('სამფლობელო წარმატებით აღდგა სარეზერვო ასლიდან!');
+                }
+              }
+            }
+
             if (me && restoredCameraSectorRef.current !== incomingSecId) {
               restoredCameraSectorRef.current = incomingSecId;
               centeredOnceRef.current = true;
@@ -1343,7 +1662,14 @@ export default function App() {
         wsRef.current = null;
       }
     };
-  }, [user, showToast, refreshGlobalSectors, loadBestSavedEstate]);
+  }, [
+    user,
+    showToast,
+    refreshGlobalSectors,
+    loadBestSavedEstate,
+    loadRankedEstateCandidates,
+    attemptAutoRecoveryForSector,
+  ]);
 
   const currentPlayer = user ? snapshot.players[user.uid] : undefined;
 
@@ -1641,9 +1967,20 @@ export default function App() {
           villageRegistriesMap: villageRegistries,
         });
 
-      // Clear any leftover local estate & camera cache on the newly claimed plot so relocation starts clean
+      // Clear any leftover local estate, vault, fog memory & camera cache on the newly claimed plot so relocation starts clean
       deleteEstateFromBrowser(sector.id);
       deleteLocalCameraForSector(sector.id);
+      clearPersistedFogForSector(user.uid, sector.id);
+      for (const oldId of releasedSectorIds) {
+        clearPersistedFogForSector(user.uid, oldId);
+      }
+      setFogResetSeq((s) => s + 1);
+      sectorWatermarkRef.current.delete(sector.id);
+      recoveryCandidatesBySectorRef.current.delete(sector.id);
+      autoRecoveryAttemptedSigsRef.current.clear();
+      pendingIntentionalFreshSectorRef.current = sector.id;
+      saveGuardBlockedRef.current = false;
+      setSaveGuardBlocked(false);
       pendingRestoreCamBySectorRef.current.delete(sector.id);
       restoredCameraSectorRef.current = null;
       liveCameraRef.current = null;
@@ -3275,6 +3612,7 @@ export default function App() {
                 }
                 onTileRightClick={handleTileRightClick}
                 focusTarget={focusTarget}
+                fogResetSeq={fogResetSeq}
                 onCameraChange={(cam) => {
                   const nextCam: SavedCameraState = {
                     gx: cam.gx,
@@ -4491,9 +4829,18 @@ export default function App() {
                   onDeletePermanentElement={handleDeletePermanentElement}
                   onSaveParameters={handleSaveParameters}
                   onRegenerateMap={handleRegenerateMap}
-                  onResetMySession={() =>
-                    sendCommand({ type: 'admin:reset_player_session' })
-                  }
+                  onResetMySession={() => {
+                    const targetSec = snapshotRef.current.sectorId || activeSectorId;
+                    pendingIntentionalFreshSectorRef.current = targetSec;
+                    saveGuardBlockedRef.current = false;
+                    setSaveGuardBlocked(false);
+                    deleteEstateFromBrowser(targetSec);
+                    sectorWatermarkRef.current.delete(targetSec);
+                    recoveryCandidatesBySectorRef.current.delete(targetSec);
+                    if (user) clearPersistedFogForSector(user.uid, targetSec);
+                    setFogResetSeq((s) => s + 1);
+                    sendCommand({ type: 'admin:reset_player_session' });
+                  }}
                   onCheckAssetUpdates={() => runAssetSync(true)}
                   onOpenStorageManager={() => handleOpenStorageManager('disk')}
                   syncingAssets={syncingAssets}
@@ -4532,9 +4879,18 @@ export default function App() {
                     onDeletePermanentElement={handleDeletePermanentElement}
                     onSaveParameters={handleSaveParameters}
                     onRegenerateMap={handleRegenerateMap}
-                    onResetMySession={() =>
-                      sendCommand({ type: 'admin:reset_player_session' })
-                    }
+                    onResetMySession={() => {
+                      const targetSec = snapshotRef.current.sectorId || activeSectorId;
+                      pendingIntentionalFreshSectorRef.current = targetSec;
+                      saveGuardBlockedRef.current = false;
+                      setSaveGuardBlocked(false);
+                      deleteEstateFromBrowser(targetSec);
+                      sectorWatermarkRef.current.delete(targetSec);
+                      recoveryCandidatesBySectorRef.current.delete(targetSec);
+                      if (user) clearPersistedFogForSector(user.uid, targetSec);
+                      setFogResetSeq((s) => s + 1);
+                      sendCommand({ type: 'admin:reset_player_session' });
+                    }}
                     onCheckAssetUpdates={() => runAssetSync(true)}
                     onOpenStorageManager={() => handleOpenStorageManager('disk')}
                     syncingAssets={syncingAssets}
@@ -4554,6 +4910,10 @@ export default function App() {
         mode={mode}
         isRaiding={isRaiding}
         savingEstate={savingEstate}
+        overwriteProtectionActive={saveGuardBlocked}
+        backups={menuBackups}
+        loadingBackups={loadingBackups}
+        restoringBackup={restoringBackup}
         allianceLabel={
           currentPlayer?.allianceKingdomName ||
           userProfile?.allianceKingdomName ||
@@ -4583,6 +4943,10 @@ export default function App() {
           setGameMenuOpen(false);
           void persistOwnEstate({ toCloud: true, notify: true });
         }}
+        onRefreshBackups={() => {
+          void refreshMenuBackups(activeSectorId);
+        }}
+        onRestoreBackup={handleRestoreBackup}
         onExitToTitle={handleExitToTitle}
       />
       <StorageManagerModal

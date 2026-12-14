@@ -994,6 +994,12 @@ export type ClientCommand =
       requestId: string;
     }
   | {
+      type: 'estate:recover';
+      sectorId: string;
+      regionId: GlobalRegionId;
+      savedEstate: SavedEstateSnapshot;
+    }
+  | {
       type: 'command:move';
       unitIds: string[];
       targetX: number;
@@ -1188,6 +1194,8 @@ export type ServerMessage =
   | {
       type: 'world:init';
       snapshot: WorldSnapshot;
+      hydrationStatus?: 'hydrated' | 'fresh' | 'rejected';
+      hydrationMessage?: string;
     }
   | {
       type: 'world:delta';

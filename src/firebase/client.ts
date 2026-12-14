@@ -1,7 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, User } from 'firebase/auth';
 import {
-  disableNetwork,
   doc,
   getDocFromServer,
   initializeFirestore,
@@ -49,12 +48,11 @@ export function isAdminUser(user: User | null | undefined): boolean {
 }
 
 const QUOTA_CIRCUIT_STORAGE_KEY = 'samefo_firestore_write_quota_reset_ms';
+const MAX_WRITE_QUOTA_PAUSE_MS = 15 * 60 * 1000;
 let memoryQuotaPausedUntilMs = 0;
 
-function computeNextPacificMidnightMs(): number {
-  const now = Date.now();
-  // Next reset is midnight Pacific (UTC-8 / UTC-7); pause cloud writes for 4 hours or until reset
-  return now + 4 * 60 * 60 * 1000;
+function computeWriteQuotaCooldownMs(): number {
+  return Date.now() + MAX_WRITE_QUOTA_PAUSE_MS;
 }
 
 export function isFirestoreWriteQuotaExhausted(): boolean {
@@ -64,8 +62,13 @@ export function isFirestoreWriteQuotaExhausted(): boolean {
     const raw = window.localStorage.getItem(QUOTA_CIRCUIT_STORAGE_KEY);
     if (raw) {
       const until = Number(raw);
+      // Clamp legacy 4-hour lockouts down to at most 15m and never block reads
       if (Number.isFinite(until) && until > now) {
-        memoryQuotaPausedUntilMs = until;
+        const clampedUntil = Math.min(until, now + MAX_WRITE_QUOTA_PAUSE_MS);
+        memoryQuotaPausedUntilMs = clampedUntil;
+        if (clampedUntil !== until) {
+          window.localStorage.setItem(QUOTA_CIRCUIT_STORAGE_KEY, String(clampedUntil));
+        }
         return true;
       }
       window.localStorage.removeItem(QUOTA_CIRCUIT_STORAGE_KEY);
@@ -89,16 +92,18 @@ export function isQuotaExceededError(error: unknown): boolean {
   );
 }
 
+/**
+ * Pauses only outgoing cloud writes temporarily when Firestore daily quota is hit.
+ * Never calls disableNetwork(db) so cloud estate reads & recovery always remain functional.
+ */
 export function tripFirestoreWriteQuotaCircuit(): void {
-  const until = computeNextPacificMidnightMs();
+  const until = computeWriteQuotaCooldownMs();
   memoryQuotaPausedUntilMs = until;
   try {
     window.localStorage.setItem(QUOTA_CIRCUIT_STORAGE_KEY, String(until));
   } catch {
     // ignore
   }
-  // Halt internal Firestore SDK WebChannel write-retry loop so it stops spamming resource-exhausted
-  void disableNetwork(db).catch(() => {});
 }
 
 export enum OperationType {
@@ -132,7 +137,11 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
-  if (isQuotaExceededError(error)) {
+  if (
+    isQuotaExceededError(error) &&
+    operationType !== OperationType.GET &&
+    operationType !== OperationType.LIST
+  ) {
     tripFirestoreWriteQuotaCircuit();
   }
   const errInfo: FirestoreErrorInfo = {
@@ -159,17 +168,9 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
-  if (isFirestoreWriteQuotaExhausted()) {
-    void disableNetwork(db).catch(() => {});
-    return;
-  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (isQuotaExceededError(error)) {
-      tripFirestoreWriteQuotaCircuit();
-      return;
-    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.warn('Firestore offline mode active; using local cache.');
     }

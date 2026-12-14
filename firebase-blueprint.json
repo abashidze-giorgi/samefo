@@ -512,6 +512,66 @@
         }
       },
       "required": ["sectorId", "regionId", "ownerUid", "ownerName", "mapWidth", "mapHeight", "mapSeed", "savedAtMs", "payloadJson", "createdAt", "updatedAt"]
+    },
+    "EstateBackup": {
+      "title": "EstateBackup",
+      "description": "Protected rolling cloud backup snapshot for a player's estate, never overwritten by empty starter states.",
+      "type": "object",
+      "properties": {
+        "sectorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "regionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "mapWidth": {
+          "type": "number"
+        },
+        "mapHeight": {
+          "type": "number"
+        },
+        "mapSeed": {
+          "type": "number"
+        },
+        "savedAtMs": {
+          "type": "number"
+        },
+        "buildingsCount": {
+          "type": "number"
+        },
+        "unitsCount": {
+          "type": "number"
+        },
+        "payloadJson": {
+          "type": "string",
+          "maxLength": 800000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sectorId", "regionId", "ownerUid", "ownerName", "mapWidth", "mapHeight", "mapSeed", "savedAtMs", "buildingsCount", "unitsCount", "payloadJson", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -550,6 +610,10 @@
     "/estates/{sectorId}": {
       "schema": { "$ref": "#/entities/PlayerEstate" },
       "description": "Individual player 128x128 local estate snapshot; readable by ID for raid hydration, writable strictly by estate owner or admin."
+    },
+    "/estates/{sectorId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/EstateBackup" },
+      "description": "Protected rolling cloud backups (latest/milestone) scoped strictly to the verified parent estate owner or admin."
     }
   }
 }

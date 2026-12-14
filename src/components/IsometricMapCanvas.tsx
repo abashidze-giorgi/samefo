@@ -96,6 +96,7 @@ interface IsometricMapCanvasProps {
     clickedEntity: EntityInstance | null,
   ) => void;
   focusTarget?: { x: number; y: number; zoom?: number; seq: number } | null;
+  fogResetSeq?: number;
   onCameraChange?: (cam: { gx: number; gy: number; zoom: number }) => void;
 }
 
@@ -121,6 +122,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   onTileLeftClick,
   onTileRightClick,
   focusTarget,
+  fogResetSeq = 0,
   onCameraChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -190,6 +192,14 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       fogOfWarRef.current?.dispose();
     };
   }, []);
+
+  const lastFogResetSeqRef = useRef<number>(fogResetSeq);
+  useEffect(() => {
+    if (fogResetSeq > 0 && fogResetSeq !== lastFogResetSeqRef.current) {
+      lastFogResetSeqRef.current = fogResetSeq;
+      fogOfWarRef.current?.resetCurrentSectorMemory();
+    }
+  }, [fogResetSeq]);
   const minZoom = Math.max(0.2, snapshot.parameters.general.minZoom ?? 0.25);
   const maxZoom = Math.max(minZoom + 0.2, snapshot.parameters.general.maxZoom ?? 2.5);
   const defaultZoom = Math.max(

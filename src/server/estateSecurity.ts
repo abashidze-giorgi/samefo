@@ -433,6 +433,9 @@ export function buildSignedSavedEstateFromSnapshot(
     terrainOverrides: cleanOverrides,
     tileReserves: cleanReserves,
     bridges: Array.isArray(snapshot.bridges) ? snapshot.bridges.map((b) => ({ ...b })) : [],
+    roadBuilds: Array.isArray(snapshot.roadBuilds)
+      ? snapshot.roadBuilds.map((rb) => ({ ...rb }))
+      : [],
     resources: normalizeResourcesForSave(ownerPlayer?.resources),
     researchedTechs: Array.isArray(ownerPlayer?.researchedTechs)
       ? Array.from(new Set(ownerPlayer.researchedTechs)).sort()
@@ -480,6 +483,7 @@ export function verifySignedEstateSnapshot(
     expectedSectorId: string;
     expectedOwnerUid?: string;
     minSaveSeq?: number;
+    allowRollbackRecovery?: boolean;
   },
 ): EstateVerificationResult {
   if (!saved || typeof saved !== 'object') {
@@ -522,17 +526,43 @@ export function verifySignedEstateSnapshot(
     };
   }
 
-  const canonical = canonicalizeEstatePayloadForHmac(saved, {
-    v: 1,
+  const proofMeta = {
+    v: 1 as const,
     nonceTick: proof.nonceTick,
     issuedAtMs: proof.issuedAtMs,
     saveSeq: proof.saveSeq,
-  });
-  const expectedSig = computeHmacHex(canonical);
+  };
   const actualBuf = Buffer.from(proof.sig.toLowerCase(), 'hex');
-  const expectedBuf = Buffer.from(expectedSig, 'hex');
 
-  if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+  const matchesHmac = (candidateEstate: SavedEstateSnapshot): boolean => {
+    const canonical = canonicalizeEstatePayloadForHmac(candidateEstate, proofMeta);
+    const expectedSig = computeHmacHex(canonical);
+    const expectedBuf = Buffer.from(expectedSig, 'hex');
+    return (
+      actualBuf.length === expectedBuf.length &&
+      crypto.timingSafeEqual(actualBuf, expectedBuf)
+    );
+  };
+
+  let sigValid = matchesHmac(saved);
+
+  // Backward compatibility if a legacy region alias was normalized after signing
+  if (!sigValid) {
+    const legacyRegionAliases: Record<string, string[]> = {
+      shida_kartli: ['kartli'],
+      samtskhe_javakheti: ['meskheti'],
+      mtskheta_mtianeti: ['tusheti', 'khevsureti'],
+    };
+    const aliases = legacyRegionAliases[saved.regionId] ?? [];
+    for (const alias of aliases) {
+      if (matchesHmac({ ...saved, regionId: alias as SavedEstateSnapshot['regionId'] })) {
+        sigValid = true;
+        break;
+      }
+    }
+  }
+
+  if (!sigValid) {
     return {
       ok: false,
       reason: 'bad_signature',
@@ -541,6 +571,7 @@ export function verifySignedEstateSnapshot(
   }
 
   if (
+    !opts.allowRollbackRecovery &&
     opts.minSaveSeq !== undefined &&
     Math.round(proof.saveSeq) < Math.round(opts.minSaveSeq)
   ) {

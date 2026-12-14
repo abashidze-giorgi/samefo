@@ -687,11 +687,65 @@ export class FogOfWarManager {
     }
   }
 
+  /**
+   * Clears explored tiles, remembered terrain overrides, remembered buildings, and bridges
+   * for the active sector both in memory and in localStorage (used on genuine estate resets/relocations).
+   */
+  public resetCurrentSectorMemory(): void {
+    if (this.saveTimer !== null) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.dirtyForSave = false;
+    if (this.storageKey && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem(this.storageKey);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    this.grid = new Uint8Array(Math.max(0, this.mapW * this.mapH));
+    this.rememberedTerrainOverrides = {};
+    this.rememberedTileReserves = {};
+    this.rememberedBuildings = {};
+    this.rememberedBridges = {};
+    this.lastVisionSig = '';
+    this.lastVisionUpdateMs = 0;
+    this.cachedRenderableKey = '';
+    this.cachedRenderableBuildings = [];
+    this.gridVersion++;
+    this.terrainMemoryVersion++;
+  }
+
   public dispose(): void {
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
     this.flushPersist();
+  }
+}
+
+/**
+ * Removes all persisted Fog of War entries in localStorage for a specific player & sector.
+ * Keeps fog memory strictly synchronized when an estate genuinely resets or relocates.
+ */
+export function clearPersistedFogForSector(uid: string, sectorId: string): void {
+  if (!sectorId || typeof localStorage === 'undefined') return;
+  try {
+    const userPrefix = `${FOW_STORAGE_PREFIX}${uid || 'guest'}|`;
+    const sectorNeedle = `|${sectorId}|`;
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(userPrefix) && key.includes(sectorNeedle)) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage access errors
   }
 }

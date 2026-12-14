@@ -624,8 +624,13 @@ export async function startFeodalebiServer(
         candidate: SavedEstateSnapshot | null | undefined,
         expectedSectorId: string,
         expectedOwnerUid?: string,
-      ) => {
-        if (!candidate || targetRoom.isHydrated()) return;
+      ): { status: 'hydrated' | 'fresh' | 'rejected'; message?: string } => {
+        if (targetRoom.isHydrated()) {
+          return { status: 'hydrated' };
+        }
+        if (!candidate) {
+          return { status: 'fresh' };
+        }
         const check = verifySignedEstateSnapshot(candidate, {
           expectedSectorId,
           expectedOwnerUid,
@@ -638,12 +643,14 @@ export async function startFeodalebiServer(
               : 'command:notice',
             message: check.message,
           });
-          return;
+          return { status: 'rejected', message: check.message };
         }
         const hydrated = targetRoom.hydrateFromSavedEstate(candidate);
         if (hydrated) {
           recordVerifiedSaveSeq(expectedSectorId, candidate.proof?.saveSeq);
+          return { status: 'hydrated' };
         }
+        return { status: targetRoom.isHydrated() ? 'hydrated' : 'fresh' };
       };
 
       try {
@@ -695,9 +702,12 @@ export async function startFeodalebiServer(
             return;
           }
 
-          if (cmd.savedEstate) {
-            tryHydrateVerifiedEstate(room, cmd.savedEstate, room.getSectorId(), meta.uid);
-          }
+          const hydrationRes = tryHydrateVerifiedEstate(
+            room,
+            cmd.savedEstate,
+            room.getSectorId(),
+            meta.uid,
+          );
 
           meta.roomId = room.getSectorId();
           meta.homeSectorId = room.getSectorId();
@@ -713,7 +723,12 @@ export async function startFeodalebiServer(
               allianceKingdomName: meta.allianceKingdomName,
             },
           );
-          sendTo(ws, { type: 'world:init', snapshot: room.getSnapshot() });
+          sendTo(ws, {
+            type: 'world:init',
+            snapshot: room.getSnapshot(),
+            hydrationStatus: hydrationRes.status,
+            hydrationMessage: hydrationRes.message,
+          });
           broadcastToRoom(meta.roomId, {
             type: 'world:delta',
             snapshot: room.getSnapshot(),
@@ -756,6 +771,94 @@ export async function startFeodalebiServer(
             type: 'estate:signed_snapshot',
             requestId: String(cmd.requestId ?? ''),
             savedEstate: signedEstate,
+          });
+          return;
+        }
+
+        if (cmd.type === 'estate:recover') {
+          if (!isValidSectorId(cmd.sectorId)) {
+            sendTo(ws, { type: 'command:error', message: 'არასწორი სექტორის იდენტიფიკატორი.' });
+            return;
+          }
+          const existingTarget = rooms.get(cmd.sectorId);
+          if (existingTarget) {
+            const existingOwner = existingTarget.getEstateOwnerUid();
+            if (existingOwner && existingOwner !== meta.uid) {
+              sendTo(ws, {
+                type: 'command:error',
+                message: 'სხვისი სამფლობელოს აღდგენა დაუშვებელია.',
+              });
+              return;
+            }
+            if (existingTarget.getSnapshot().activeRaid) {
+              sendTo(ws, {
+                type: 'command:error',
+                message: 'აქტიური ლაშქრობის დროს სარეზერვო ასლის აღდგენა შეუძლებელია.',
+              });
+              return;
+            }
+          }
+
+          const check = verifySignedEstateSnapshot(cmd.savedEstate, {
+            expectedSectorId: cmd.sectorId,
+            expectedOwnerUid: meta.uid,
+            allowRollbackRecovery: true,
+          });
+          if (!check.ok) {
+            sendTo(ws, {
+              type: 'command:error',
+              message: check.message,
+            });
+            return;
+          }
+
+          const def = getSectorById(cmd.sectorId);
+          const hCtx = resolveHierarchyContextForSector(cmd.sectorId);
+          const targetRegionId =
+            cmd.regionId ||
+            hCtx.region.id ||
+            def.regionId ||
+            DEFAULT_REGION_ID;
+          const recoveredRoom = new WorldSimulationEngine(
+            sharedParameters,
+            cmd.sectorId,
+            targetRegionId,
+          );
+          const hydrated = recoveredRoom.hydrateFromSavedEstate(cmd.savedEstate);
+          if (!hydrated) {
+            sendTo(ws, {
+              type: 'command:error',
+              message: 'სარეზერვო ასლის ჩატვირთვა ვერ მოხერხდა.',
+            });
+            return;
+          }
+
+          rooms.set(cmd.sectorId, recoveredRoom);
+          roomBroadcastMeta.delete(cmd.sectorId);
+          recordVerifiedSaveSeq(cmd.sectorId, cmd.savedEstate.proof?.saveSeq);
+          meta.roomId = recoveredRoom.getSectorId();
+          meta.homeSectorId = recoveredRoom.getSectorId();
+          recoveredRoom.handlePlayerJoin(
+            meta.uid,
+            meta.displayName,
+            meta.email,
+            meta.emailVerified,
+            {
+              kingdomName: meta.kingdomName,
+              allianceId: meta.allianceId,
+              allianceName: meta.allianceName,
+              allianceKingdomName: meta.allianceKingdomName,
+            },
+          );
+          const snap = recoveredRoom.getSnapshot();
+          sendTo(ws, {
+            type: 'world:init',
+            snapshot: snap,
+            hydrationStatus: 'hydrated',
+          });
+          broadcastToRoom(meta.roomId, {
+            type: 'world:delta',
+            snapshot: snap,
           });
           return;
         }
@@ -814,9 +917,9 @@ export async function startFeodalebiServer(
           }
 
           const room = getOrCreateRoom(cmd.sectorId, cmd.regionId);
-          if (cmd.savedEstate && !cmd.freshStart) {
-            tryHydrateVerifiedEstate(room, cmd.savedEstate, room.getSectorId(), meta.uid);
-          }
+          const hydrationRes = cmd.freshStart
+            ? ({ status: 'fresh' as const } as { status: 'hydrated' | 'fresh' | 'rejected'; message?: string })
+            : tryHydrateVerifiedEstate(room, cmd.savedEstate, room.getSectorId(), meta.uid);
           meta.roomId = room.getSectorId();
           meta.homeSectorId = room.getSectorId();
           room.handlePlayerJoin(
@@ -831,7 +934,12 @@ export async function startFeodalebiServer(
               allianceKingdomName: meta.allianceKingdomName,
             },
           );
-          sendTo(ws, { type: 'world:init', snapshot: room.getSnapshot() });
+          sendTo(ws, {
+            type: 'world:init',
+            snapshot: room.getSnapshot(),
+            hydrationStatus: hydrationRes.status,
+            hydrationMessage: hydrationRes.message,
+          });
           broadcastToRoom(meta.roomId, {
             type: 'world:delta',
             snapshot: room.getSnapshot(),
@@ -938,9 +1046,12 @@ export async function startFeodalebiServer(
           }
 
           const homeRoom = getOrCreateRoom(cmd.homeSectorId, cmd.homeRegionId);
-          if (cmd.homeEstate) {
-            tryHydrateVerifiedEstate(homeRoom, cmd.homeEstate, homeRoom.getSectorId(), meta.uid);
-          }
+          const hydrationRes = tryHydrateVerifiedEstate(
+            homeRoom,
+            cmd.homeEstate,
+            homeRoom.getSectorId(),
+            meta.uid,
+          );
           meta.roomId = homeRoom.getSectorId();
           meta.homeSectorId = homeRoom.getSectorId();
           homeRoom.handlePlayerJoin(
@@ -955,7 +1066,12 @@ export async function startFeodalebiServer(
               allianceKingdomName: meta.allianceKingdomName,
             },
           );
-          sendTo(ws, { type: 'world:init', snapshot: homeRoom.getSnapshot() });
+          sendTo(ws, {
+            type: 'world:init',
+            snapshot: homeRoom.getSnapshot(),
+            hydrationStatus: hydrationRes.status,
+            hydrationMessage: hydrationRes.message,
+          });
           sendTo(ws, {
             type: 'command:notice',
             message: 'ლაშქარი დაბრუნდა საკუთარ სამფლობელოში.',

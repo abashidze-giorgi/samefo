@@ -20,6 +20,11 @@ import {
   isFirestoreWriteQuotaExhausted,
   OperationType,
 } from './client.ts';
+import {
+  clearSectorVaultAndWatermark,
+  computeEstateMetrics,
+  isLikelyEmptyStarterEstate,
+} from './estateBackupVault.ts';
 import { getDesktopBridge } from '../desktop/desktopBridge.ts';
 import type {
   AllianceRecord,
@@ -66,9 +71,15 @@ const profileCache = new Map<string, UserProfileDoc>();
 const profileSyncedAtMs = new Map<string, number>();
 const lastSectorWriteSignature = new Map<string, string>();
 const lastEstateWriteSignature = new Map<string, string>();
+const lastCloudBackupMeta = new Map<
+  string,
+  { writtenAtMs: number; buildingsCount: number; sig: string }
+>();
 const knownExistingEstates = new Set<string>();
+const knownExistingEstateBackups = new Set<string>();
 const knownExistingGlobalSectors = new Set<string>();
 let liveConfigExistsInCloud: boolean | null = null;
+const CLOUD_BACKUP_MIN_INTERVAL_MS = 180_000;
 
 const GLOBAL_SECTORS_TTL_MS = 120_000;
 const VILLAGES_TTL_MS = 120_000;
@@ -1232,10 +1243,13 @@ function normalizeSavedRegionId(
 export function deleteEstateFromBrowser(sectorId: string): void {
   const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   lastEstateWriteSignature.delete(safeId);
+  lastCloudBackupMeta.delete(safeId);
   lastSectorWriteSignature.delete(safeId);
   knownExistingEstates.delete(safeId);
+  knownExistingEstateBackups.delete(`${safeId}/latest`);
   knownExistingGlobalSectors.delete(safeId);
   deleteLocalCameraForSector(sectorId);
+  void clearSectorVaultAndWatermark(sectorId);
   const desktop = getDesktopBridge();
   if (desktop && safeId) {
     void desktop.deleteEstateSave(safeId).catch(() => {});
@@ -1393,6 +1407,10 @@ export async function releasePlayerOldLocationsInFirestore(params: {
       await Promise.all([
         withCloudTimeout(
           deleteDoc(doc(db, 'globalSectors', safeId)),
+          CLOUD_WRITE_TIMEOUT_MS,
+        ).catch(() => {}),
+        withCloudTimeout(
+          deleteDoc(doc(db, 'estates', safeId, 'backups', 'latest')),
           CLOUD_WRITE_TIMEOUT_MS,
         ).catch(() => {}),
         withCloudTimeout(
@@ -1607,14 +1625,10 @@ export async function claimOrUpdateGlobalSectorInFirestore(
   }
 }
 
-export async function saveEstateToFirestore(
-  estate: SavedEstateSnapshot,
-): Promise<void> {
-  if (isFirestoreWriteQuotaExhausted()) return;
-  const safeId = estate.sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
-  const path = `estates/${safeId}`;
-  const ref = doc(db, 'estates', safeId);
-
+function serializeEstateCompactPayload(estate: SavedEstateSnapshot): {
+  contentSig: string;
+  compactPayload: string;
+} {
   const compactEntities = (estate.entities ?? []).map((ent) => {
     const roundedHp = Math.round(ent.hp);
     const roundedMaxHp = Math.round(ent.maxHp);
@@ -1753,8 +1767,265 @@ export async function saveEstateToFirestore(
     compactObj.proof = estate.proof;
   }
   const compactPayload = JSON.stringify(compactObj);
+  return { contentSig, compactPayload };
+}
 
-  if (lastEstateWriteSignature.get(safeId) === contentSig) {
+function parseEstateFromFirestoreData(
+  safeId: string,
+  d: Record<string, unknown>,
+): SavedEstateSnapshot {
+  const parsed =
+    typeof d.payloadJson === 'string' ? JSON.parse(d.payloadJson) : {};
+  const resolvedId = String(d.sectorId ?? safeId);
+  const secDef = getSectorById(resolvedId);
+  const ctx = resolveHierarchyContextForSector(resolvedId);
+  const mapW = Number(d.mapWidth ?? 128);
+  const mapH = Number(d.mapHeight ?? 128);
+  const rawEntitiesList = Array.isArray(parsed.entities)
+    ? parsed.entities
+    : parsed.entities && typeof parsed.entities === 'object'
+      ? Object.values(parsed.entities)
+      : [];
+  const entitiesList = rawEntitiesList
+    .filter((raw: Record<string, unknown>) => {
+      const isLegacyPerm =
+        Boolean(raw.isPermanentEditorElement) ||
+        String(raw.id ?? '').startsWith('perm_');
+      return !(isLegacyPerm && raw.faction === 'enemy');
+    })
+    .map((raw: Record<string, unknown>) => {
+      const maxHp = Number(raw.maxHp ?? raw.hp ?? 100);
+      const completed = Boolean(raw.completed);
+      return {
+        ...raw,
+        hp: raw.hp !== undefined ? Number(raw.hp) : maxHp,
+        maxHp,
+        level: raw.level !== undefined ? Number(raw.level) : 1,
+        completed,
+        buildProgress:
+          raw.buildProgress !== undefined
+            ? Number(raw.buildProgress)
+            : completed
+              ? 1
+              : 0,
+        ...(typeof raw.farmFoodMax === 'number' ? { farmFoodMax: raw.farmFoodMax } : {}),
+        ...(typeof raw.farmFoodRemaining === 'number'
+          ? { farmFoodRemaining: raw.farmFoodRemaining }
+          : {}),
+        ...(raw.farmDepleted !== undefined
+          ? { farmDepleted: Boolean(raw.farmDepleted) }
+          : {}),
+        ...(raw.gateOpen !== undefined
+          ? { gateOpen: Boolean(raw.gateOpen) }
+          : {}),
+        attackCooldown: 0,
+        productionTimer: 0,
+        gatherTimer: 0,
+        trainingQueue: Array.isArray(raw.trainingQueue) ? raw.trainingQueue : [],
+        isPermanentEditorElement: Boolean(raw.isPermanentEditorElement),
+      };
+    });
+
+  const rawProof = parsed.proof;
+  const validProof =
+    rawProof &&
+    typeof rawProof === 'object' &&
+    rawProof.v === 1 &&
+    typeof rawProof.sig === 'string' &&
+    typeof rawProof.nonceTick === 'number' &&
+    typeof rawProof.issuedAtMs === 'number' &&
+    typeof rawProof.saveSeq === 'number'
+      ? {
+          v: 1 as const,
+          sig: rawProof.sig,
+          nonceTick: rawProof.nonceTick,
+          issuedAtMs: rawProof.issuedAtMs,
+          saveSeq: rawProof.saveSeq,
+        }
+      : undefined;
+
+  return {
+    sectorId: resolvedId,
+    regionId: normalizeSavedRegionId(d.regionId, resolvedId),
+    sectorName: secDef?.name ?? `${ctx.village.name} · ნაკვეთი #${ctx.slotIndex + 1}`,
+    ownerUid: String(d.ownerUid ?? ''),
+    ownerName: String(d.ownerName ?? 'ფეოდალი'),
+    kingdomName: typeof parsed.kingdomName === 'string' ? parsed.kingdomName : undefined,
+    allianceId: typeof parsed.allianceId === 'string' ? parsed.allianceId : null,
+    allianceName: typeof parsed.allianceName === 'string' ? parsed.allianceName : null,
+    allianceKingdomName:
+      typeof parsed.allianceKingdomName === 'string' ? parsed.allianceKingdomName : null,
+    houseColor: String(parsed.houseColor ?? '#3B82F6'),
+    mapWidth: mapW,
+    mapHeight: mapH,
+    mapSeed: Number(d.mapSeed ?? 1011),
+    terrainOverrides: parsed.terrainOverrides ?? {},
+    tileReserves: parsed.tileReserves ?? {},
+    ...(Array.isArray(parsed.bridges) ? { bridges: parsed.bridges } : {}),
+    ...(Array.isArray(parsed.roadBuilds) ? { roadBuilds: parsed.roadBuilds } : {}),
+    entities: entitiesList,
+    resources: parsed.resources ?? {
+      food: 300,
+      wood: 300,
+      stone: 200,
+      iron: 100,
+      gold: 100,
+      coal: 100,
+    },
+    researchedTechs: Array.isArray(parsed.researchedTechs)
+      ? parsed.researchedTechs
+      : [],
+    spawnX: Number(parsed.spawnX ?? Math.floor(mapW / 2)),
+    spawnY: Number(parsed.spawnY ?? Math.floor(mapH / 2)),
+    ...(sanitizeSavedCamera(parsed.lastCamera)
+      ? { lastCamera: sanitizeSavedCamera(parsed.lastCamera) }
+      : {}),
+    savedAtMs: Number(d.savedAtMs ?? 0),
+    proof: validProof,
+  };
+}
+
+export async function saveEstateBackupToFirestore(
+  estate: SavedEstateSnapshot,
+  opts?: { force?: boolean; slot?: 'latest' | 'milestone' },
+): Promise<boolean> {
+  if (isFirestoreWriteQuotaExhausted()) return false;
+  const metrics = computeEstateMetrics(estate);
+  // Never overwrite protected cloud backup with an empty starter estate
+  if (isLikelyEmptyStarterEstate(metrics)) return false;
+
+  const safeId = estate.sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const slot = opts?.slot ?? 'latest';
+  if (!safeId || !knownExistingEstates.has(safeId)) return false;
+
+  const { contentSig, compactPayload } = serializeEstateCompactPayload(estate);
+  if (compactPayload.length > 750_000) return false;
+
+  const prev = lastCloudBackupMeta.get(safeId);
+  const now = Date.now();
+  if (!opts?.force && prev) {
+    if (prev.sig === contentSig) return false;
+    const buildingsGrew = metrics.buildingsCount > prev.buildingsCount;
+    if (!buildingsGrew && now - prev.writtenAtMs < CLOUD_BACKUP_MIN_INTERVAL_MS) {
+      return false;
+    }
+  }
+
+  const path = `estates/${safeId}/backups/${slot}`;
+  const ref = doc(db, 'estates', safeId, 'backups', slot);
+  const backupKey = `${safeId}/${slot}`;
+  const mutableFields = {
+    ownerName: estate.ownerName.slice(0, 80),
+    mapWidth: Math.max(24, Math.min(256, Math.round(estate.mapWidth))),
+    mapHeight: Math.max(24, Math.min(256, Math.round(estate.mapHeight))),
+    mapSeed: Math.round(estate.mapSeed || 1011),
+    savedAtMs: estate.savedAtMs || now,
+    buildingsCount: Math.max(0, Math.min(5000, metrics.buildingsCount)),
+    unitsCount: Math.max(0, Math.min(5000, metrics.unitsCount)),
+    payloadJson: compactPayload,
+  };
+
+  try {
+    const createBackup = async () => {
+      await withCloudTimeout(
+        setDoc(ref, {
+          sectorId: safeId,
+          regionId: normalizeSavedRegionId(estate.regionId, safeId),
+          ownerUid: estate.ownerUid,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        CLOUD_WRITE_TIMEOUT_MS,
+      );
+      knownExistingEstateBackups.add(backupKey);
+    };
+
+    const updateBackup = async () => {
+      await withCloudTimeout(
+        updateDoc(ref, {
+          ...mutableFields,
+          updatedAt: serverTimestamp(),
+        }),
+        CLOUD_WRITE_TIMEOUT_MS,
+      );
+      knownExistingEstateBackups.add(backupKey);
+    };
+
+    if (knownExistingEstateBackups.has(backupKey)) {
+      try {
+        await updateBackup();
+      } catch (updateErr) {
+        if (isFirestoreNotFoundError(updateErr)) {
+          knownExistingEstateBackups.delete(backupKey);
+          await createBackup();
+        } else {
+          throw updateErr;
+        }
+      }
+    } else {
+      const existing = await withCloudTimeout(getDoc(ref));
+      if (isFirestoreWriteQuotaExhausted()) return false;
+      if (!existing.exists()) {
+        await createBackup();
+      } else {
+        await updateBackup();
+      }
+    }
+
+    lastCloudBackupMeta.set(safeId, {
+      writtenAtMs: now,
+      buildingsCount: metrics.buildingsCount,
+      sig: contentSig,
+    });
+    return true;
+  } catch (error) {
+    try {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } catch {
+      // Never block UI flow when cloud backup fails
+    }
+    return false;
+  }
+}
+
+export async function loadEstateBackupFromFirestore(
+  sectorId: string,
+  slot: 'latest' | 'milestone' = 'latest',
+): Promise<SavedEstateSnapshot | null> {
+  const safeId = sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!safeId) return null;
+  const path = `estates/${safeId}/backups/${slot}`;
+  try {
+    const snap = await withCloudTimeout(
+      getDoc(doc(db, 'estates', safeId, 'backups', slot)),
+      7000,
+    );
+    if (!snap.exists()) return null;
+    knownExistingEstateBackups.add(`${safeId}/${slot}`);
+    return parseEstateFromFirestoreData(safeId, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    try {
+      handleFirestoreError(error, OperationType.GET, path);
+    } catch {
+      // Gracefully return null if backup doesn't exist or read fails
+    }
+    return null;
+  }
+}
+
+export async function saveEstateToFirestore(
+  estate: SavedEstateSnapshot,
+  opts?: { forceBackup?: boolean },
+): Promise<void> {
+  if (isFirestoreWriteQuotaExhausted()) return;
+  const safeId = estate.sectorId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const path = `estates/${safeId}`;
+  const ref = doc(db, 'estates', safeId);
+
+  const { contentSig, compactPayload } = serializeEstateCompactPayload(estate);
+
+  if (lastEstateWriteSignature.get(safeId) === contentSig && !opts?.forceBackup) {
     return;
   }
 
@@ -1763,10 +2034,7 @@ export async function saveEstateToFirestore(
     return;
   }
 
-  const baseFields = {
-    sectorId: safeId,
-    regionId: normalizeSavedRegionId(estate.regionId, safeId),
-    ownerUid: estate.ownerUid,
+  const mutableFields = {
     ownerName: estate.ownerName.slice(0, 80),
     mapWidth: Math.max(24, Math.min(256, Math.round(estate.mapWidth))),
     mapHeight: Math.max(24, Math.min(256, Math.round(estate.mapHeight))),
@@ -1779,7 +2047,10 @@ export async function saveEstateToFirestore(
     const writeNewEstate = async () => {
       await withCloudTimeout(
         setDoc(ref, {
-          ...baseFields,
+          sectorId: safeId,
+          regionId: normalizeSavedRegionId(estate.regionId, safeId),
+          ownerUid: estate.ownerUid,
+          ...mutableFields,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
@@ -1791,7 +2062,7 @@ export async function saveEstateToFirestore(
     const updateExistingEstate = async () => {
       await withCloudTimeout(
         updateDoc(ref, {
-          ...baseFields,
+          ...mutableFields,
           updatedAt: serverTimestamp(),
         }),
         CLOUD_WRITE_TIMEOUT_MS,
@@ -1820,6 +2091,9 @@ export async function saveEstateToFirestore(
       }
     }
     lastEstateWriteSignature.set(safeId, contentSig);
+
+    // Mirror healthy progressed estates to protected cloud backup subcollection (throttled)
+    void saveEstateBackupToFirestore(estate, { force: opts?.forceBackup });
   } catch (error) {
     try {
       handleFirestoreError(error, OperationType.WRITE, path);
@@ -1838,116 +2112,7 @@ export async function loadEstateFromFirestore(
     const snap = await withCloudTimeout(getDoc(doc(db, 'estates', safeId)), 7000);
     if (!snap.exists()) return null;
     knownExistingEstates.add(safeId);
-    const d = snap.data();
-    const parsed =
-      typeof d.payloadJson === 'string' ? JSON.parse(d.payloadJson) : {};
-    const resolvedId = String(d.sectorId ?? safeId);
-    const secDef = getSectorById(resolvedId);
-    const ctx = resolveHierarchyContextForSector(resolvedId);
-    const mapW = Number(d.mapWidth ?? 128);
-    const mapH = Number(d.mapHeight ?? 128);
-    const rawEntitiesList = Array.isArray(parsed.entities)
-      ? parsed.entities
-      : parsed.entities && typeof parsed.entities === 'object'
-        ? Object.values(parsed.entities)
-        : [];
-    const entitiesList = rawEntitiesList
-      .filter((raw: Record<string, unknown>) => {
-        const isLegacyPerm =
-          Boolean(raw.isPermanentEditorElement) ||
-          String(raw.id ?? '').startsWith('perm_');
-        return !(isLegacyPerm && raw.faction === 'enemy');
-      })
-      .map((raw: Record<string, unknown>) => {
-        const maxHp = Number(raw.maxHp ?? raw.hp ?? 100);
-        const completed = Boolean(raw.completed);
-        return {
-          ...raw,
-          hp: raw.hp !== undefined ? Number(raw.hp) : maxHp,
-          maxHp,
-          level: raw.level !== undefined ? Number(raw.level) : 1,
-          completed,
-          buildProgress:
-            raw.buildProgress !== undefined
-              ? Number(raw.buildProgress)
-              : completed
-                ? 1
-                : 0,
-          ...(typeof raw.farmFoodMax === 'number' ? { farmFoodMax: raw.farmFoodMax } : {}),
-          ...(typeof raw.farmFoodRemaining === 'number'
-            ? { farmFoodRemaining: raw.farmFoodRemaining }
-            : {}),
-          ...(raw.farmDepleted !== undefined
-            ? { farmDepleted: Boolean(raw.farmDepleted) }
-            : {}),
-          ...(raw.gateOpen !== undefined
-            ? { gateOpen: Boolean(raw.gateOpen) }
-            : {}),
-          attackCooldown: 0,
-          productionTimer: 0,
-          gatherTimer: 0,
-          trainingQueue: Array.isArray(raw.trainingQueue) ? raw.trainingQueue : [],
-          isPermanentEditorElement: Boolean(raw.isPermanentEditorElement),
-        };
-      });
-
-    const rawProof = parsed.proof;
-    const validProof =
-      rawProof &&
-      typeof rawProof === 'object' &&
-      rawProof.v === 1 &&
-      typeof rawProof.sig === 'string' &&
-      typeof rawProof.nonceTick === 'number' &&
-      typeof rawProof.issuedAtMs === 'number' &&
-      typeof rawProof.saveSeq === 'number'
-        ? {
-            v: 1 as const,
-            sig: rawProof.sig,
-            nonceTick: rawProof.nonceTick,
-            issuedAtMs: rawProof.issuedAtMs,
-            saveSeq: rawProof.saveSeq,
-          }
-        : undefined;
-
-    return {
-      sectorId: resolvedId,
-      regionId: normalizeSavedRegionId(d.regionId, resolvedId),
-      sectorName: secDef?.name ?? `${ctx.village.name} · ნაკვეთი #${ctx.slotIndex + 1}`,
-      ownerUid: String(d.ownerUid ?? ''),
-      ownerName: String(d.ownerName ?? 'ფეოდალი'),
-      kingdomName: typeof parsed.kingdomName === 'string' ? parsed.kingdomName : undefined,
-      allianceId: typeof parsed.allianceId === 'string' ? parsed.allianceId : null,
-      allianceName: typeof parsed.allianceName === 'string' ? parsed.allianceName : null,
-      allianceKingdomName:
-        typeof parsed.allianceKingdomName === 'string' ? parsed.allianceKingdomName : null,
-      houseColor: String(parsed.houseColor ?? '#3B82F6'),
-      mapWidth: mapW,
-      mapHeight: mapH,
-      mapSeed: Number(d.mapSeed ?? 1011),
-      terrainOverrides: parsed.terrainOverrides ?? {},
-      tileReserves: parsed.tileReserves ?? {},
-      ...(Array.isArray(parsed.bridges) ? { bridges: parsed.bridges } : {}),
-      ...(Array.isArray(parsed.roadBuilds) ? { roadBuilds: parsed.roadBuilds } : {}),
-      entities: entitiesList,
-      resources: parsed.resources ?? {
-        food: 300,
-        wood: 300,
-        stone: 200,
-        iron: 100,
-        gold: 100,
-        coal: 100,
-      },
-      researchedTechs: Array.isArray(parsed.researchedTechs)
-        ? parsed.researchedTechs
-        : [],
-      spawnX: Number(parsed.spawnX ?? Math.floor(mapW / 2)),
-      spawnY: Number(parsed.spawnY ?? Math.floor(mapH / 2)),
-      ...(sanitizeSavedCamera(parsed.lastCamera)
-        ? { lastCamera: sanitizeSavedCamera(parsed.lastCamera) }
-        : {}),
-      savedAtMs: Number(d.savedAtMs ?? 0),
-      proof: validProof,
-    };
+    return parseEstateFromFirestoreData(safeId, snap.data() as Record<string, unknown>);
   } catch (error) {
     console.warn('Estate cloud read warning:', error);
     try {
