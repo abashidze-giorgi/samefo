@@ -1338,9 +1338,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     emitCameraChange();
   };
 
-  const commandUnitsViaMinimap = (clientX: number, clientY: number) => {
+  const handleMinimapSecondaryAction = (clientX: number, clientY: number) => {
     const mm = minimapCanvasRef.current;
-    if (!mm || editorMode) return;
+    if (!mm) return;
     const rect = mm.getBoundingClientRect();
     const px = ((clientX - rect.left) / Math.max(1, rect.width)) * mm.width;
     const py = ((clientY - rect.top) / Math.max(1, rect.height)) * mm.height;
@@ -1361,10 +1361,18 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     const gx = Math.max(0, Math.min(mapW - 1, Math.round(rawGx)));
     const gy = Math.max(0, Math.min(mapH - 1, Math.round(rawGy)));
 
-    // Never moves camera; dispatches unit move/patrol/rally command directly to target (including unexplored black fog)
-    onTileRightClick(gx, gy, null);
-    if (hasSelectedOrderTarget) {
+    const hasOwnedUnitSelected = Array.from(selectedIds).some((id) => {
+      const ent = snap.entities[id];
+      return ent && ent.ownerUid === currentUid && ent.entityType === 'unit';
+    });
+
+    if (!editorMode && (hasOwnedUnitSelected || Boolean(pendingRallyBuildingId))) {
+      // Dispatches unit move/patrol/rally command directly to target (including unexplored black fog) without moving camera
+      onTileRightClick(gx, gy, null);
       minimapPingRef.current = { gx, gy, createdAt: performance.now() };
+    } else {
+      // No unit selected: jump camera directly to the clicked minimap location
+      panCameraToGrid(rawGx, rawGy);
     }
   };
 
@@ -1930,20 +1938,20 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
 
 
-      {/* Interactive Minimap — Left-click/tap: resize (1x->2x->4x); Right-click/long-press: send units (never moves camera) */}
+      {/* Interactive Minimap — Left-click/tap: resize (1x->2x->4x); Right-click/long-press: send units (or pan camera if no unit selected) */}
       <div className="absolute bottom-2 lg:bottom-9 right-2.5 z-10 bg-[#1B1713]/92 border border-[#DAC8A8]/25 rounded p-1 shadow-lg">
         <canvas
           ref={minimapCanvasRef}
           width={mmWidth}
           height={mmHeight}
           className={`${mmCssClass} block cursor-pointer rounded-sm select-none touch-none`}
-          title="მინირუკა — მარცხენა კლიკი / შეხება: ზომის შეცვლა (1x→2x→4x) · მარჯვენა კლიკი / ხანგრძლივი დაჭერა: იუნიტების გაგზავნა"
+          title="მინირუკა — მარცხენა კლიკი / შეხება: ზომის შეცვლა (1x→2x→4x) · მარჯვენა კლიკი / ხანგრძლივი დაჭერა: იუნიტების გაგზავნა (ან კამერის გადატანა თუ იუნიტი არაა მონიშნული)"
           onMouseDown={(e) => {
             e.stopPropagation();
             if (Date.now() - lastTouchEndTimeRef.current < 550) return;
             if (e.button === 2) {
               e.preventDefault();
-              commandUnitsViaMinimap(e.clientX, e.clientY);
+              handleMinimapSecondaryAction(e.clientX, e.clientY);
               return;
             }
             if (e.button === 0) {
@@ -1985,7 +1993,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                     navigator.vibrate(18);
                   }
                 } catch {}
-                commandUnitsViaMinimap(startX, startY);
+                handleMinimapSecondaryAction(startX, startY);
               }, 340),
               longPressFired: false,
               moved: false,

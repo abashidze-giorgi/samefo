@@ -3303,7 +3303,7 @@ export default function App() {
 
               {/* Paused banner overlay (non-blocking) */}
               {snapshot.paused && mode === 'play' && !isRaiding && (
-                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#C89B3C]/50 px-4 py-1.5 rounded text-xs font-semibold text-[#C89B3C] whitespace-nowrap z-10">
+                <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 bg-[#24201B]/95 border border-[#C89B3C]/50 px-4 py-1.5 rounded text-xs font-semibold text-[#C89B3C] whitespace-nowrap z-10">
                   სამყარო დაპაუზებულია
                 </div>
               )}
@@ -3311,7 +3311,7 @@ export default function App() {
               {/* Toast notification */}
               {toast && (
                 <div
-                  className={`absolute top-3 right-3 px-3.5 py-2 rounded text-xs font-semibold border transition-opacity max-w-[280px] z-40 ${
+                  className={`absolute top-14 right-3 px-3.5 py-2 rounded text-xs font-semibold border transition-opacity max-w-[280px] z-10 ${
                     toast.tone === 'error'
                       ? 'bg-[#4A1C24]/95 border-[#EF4444]/60 text-[#F2E9D8]'
                       : 'bg-[#24201B]/95 border-[#C89B3C]/50 text-[#F2E9D8]'

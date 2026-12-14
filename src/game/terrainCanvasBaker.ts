@@ -122,11 +122,52 @@ function sampleStoneCell(
   return { dist: d1, edge: d2 - d1, shade: bestShade };
 }
 
+let _grassR = 0;
+let _grassG = 0;
+let _grassB = 0;
+
+/**
+ * Seamless power-of-two wrapped 4-tap bilinear texture sampler (zero heap allocations).
+ * Writes filtered RGB into module scratch registers _grassR/_grassG/_grassB.
+ */
+function sampleGrassBilinear(
+  buf: Uint8ClampedArray,
+  stride: number,
+  mask: number,
+  u: number,
+  v: number,
+): void {
+  const x0f = Math.floor(u);
+  const y0f = Math.floor(v);
+  const fx = u - x0f;
+  const fy = v - y0f;
+  const x0 = x0f & mask;
+  const y0 = y0f & mask;
+  const x1 = (x0 + 1) & mask;
+  const y1 = (y0 + 1) & mask;
+
+  const row0 = y0 * stride;
+  const row1 = y1 * stride;
+  const i00 = (row0 + x0) << 2;
+  const i10 = (row0 + x1) << 2;
+  const i01 = (row1 + x0) << 2;
+  const i11 = (row1 + x1) << 2;
+
+  const w00 = (1 - fx) * (1 - fy);
+  const w10 = fx * (1 - fy);
+  const w01 = (1 - fx) * fy;
+  const w11 = fx * fy;
+
+  _grassR = buf[i00] * w00 + buf[i10] * w10 + buf[i01] * w01 + buf[i11] * w11;
+  _grassG = buf[i00 + 1] * w00 + buf[i10 + 1] * w10 + buf[i01 + 1] * w01 + buf[i11 + 1] * w11;
+  _grassB = buf[i00 + 2] * w00 + buf[i10 + 2] * w10 + buf[i01 + 2] * w01 + buf[i11 + 2] * w11;
+}
+
 function computeGenSig(gen?: MapGenerationConfig): string {
   const g = gen ?? DEFAULT_MAP_GENERATION;
   const m = g.mountainClusters ?? DEFAULT_MAP_GENERATION.mountainClusters;
   return [
-    'v7',
+    'v8',
     g.seed,
     g.starterClearingRadius,
     g.forestClusters.minCount,
@@ -256,8 +297,8 @@ function bakeTerrainChunk(
 
   const meadowData = grassTex.meadow?.data ?? null;
   const pastureData = grassTex.pasture?.data ?? null;
-  const grassMask = (grassTex.meadow?.size ?? grassTex.pasture?.size ?? 256) - 1;
-  const grassStride = grassTex.meadow?.size ?? grassTex.pasture?.size ?? 256;
+  const grassStride = grassTex.meadow?.size ?? grassTex.pasture?.size ?? 64;
+  const grassMask = grassStride - 1;
 
   for (let py = 0; py < height; py++) {
     const ry = py - anchorY;
@@ -371,33 +412,43 @@ function bakeTerrainChunk(
       let b: number;
 
       if (meadowData || pastureData) {
-        // Photorealistic dual-scale world-space grass sampling (zero tiling repetition, zero chunk seams!)
+        // Photorealistic ~3.5x finer isometric-foreshortened bilinear grass sampling
+        // (zero pixel noise, zero tiling grid, zero chunk seams)
         const primary = meadowData ?? pastureData!;
         const secondary = pastureData ?? meadowData!;
 
-        // Primary sunlit summer meadow at 1:1 world pixel scale
-        const u1 = worldPx & grassMask;
-        const v1 = worldPy & grassMask;
-        const p1 = (v1 * grassStride + u1) * 4;
+        // Primary sunlit summer meadow foreshortened (~1.8:1) to lie flat on the 2:1 isometric ground plane
+        sampleGrassBilinear(primary, grassStride, grassMask, worldPx * 0.88, worldPy * 1.58);
+        const r1 = _grassR;
+        const g1 = _grassG;
+        const b1 = _grassB;
 
-        // Secondary rotated/incommensurate scale from same meadow texture breaks any wallpaper period
-        const u1b = Math.floor(worldPx * 0.61 + worldPy * 0.27 + 41) & grassMask;
-        const v1b = Math.floor(worldPy * 0.61 - worldPx * 0.27 + 97) & grassMask;
-        const p1b = (v1b * grassStride + u1b) * 4;
+        // Rotated & incommensurate secondary meadow layer breaks periodic wallpaper repetition at every zoom
+        sampleGrassBilinear(
+          primary,
+          grassStride,
+          grassMask,
+          worldPx * 0.56 + worldPy * 0.68 + 19.3,
+          worldPy * 1.04 - worldPx * 0.44 + 37.7,
+        );
 
-        let mr = primary[p1] * 0.72 + primary[p1b] * 0.28;
-        let mg = primary[p1 + 1] * 0.72 + primary[p1b + 1] * 0.28;
-        let mb = primary[p1 + 2] * 0.72 + primary[p1b + 2] * 0.28;
+        let mr = r1 * 0.68 + _grassR * 0.32;
+        let mg = g1 * 0.68 + _grassG * 0.32;
+        let mb = b1 * 0.68 + _grassB * 0.32;
 
         // Lush clover-pasture patches blended organically into the golden-green summer meadow
         const cloverMask = smoothstep((midMeadow * 0.62 + turfClump * 0.38 - 0.36) / 0.34) * 0.52;
         if (cloverMask > 0.01) {
-          const u2 = Math.floor(worldPx * 0.87 + 73) & grassMask;
-          const v2 = Math.floor(worldPy * 0.87 + 139) & grassMask;
-          const p2 = (v2 * grassStride + u2) * 4;
-          mr = mr * (1 - cloverMask) + secondary[p2] * cloverMask;
-          mg = mg * (1 - cloverMask) + secondary[p2 + 1] * cloverMask;
-          mb = mb * (1 - cloverMask) + secondary[p2 + 2] * cloverMask;
+          sampleGrassBilinear(
+            secondary,
+            grassStride,
+            grassMask,
+            worldPx * 0.78 + 23.1,
+            worldPy * 1.41 + 41.7,
+          );
+          mr = mr * (1 - cloverMask) + _grassR * cloverMask;
+          mg = mg * (1 - cloverMask) + _grassG * cloverMask;
+          mb = mb * (1 - cloverMask) + _grassB * cloverMask;
         }
 
         // Warm sunlit summer daylight lift & rolling cloud-sun glades harmonizing with Darbazi sprites

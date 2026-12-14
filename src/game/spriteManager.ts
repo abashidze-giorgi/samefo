@@ -75,7 +75,7 @@ const stoneWallPartCache = new Map<string, ProcessedPalisadePart>();
 const unitSpriteCache = new Map<string, ProcessedUnitSprite>();
 const loadingUrls = new Set<string>();
 
-const GRASS_TEX_SIZE = 256;
+const GRASS_TEX_SIZE = 64;
 const grassTexturesState: LoadedGrassTextures = {
   version: 0,
   meadow: null,
@@ -240,12 +240,12 @@ export function getStoneWallPartSprite(
 }
 
 function triggerGrassTextureLoad(slot: 'meadow' | 'pasture', elementId: string): void {
-  const cacheKey = `grass_tex|v1|${slot}`;
+  const cacheKey = `grass_tex|v2|${slot}`;
   if (grassTexturesState[slot] || loadingUrls.has(cacheKey)) return;
   loadingUrls.add(cacheKey);
 
   const cleanUrl = `/assets/sprites/adjara/resources/${elementId}/active/sprite.jpg`;
-  const versionedUrl = `${cleanUrl}?v=1`;
+  const versionedUrl = `${cleanUrl}?v=2`;
 
   void (async () => {
     const localUrl = await readLocalAssetUrl(cleanUrl, 'image').catch(() => null);
@@ -260,15 +260,36 @@ function triggerGrassTextureLoad(slot: 'meadow' | 'pasture', elementId: string):
       }
       if (!decoded) return;
       try {
-        const work = document.createElement('canvas');
-        work.width = GRASS_TEX_SIZE;
-        work.height = GRASS_TEX_SIZE;
-        const ctx = work.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return;
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(decoded, 0, 0, GRASS_TEX_SIZE, GRASS_TEX_SIZE);
-        const imgData = ctx.getImageData(0, 0, GRASS_TEX_SIZE, GRASS_TEX_SIZE);
+        // Progressive power-of-two halving mip-chain (e.g. 1024 -> 512 -> 256 -> 128 -> 64)
+        // produces velvety anti-aliased grass texels without high-frequency pixel noise
+        const srcW =
+          'naturalWidth' in decoded && decoded.naturalWidth ? decoded.naturalWidth : decoded.width;
+        let stepSize = 512;
+        while (stepSize > srcW && stepSize > GRASS_TEX_SIZE) {
+          stepSize >>= 1;
+        }
+        let curSource: CanvasImageSource = decoded;
+        let finalCtx: CanvasRenderingContext2D | null = null;
+        while (stepSize >= GRASS_TEX_SIZE) {
+          const stepCanvas = document.createElement('canvas');
+          stepCanvas.width = stepSize;
+          stepCanvas.height = stepSize;
+          const stepCtx = stepCanvas.getContext('2d', {
+            willReadFrequently: stepSize === GRASS_TEX_SIZE,
+          });
+          if (!stepCtx) return;
+          stepCtx.imageSmoothingEnabled = true;
+          stepCtx.imageSmoothingQuality = 'high';
+          stepCtx.drawImage(curSource, 0, 0, stepSize, stepSize);
+          curSource = stepCanvas;
+          if (stepSize === GRASS_TEX_SIZE) {
+            finalCtx = stepCtx;
+            break;
+          }
+          stepSize = Math.max(GRASS_TEX_SIZE, stepSize >> 1);
+        }
+        if (!finalCtx) return;
+        const imgData = finalCtx.getImageData(0, 0, GRASS_TEX_SIZE, GRASS_TEX_SIZE);
         grassTexturesState[slot] = {
           data: imgData.data,
           size: GRASS_TEX_SIZE,
