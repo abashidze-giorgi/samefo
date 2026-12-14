@@ -69,6 +69,8 @@ import {
   getFootprintCells,
   getRoadBuildConfig,
   getTechBonusTotal,
+  getUnitEffectiveRange,
+  getUnitEffectiveReloadSec,
   hasNonZeroResources,
   MARKET_TRADE_QUANTITIES,
   MINE_MODULE_IDS,
@@ -731,7 +733,8 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
       snapshot.parameters.mapGeneration,
       snapshot.regionId,
     );
-    const ownerTechs = snapshot.players[primary.ownerUid]?.researchedTechs ?? [];
+    const ownerPlayer = snapshot.players[primary.ownerUid];
+    const ownerTechs = ownerPlayer?.researchedTechs ?? [];
     const ownerHalls = Object.values(snapshot.entities).filter(
       (e) =>
         e.entityType === 'building' &&
@@ -752,20 +755,15 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
     });
 
     if (primary.entityType === 'unit') {
-      const dummyTarget: EntityInstance = {
-        ...primary,
-        id: 'preview_target',
-        moduleId: 'swordsman',
-        entityType: 'unit',
-        faction: 'enemy',
-      };
+      const uParams = params.units[primary.moduleId];
       const atkRes = calculateAttack({
         attacker: primary,
-        defender: dummyTarget,
+        defender: undefined,
         attackerTerrain: terrain,
         defenderTerrain: 'plain',
         attackerResearchedTechs: ownerTechs,
         defenderResearchedTechs: [],
+        attackerIsBankrupt: Boolean(ownerPlayer?.isBankrupt),
         params,
       });
       const spdRes = calculateSpeed({
@@ -774,31 +772,94 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
         researchedTechs: ownerTechs,
         params,
       });
-      const gatherPreview = params.units[primary.moduleId]?.canBuild
-        ? calculateGather({
-            source: primary.gatherFarmId ? 'farm' : 'terrain',
-            terrain: terrain === 'forest' || terrain === 'quarry' ? terrain : 'forest',
-            hasSamamasakhliso: hasHall,
-            nearSamamasakhliso: nearHall,
-            farmLevel: primary.gatherFarmId
-              ? snapshot.entities[primary.gatherFarmId]?.level
-              : undefined,
-            researchedTechs: ownerTechs,
-            cycleSec: params.units[primary.moduleId]?.gatherCycleSec ?? 1.2,
-            params,
-          })
-        : null;
+
+      let gatherPreview = null;
+      if (uParams?.canBuild) {
+        const activeFarm = primary.gatherFarmId
+          ? snapshot.entities[primary.gatherFarmId]
+          : null;
+        let gatherTerrain = terrain;
+        if (!activeFarm && primary.gatherTile) {
+          gatherTerrain = getEffectiveTerrainAt(
+            Math.round(primary.gatherTile.x),
+            Math.round(primary.gatherTile.y),
+            snapshot.mapWidth,
+            snapshot.mapHeight,
+            snapshot.terrainOverrides,
+            snapshot.mapSeed,
+            snapshot.parameters.mapGeneration,
+            snapshot.regionId,
+          );
+        }
+        const gatherNearHall = activeFarm
+          ? ownerHalls.some(
+              (h) => Math.hypot(h.x - activeFarm.x, h.y - activeFarm.y) <= 5.5,
+            )
+          : nearHall;
+        gatherPreview = calculateGather({
+          source: activeFarm ? 'farm' : 'terrain',
+          terrain:
+            gatherTerrain === 'forest' || gatherTerrain === 'quarry'
+              ? gatherTerrain
+              : 'forest',
+          hasSamamasakhliso: hasHall,
+          nearSamamasakhliso: gatherNearHall,
+          farmLevel: activeFarm?.level ?? 1,
+          researchedTechs: ownerTechs,
+          cycleSec: Math.max(0.4, uParams.gatherCycleSec ?? 1),
+          params,
+        });
+      }
+
+      const baseAttack = uParams?.baseAttack ?? 0;
+      const baseDefense = uParams?.baseDefense ?? 0;
+      const baseSpeed = uParams?.baseSpeed ?? 0;
+      const baseRange = uParams?.attackRange ?? 0;
+      const effectiveRange = getUnitEffectiveRange(uParams, ownerTechs, params);
+      const baseReloadSec = uParams?.attackCooldownSec ?? 1;
+      const effectiveReloadSec = getUnitEffectiveReloadSec(uParams, ownerTechs, params);
+      const buildSpeedPct = uParams?.canBuild
+        ? getTechBonusTotal(ownerTechs, 'build_speed_percent', params)
+        : 0;
+      const carryCap = uParams?.canBuild
+        ? Math.max(
+            1,
+            Math.round(
+              (uParams.carryCapacity ?? 15) +
+                getTechBonusTotal(ownerTechs, 'carry_capacity_flat', params),
+            ),
+          )
+        : 0;
+
       return {
         terrain,
         defense: defRes,
         attack: atkRes,
         speed: spdRes,
         production: null,
+        productionRateText: '',
         gather: gatherPreview,
+        baseAttack,
+        baseDefense,
+        baseSpeed,
+        baseRange,
+        effectiveRange,
+        baseReloadSec,
+        effectiveReloadSec,
+        buildSpeedPct,
+        carryCap,
+        dropoffBonusPct: 0,
+        trainSpeedPct: 0,
+        farmProdBonusPct: 0,
+        towerAttack: 0,
+        towerBaseAttack: 0,
+        towerRange: 0,
+        towerBaseRange: 0,
       };
     }
 
     const bParams = params.buildings[primary.moduleId];
+    const bLevel = Math.max(1, primary.level || 1);
     const hasProd =
       Boolean(bParams?.extractsResources && bParams.extractsResources.length > 0) ||
       Boolean(bParams && hasNonZeroResources(bParams.productionPerCycle));
@@ -833,13 +894,93 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
         })
       : null;
 
+    const prodCycleSec = Math.max(0.5, bParams?.productionCycleSec || 1);
+    const productionRateText = prodRes
+      ? RESOURCE_IDS.filter((rid) => (prodRes.production[rid] ?? 0) > 0)
+          .map((rid) => {
+            const perSec = Number(((prodRes.production[rid] ?? 0) / prodCycleSec).toFixed(2));
+            const numTxt = Number.isInteger(perSec) ? String(perSec) : perSec.toFixed(2).replace(/0$/, '');
+            return `+${numTxt} ${params.resources[rid]?.name ?? rid}/წმ`;
+          })
+          .join(', ')
+      : '';
+
+    const dropoffBonusPct = bParams
+      ? getBuildingLevelEffectTotal(
+          bParams,
+          bLevel,
+          'dropoff_bonus_percent',
+          params.modifiers,
+        )
+      : 0;
+    const trainSpeedPct = bParams
+      ? getBuildingLevelEffectTotal(
+          bParams,
+          bLevel,
+          'train_speed_percent',
+          params.modifiers,
+        )
+      : 0;
+    const farmProdBonusPct =
+      bParams && primary.moduleId === 'farm'
+        ? getBuildingLevelEffectTotal(
+            bParams,
+            bLevel,
+            'production_percent',
+            params.modifiers,
+          )
+        : 0;
+    const towerBaseAttack = bParams?.attackDamage ?? 0;
+    const towerBaseRange = bParams?.attackRange ?? 0;
+    const towerAttack =
+      towerBaseAttack > 0 && bParams
+        ? towerBaseAttack +
+          getBuildingLevelEffectTotal(
+            bParams,
+            bLevel,
+            'tower_attack_flat',
+            params.modifiers,
+          )
+        : 0;
+    const towerRange =
+      towerBaseRange > 0 && bParams
+        ? Number(
+            (
+              towerBaseRange +
+              getBuildingLevelEffectTotal(
+                bParams,
+                bLevel,
+                'tower_range_flat',
+                params.modifiers,
+              )
+            ).toFixed(1),
+          )
+        : 0;
+
     return {
       terrain,
       defense: defRes,
       attack: null,
       speed: null,
       production: prodRes,
+      productionRateText,
       gather: null,
+      baseAttack: 0,
+      baseDefense: bParams?.baseDefense ?? 0,
+      baseSpeed: 0,
+      baseRange: 0,
+      effectiveRange: 0,
+      baseReloadSec: 0,
+      effectiveReloadSec: 0,
+      buildSpeedPct: 0,
+      carryCap: 0,
+      dropoffBonusPct,
+      trainSpeedPct,
+      farmProdBonusPct,
+      towerAttack,
+      towerBaseAttack,
+      towerRange,
+      towerBaseRange,
     };
   }, [primary, snapshot, params]);
 
@@ -1103,18 +1244,78 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                 {liveFormulas.gather && (
                   <FormulaMiniCard
                     title="მოპოვება"
-                    total={`${liveFormulas.gather.outcome.ratePerSec.toFixed(2)}/წმ`}
+                    total={`${liveFormulas.gather.outcome.ratePerSec.toFixed(2)}/წმ · ${liveFormulas.gather.outcome.effectiveCycleSec.toFixed(2)}წმ`}
                     steps={liveFormulas.gather.details.steps}
                   />
                 )}
                 {liveFormulas.production && (
                   <FormulaMiniCard
                     title="წარმოება"
-                    total={formatResourceCost(liveFormulas.production.production, params)
-                      .map((r) => `+${r.amount} ${r.name}`)
-                      .join(', ')}
+                    total={liveFormulas.productionRateText}
                     steps={liveFormulas.production.steps}
                   />
+                )}
+                {(liveFormulas.buildSpeedPct > 0 ||
+                  liveFormulas.dropoffBonusPct > 0 ||
+                  liveFormulas.trainSpeedPct > 0 ||
+                  liveFormulas.farmProdBonusPct > 0 ||
+                  liveFormulas.towerAttack > 0 ||
+                  (liveFormulas.effectiveRange > liveFormulas.baseRange) ||
+                  (liveFormulas.baseReloadSec > 0 &&
+                    liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec)) && (
+                  <div className="sm:col-span-2 px-2 py-1.5 bg-[#120F0C] border border-[#6B4A27]/60 text-[10px] font-numeric text-[#D6C9B4] flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                    {liveFormulas.buildSpeedPct > 0 && (
+                      <span>
+                        მშენებლობა / შეკეთება:{' '}
+                        <strong className="text-[#86EFAC]">+{liveFormulas.buildSpeedPct}%</strong>
+                      </span>
+                    )}
+                    {liveFormulas.dropoffBonusPct > 0 && (
+                      <span>
+                        ჩაბარების ბონუსი:{' '}
+                        <strong className="text-[#86EFAC]">+{liveFormulas.dropoffBonusPct}%</strong>
+                      </span>
+                    )}
+                    {liveFormulas.trainSpeedPct > 0 && (
+                      <span>
+                        წვრთნის სიჩქარე:{' '}
+                        <strong className="text-[#86EFAC]">+{liveFormulas.trainSpeedPct}%</strong>
+                      </span>
+                    )}
+                    {liveFormulas.farmProdBonusPct > 0 && (
+                      <span>
+                        ფერმის მოსავლიანობა:{' '}
+                        <strong className="text-[#86EFAC]">+{liveFormulas.farmProdBonusPct}%</strong>
+                      </span>
+                    )}
+                    {liveFormulas.towerAttack > 0 && (
+                      <span>
+                        კოშკის ცეცხლი:{' '}
+                        <strong className="text-[#F8E7B9]">
+                          {Math.round(liveFormulas.towerAttack)} · მანძ. {liveFormulas.towerRange}
+                        </strong>
+                      </span>
+                    )}
+                    {liveFormulas.effectiveRange > liveFormulas.baseRange && (
+                      <span>
+                        სროლის მანძილი:{' '}
+                        <strong className="text-[#86EFAC]">
+                          {liveFormulas.effectiveRange} (+
+                          {Number((liveFormulas.effectiveRange - liveFormulas.baseRange).toFixed(1))})
+                        </strong>
+                      </span>
+                    )}
+                    {liveFormulas.baseReloadSec > 0 &&
+                      liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec && (
+                        <span>
+                          გადატენვა:{' '}
+                          <strong className="text-[#86EFAC]">
+                            {liveFormulas.effectiveReloadSec}წმ
+                          </strong>{' '}
+                          <span className="text-[#9E907B]">({liveFormulas.baseReloadSec}წმ)</span>
+                        </span>
+                      )}
+                  </div>
                 )}
               </div>
             ) : (
@@ -1278,29 +1479,191 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
               ) : null}
             </div>
 
-            {/* Attack / Defense / Carry right next to Portrait (exact Cossacks layout!) */}
-            <div className="min-w-0 flex-1 space-y-1 text-[11px] font-numeric">
+            {/* Live Bonus-Adjusted Stats right next to Portrait (Cossacks layout, zero-pill tabular-nums) */}
+            <div className="min-w-0 flex-1 space-y-0.5 text-[11px] font-numeric">
               {primary && liveFormulas ? (
                 <>
                   {liveFormulas.attack && (
-                    <div className="flex items-center gap-1 text-[#F4E9D2]">
+                    <div
+                      className="flex items-center gap-1 text-[#F4E9D2] whitespace-nowrap"
+                      title="ეფექტური შეტევის ძალა (ბონუსებით)"
+                    >
                       <Swords className="w-3.5 h-3.5 text-[#E8C468] shrink-0" />
                       <span className="font-bold">{Math.round(liveFormulas.attack.value)}</span>
+                      {Math.round(liveFormulas.attack.value) !== Math.round(liveFormulas.baseAttack) && (
+                        <span
+                          className={
+                            liveFormulas.attack.value > liveFormulas.baseAttack
+                              ? 'text-[9.5px] text-[#86EFAC]'
+                              : 'text-[9.5px] text-[#FCA5A5]'
+                          }
+                        >
+                          ({liveFormulas.attack.value > liveFormulas.baseAttack ? '+' : ''}
+                          {Math.round(liveFormulas.attack.value - liveFormulas.baseAttack)})
+                        </span>
+                      )}
                     </div>
                   )}
-                  <div className="flex items-center gap-1 text-[#F4E9D2]">
+                  {liveFormulas.towerAttack > 0 && (
+                    <div
+                      className="flex items-center gap-1 text-[#F4E9D2] whitespace-nowrap"
+                      title="კოშკის რეალური შეტევა და სროლის მანძილი"
+                    >
+                      <Swords className="w-3.5 h-3.5 text-[#E8C468] shrink-0" />
+                      <span className="font-bold">{Math.round(liveFormulas.towerAttack)}</span>
+                      {liveFormulas.towerAttack > liveFormulas.towerBaseAttack && (
+                        <span className="text-[9.5px] text-[#86EFAC]">
+                          (+{Math.round(liveFormulas.towerAttack - liveFormulas.towerBaseAttack)})
+                        </span>
+                      )}
+                      <span className="text-[9.5px] text-[#C8B99B]">· {liveFormulas.towerRange}</span>
+                    </div>
+                  )}
+                  <div
+                    className="flex items-center gap-1 text-[#F4E9D2] whitespace-nowrap"
+                    title="ეფექტური დაცვა (ბონუსებით)"
+                  >
                     <Shield className="w-3.5 h-3.5 text-[#93C5FD] shrink-0" />
                     <span className="font-bold">{Math.round(liveFormulas.defense.value)}</span>
+                    {Math.round(liveFormulas.defense.value) !== Math.round(liveFormulas.baseDefense) && (
+                      <span
+                        className={
+                          liveFormulas.defense.value > liveFormulas.baseDefense
+                            ? 'text-[9.5px] text-[#86EFAC]'
+                            : 'text-[9.5px] text-[#FCA5A5]'
+                        }
+                      >
+                        ({liveFormulas.defense.value > liveFormulas.baseDefense ? '+' : ''}
+                        {Math.round(liveFormulas.defense.value - liveFormulas.baseDefense)})
+                      </span>
+                    )}
                   </div>
+                  {liveFormulas.speed && (
+                    <div
+                      className="flex items-center gap-1 text-[#D6C9B4] text-[10px] whitespace-nowrap"
+                      title="გადაადგილების სიჩქარე (უჯრა/წმ)"
+                    >
+                      <Wind className="w-3 h-3 text-[#A5D8FF] shrink-0" />
+                      <span className="font-semibold text-[#F4E9D2]">
+                        {liveFormulas.speed.value.toFixed(2)}
+                      </span>
+                      {liveFormulas.baseSpeed > 0 &&
+                        Math.abs(liveFormulas.speed.value - liveFormulas.baseSpeed) >= 0.02 && (
+                          <span
+                            className={
+                              liveFormulas.speed.value > liveFormulas.baseSpeed
+                                ? 'text-[9.5px] text-[#86EFAC]'
+                                : 'text-[9.5px] text-[#FCA5A5]'
+                            }
+                          >
+                            ({liveFormulas.speed.value > liveFormulas.baseSpeed ? '+' : ''}
+                            {Math.round(
+                              ((liveFormulas.speed.value - liveFormulas.baseSpeed) /
+                                liveFormulas.baseSpeed) *
+                                100,
+                            )}
+                            %)
+                          </span>
+                        )}
+                    </div>
+                  )}
                   {primary.entityType === 'unit' &&
                     params.units[primary.moduleId]?.canBuild && (
-                      <div className="flex items-center gap-1 text-[#E5C169] text-[10px]">
-                        <Package className="w-3 h-3 shrink-0" />
-                        <span>
-                          {Math.round(primary.carriedAmount ?? 0)}/{effectiveWorkerCarryCap}
+                      <>
+                        {liveFormulas.gather && liveFormulas.gather.outcome.ratePerSec > 0 && (
+                          <div
+                            className="flex items-center gap-1 text-[#E5C169] text-[10px] whitespace-nowrap"
+                            title={`მოპოვების სიჩქარე (${liveFormulas.gather.outcome.effectiveCycleSec.toFixed(2)} წმ/ერთ.)`}
+                          >
+                            <Pickaxe className="w-3 h-3 shrink-0" />
+                            <span>{liveFormulas.gather.outcome.ratePerSec.toFixed(2)}/წმ</span>
+                            {liveFormulas.gather.outcome.bonusPercent > 0 && (
+                              <span className="text-[9.5px] text-[#86EFAC]">
+                                (+{liveFormulas.gather.outcome.bonusPercent}%)
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div
+                          className="flex items-center gap-1 text-[#E5C169] text-[10px] whitespace-nowrap"
+                          title="ტვირთის ტევადობა და მშენებლობის/შეკეთების ბონუსი"
+                        >
+                          <Package className="w-3 h-3 shrink-0" />
+                          <span>
+                            {Math.round(primary.carriedAmount ?? 0)}/{liveFormulas.carryCap || effectiveWorkerCarryCap}
+                          </span>
+                          {liveFormulas.buildSpeedPct > 0 && (
+                            <span className="text-[9.5px] text-[#86EFAC]">
+                              · +{liveFormulas.buildSpeedPct}%
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  {primary.entityType === 'unit' &&
+                    !params.units[primary.moduleId]?.canBuild &&
+                    (liveFormulas.effectiveRange > 1.5 ||
+                      (liveFormulas.baseReloadSec > 0 &&
+                        liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec)) && (
+                      <div
+                        className="text-[9.5px] text-[#C8B99B] whitespace-nowrap truncate"
+                        title="სროლის მანძილი და გადატენვის დრო"
+                      >
+                        მანძ.{' '}
+                        <span className="text-[#F4E9D2] font-semibold">
+                          {liveFormulas.effectiveRange}
                         </span>
+                        {liveFormulas.effectiveRange > liveFormulas.baseRange && (
+                          <span className="text-[#86EFAC]">
+                            {' '}
+                            (+{Number((liveFormulas.effectiveRange - liveFormulas.baseRange).toFixed(1))})
+                          </span>
+                        )}
+                        {liveFormulas.baseReloadSec > 0 &&
+                          liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec && (
+                            <span className="text-[#86EFAC]">
+                              {' '}
+                              · {liveFormulas.effectiveReloadSec}წმ
+                            </span>
+                          )}
                       </div>
                     )}
+                  {primary.entityType === 'building' && liveFormulas.productionRateText && (
+                    <div
+                      className="flex items-center gap-1 text-[#86EFAC] text-[10px] whitespace-nowrap truncate"
+                      title="შენობის რეალური გამომუშავება წამში"
+                    >
+                      <Pickaxe className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{liveFormulas.productionRateText}</span>
+                    </div>
+                  )}
+                  {primary.entityType === 'building' && liveFormulas.dropoffBonusPct > 0 && (
+                    <div
+                      className="flex items-center gap-1 text-[#86EFAC] text-[10px] whitespace-nowrap"
+                      title="ჩაბარებული რესურსების ბონუსი"
+                    >
+                      <Package className="w-3 h-3 shrink-0" />
+                      <span>+{liveFormulas.dropoffBonusPct}% ჩაბარება</span>
+                    </div>
+                  )}
+                  {primary.entityType === 'building' && liveFormulas.trainSpeedPct > 0 && (
+                    <div
+                      className="flex items-center gap-1 text-[#86EFAC] text-[10px] whitespace-nowrap"
+                      title="იუნიტების წვრთნის აჩქარება"
+                    >
+                      <Users className="w-3 h-3 shrink-0" />
+                      <span>+{liveFormulas.trainSpeedPct}% წვრთნა</span>
+                    </div>
+                  )}
+                  {primary.entityType === 'building' && liveFormulas.farmProdBonusPct > 0 && (
+                    <div
+                      className="flex items-center gap-1 text-[#86EFAC] text-[10px] whitespace-nowrap"
+                      title="ფერმის მოსავლიანობის ბონუსი"
+                    >
+                      <Wheat className="w-3 h-3 shrink-0" />
+                      <span>+{liveFormulas.farmProdBonusPct}% მოსავალი</span>
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="text-[10px] text-[#C8B99B] leading-tight">

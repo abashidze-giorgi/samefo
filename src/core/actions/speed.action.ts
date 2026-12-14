@@ -4,7 +4,7 @@ import type {
   GameParameters,
   TerrainType,
 } from '../types.ts';
-import { getTechBonusTotal } from '../parameters.ts';
+import { getRoadBuildConfig, getTechBonusTotal } from '../parameters.ts';
 import { isTerrainImpassable } from '../map/defaultTerrain.ts';
 import { EntityRegistry } from '../registry/entityRegistry.ts';
 import { ActionPipeline, type CalculatorModule } from './actionPipeline.ts';
@@ -83,7 +83,12 @@ export const terrainSpeedModifierCalculator: CalculatorModule<
         skipIfZero: false,
       };
     }
-    const pct = terrain?.speedModifierPercent ?? 0;
+    const pct =
+      ctx.terrain === 'road_dirt' ||
+      ctx.terrain === 'road_cobble' ||
+      ctx.terrain === 'road_royal'
+        ? (getRoadBuildConfig(ctx.params, ctx.terrain).speedBonusPercent ?? 0)
+        : (terrain?.speedModifierPercent ?? 0);
     const delta = (current * pct) / 100;
     const next = Math.max(0.35, current + delta);
     return {

@@ -20,7 +20,9 @@ export interface GatherContext {
 
 export interface GatherOutcome {
   resourceId: ResourceId | null;
+  baseRatePerSec: number;
   ratePerSec: number;
+  bonusPercent: number;
   amount: number;
   effectiveCycleSec: number;
 }
@@ -77,9 +79,9 @@ export const villageHallGatherBonusCalculator: CalculatorModule<
       return { value: current, delta: 0, skipIfZero: true };
     }
     const pct = ctx.params.modifiers.gatherVillageBonusPercent;
-    const extra = Number(((current * pct) / 100).toFixed(2));
+    const extra = Number(((current * pct) / 100).toFixed(3));
     return {
-      value: Number((current + extra).toFixed(2)),
+      value: Number((current + extra).toFixed(3)),
       delta: extra,
       reason: `დარბაზი აშენებულია (+${pct}%)`,
       skipIfZero: true,
@@ -99,9 +101,9 @@ export const farmAdjacentHallGatherBonusCalculator: CalculatorModule<
       return { value: current, delta: 0, skipIfZero: true };
     }
     const pct = ctx.params.modifiers.farmAdjacentHallBonusPercent;
-    const extra = Number(((current * pct) / 100).toFixed(2));
+    const extra = Number(((current * pct) / 100).toFixed(3));
     return {
-      value: Number((current + extra).toFixed(2)),
+      value: Number((current + extra).toFixed(3)),
       delta: extra,
       reason: `ფერმა დარბაზთან ახლოს (+${pct}%)`,
       skipIfZero: true,
@@ -130,9 +132,9 @@ export const farmLevelUpgradeGatherBonusCalculator: CalculatorModule<
     if (pct <= 0) {
       return { value: current, delta: 0, skipIfZero: true };
     }
-    const extra = Number(((current * pct) / 100).toFixed(2));
+    const extra = Number(((current * pct) / 100).toFixed(3));
     return {
-      value: Number((current + extra).toFixed(2)),
+      value: Number((current + extra).toFixed(3)),
       delta: extra,
       reason: `ფერმის დონე ${lvl} (+${pct}%)`,
       skipIfZero: true,
@@ -174,9 +176,9 @@ export const researchedGatherTechCalculator: CalculatorModule<
     if (pct <= 0) {
       return { value: current, delta: 0, skipIfZero: true };
     }
-    const extra = Number(((current * pct) / 100).toFixed(2));
+    const extra = Number(((current * pct) / 100).toFixed(3));
     return {
-      value: Number((current + extra).toFixed(2)),
+      value: Number((current + extra).toFixed(3)),
       delta: extra,
       reason: `გამოკვლეული ტექნოლოგიები (+${pct}%)`,
       skipIfZero: true,
@@ -194,16 +196,21 @@ export function registerGatherCalculators(): void {
 
 /**
  * Standalone callable dispatcher for Worker Gathering speed & per-cycle yield.
- * Uses `params.resources[id].gatherSpeedPerSec` as the single source of truth.
+ * Uses `params.resources[id].gatherSpeedPerSec` as the single source of truth
+ * and scales `effectiveCycleSec = amount / ratePerSec` so every percentage bonus
+ * (+10%, +20%, +25%, +35%, etc.) delivers its exact throughput without rounding loss.
  */
 export function calculateGather(
   ctx: GatherContext,
 ): { outcome: GatherOutcome; details: CalculationResult<number> } {
   const details = gatherPipeline.execute(ctx, 0);
   const resourceId = resolveGatherResourceId(ctx);
-  const ratePerSec = Math.max(0, Number(details.value.toFixed(2)));
+  const baseRatePerSec = resourceId
+    ? Math.max(0.1, Number(ctx.params.resources[resourceId]?.gatherSpeedPerSec ?? 2))
+    : 0;
+  const ratePerSec = Math.max(0, Number(details.value.toFixed(3)));
   const baseCycleSec = Math.max(
-    0.6,
+    0.4,
     ctx.cycleSec ?? ctx.params.units.worker?.gatherCycleSec ?? 3,
   );
 
@@ -211,7 +218,9 @@ export function calculateGather(
     return {
       outcome: {
         resourceId,
+        baseRatePerSec,
         ratePerSec: 0,
+        bonusPercent: 0,
         amount: 0,
         effectiveCycleSec: baseCycleSec,
       },
@@ -219,14 +228,19 @@ export function calculateGather(
     };
   }
 
-  const rawPerCycle = ratePerSec * baseCycleSec;
-  const effectiveCycleSec = rawPerCycle < 1 ? 1 / ratePerSec : baseCycleSec;
-  const amount = rawPerCycle < 1 ? 1 : Math.max(1, Math.round(rawPerCycle));
+  const amount = Math.max(1, Math.floor(baseRatePerSec * baseCycleSec));
+  const effectiveCycleSec = Math.max(0.08, amount / ratePerSec);
+  const bonusPercent =
+    baseRatePerSec > 0
+      ? Math.round(((ratePerSec - baseRatePerSec) / baseRatePerSec) * 100)
+      : 0;
 
   return {
     outcome: {
       resourceId,
+      baseRatePerSec,
       ratePerSec,
+      bonusPercent,
       amount,
       effectiveCycleSec,
     },

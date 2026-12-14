@@ -146,14 +146,14 @@ export const mineDepositBonusCalculator: CalculatorModule<
     let added = 0;
     for (const id of RESOURCE_IDS) {
       if (next[id] > 0) {
-        const extra = Math.round((next[id] * pct) / 100);
-        next[id] += extra;
+        const extra = Number(((next[id] * pct) / 100).toFixed(2));
+        next[id] = Number((next[id] + extra).toFixed(2));
         added += extra;
       }
     }
     return {
       value: next,
-      delta: added,
+      delta: Number(added.toFixed(2)),
       reason: `მაღარო საბადოზე (+${pct}%)`,
       skipIfZero: true,
     };
@@ -187,14 +187,14 @@ export const mineOutputTechCalculator: CalculatorModule<
     let added = 0;
     for (const id of RESOURCE_IDS) {
       if (next[id] > 0) {
-        const extra = Math.max(1, Math.round((next[id] * pct) / 100));
-        next[id] += extra;
+        const extra = Number(((next[id] * pct) / 100).toFixed(2));
+        next[id] = Number((next[id] + extra).toFixed(2));
         added += extra;
       }
     }
     return {
       value: next,
-      delta: added,
+      delta: Number(added.toFixed(2)),
       reason: `ღრმა შახტის გამაგრება (+${pct}%)`,
       skipIfZero: true,
     };
@@ -214,8 +214,8 @@ export const farmHallAdjacencyBonusCalculator: CalculatorModule<
     }
     const pct = ctx.params.modifiers.farmAdjacentHallBonusPercent;
     const next = { ...current };
-    const extra = Math.round((next.food * pct) / 100);
-    next.food += extra;
+    const extra = Number(((next.food * pct) / 100).toFixed(2));
+    next.food = Number((next.food + extra).toFixed(2));
     return {
       value: next,
       delta: extra,

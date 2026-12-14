@@ -5082,6 +5082,28 @@ export class WorldSimulationEngine {
           const prevLevel = Math.max(1, ent.level || 1);
           ent.level = ent.upgrading.targetLevel;
           ent.upgrading = null;
+          const bParamsUpgraded = this.parameters.buildings[ent.moduleId];
+          if (bParamsUpgraded && ent.trainingQueue.length > 0) {
+            const prevTrainPct = getBuildingLevelEffectTotal(
+              bParamsUpgraded,
+              prevLevel,
+              'train_speed_percent',
+              this.parameters.modifiers,
+            );
+            const nextTrainPct = getBuildingLevelEffectTotal(
+              bParamsUpgraded,
+              ent.level,
+              'train_speed_percent',
+              this.parameters.modifiers,
+            );
+            if (nextTrainPct !== prevTrainPct) {
+              const factor = (1 + prevTrainPct / 100) / Math.max(0.1, 1 + nextTrainPct / 100);
+              for (const qItem of ent.trainingQueue) {
+                qItem.totalSec = Math.max(1, Number((qItem.totalSec * factor).toFixed(2)));
+                qItem.remainingSec = Math.max(0.05, Number((qItem.remainingSec * factor).toFixed(2)));
+              }
+            }
+          }
           const nextMaxHp = this.computeBuildingMaxHp(
             ent.moduleId,
             ent.level,
@@ -5248,9 +5270,10 @@ export class WorldSimulationEngine {
         Boolean(bParams?.extractsResources && bParams.extractsResources.length > 0) ||
         Boolean(bParams && hasNonZeroResources(bParams.productionPerCycle));
       if (bParams && ownerPlayer && extractsAny) {
+        const prodCycleSec = Math.max(0.5, bParams.productionCycleSec || 1);
         ent.productionTimer += dt;
-        if (ent.productionTimer >= Math.max(1, bParams.productionCycleSec)) {
-          ent.productionTimer = 0;
+        let prodLoops = 0;
+        if (ent.productionTimer >= prodCycleSec) {
           let terrain = this.terrainAt(Math.round(ent.x), Math.round(ent.y));
           if (bParams.requiredTerrain && terrain !== bParams.requiredTerrain) {
             const fp = getBuildingFootprint(bParams);
@@ -5274,10 +5297,14 @@ export class WorldSimulationEngine {
             researchedTechs: ownerTechs,
             params: this.parameters,
           });
-          ownerPlayer.resources = addResources(
-            ownerPlayer.resources,
-            prodRes.production,
-          );
+          while (ent.productionTimer >= prodCycleSec && prodLoops < 5) {
+            ent.productionTimer -= prodCycleSec;
+            prodLoops++;
+            ownerPlayer.resources = addResources(
+              ownerPlayer.resources,
+              prodRes.production,
+            );
+          }
         }
       }
 
@@ -5286,7 +5313,14 @@ export class WorldSimulationEngine {
         const front = ent.trainingQueue[0];
         front.remainingSec -= dt;
         if (front.remainingSec <= 0) {
+          const leftoverSec = Math.max(0, -front.remainingSec);
           ent.trainingQueue.shift();
+          if (ent.trainingQueue.length > 0 && leftoverSec > 0) {
+            ent.trainingQueue[0].remainingSec = Math.max(
+              0.001,
+              ent.trainingQueue[0].remainingSec - leftoverSec,
+            );
+          }
           const uParams = this.parameters.units[front.unitModuleId];
           if (uParams) {
             const door = this.getBuildingDoorPoint(ent);
@@ -5877,7 +5911,15 @@ export class WorldSimulationEngine {
             const stand = this.getExteriorStandPoint(unit.x, unit.y, targetB, 0.16, unit.id);
             this.moveUnitToward(unit, stand.x, stand.y, unitTerrain, dt);
           } else {
-            const heal = Math.max(1, this.parameters.general.repairHpPerSecond) * dt;
+            const repairSpeedPct = getTechBonusTotal(
+              this.players[unit.ownerUid]?.researchedTechs ?? [],
+              'build_speed_percent',
+              this.parameters,
+            );
+            const heal =
+              Math.max(1, this.parameters.general.repairHpPerSecond) *
+              (1 + repairSpeedPct / 100) *
+              dt;
             targetB.hp = Math.min(targetB.maxHp, targetB.hp + heal);
             if (this.tick % 6 === 0) {
               this.pushEffect({
@@ -5921,8 +5963,11 @@ export class WorldSimulationEngine {
                     this.parameters.modifiers,
                   )
                 : 0;
-              const depositAmt = Math.round(carriedAmt * (1 + dropBonusPct / 100));
+              const depositAmt = Number((carriedAmt * (1 + dropBonusPct / 100)).toFixed(2));
               ownerPlayer.resources[carriedRes] += depositAmt;
+              const depositText = Number.isInteger(depositAmt)
+                ? String(depositAmt)
+                : depositAmt.toFixed(1);
               this.pushEffect({
                 fromX: hall.x,
                 fromY: hall.y,
@@ -5930,7 +5975,10 @@ export class WorldSimulationEngine {
                 toY: hall.y,
                 damage: depositAmt,
                 kind: 'deposit',
-                label: `+${depositAmt} ${this.parameters.resources[carriedRes].name}`,
+                label:
+                  dropBonusPct > 0
+                    ? `+${depositText} ${this.parameters.resources[carriedRes].name} (+${dropBonusPct}%)`
+                    : `+${depositText} ${this.parameters.resources[carriedRes].name}`,
               });
             }
             unit.carriedAmount = 0;
@@ -6002,8 +6050,11 @@ export class WorldSimulationEngine {
                     this.parameters.modifiers,
                   )
                 : 0;
-              const depositAmt = Math.round(carriedAmt * (1 + dropBonusPct / 100));
+              const depositAmt = Number((carriedAmt * (1 + dropBonusPct / 100)).toFixed(2));
               ownerPlayer.resources[carriedRes] += depositAmt;
+              const depositText = Number.isInteger(depositAmt)
+                ? String(depositAmt)
+                : depositAmt.toFixed(1);
               this.pushEffect({
                 fromX: dropoff.x,
                 fromY: dropoff.y,
@@ -6013,8 +6064,8 @@ export class WorldSimulationEngine {
                 kind: 'deposit',
                 label:
                   dropBonusPct > 0
-                    ? `+${depositAmt} ${this.parameters.resources[carriedRes].name} (+${dropBonusPct}%)`
-                    : `+${depositAmt} ${this.parameters.resources[carriedRes].name}`,
+                    ? `+${depositText} ${this.parameters.resources[carriedRes].name} (+${dropBonusPct}%)`
+                    : `+${depositText} ${this.parameters.resources[carriedRes].name}`,
               });
             }
             unit.carriedAmount = 0;
@@ -6340,119 +6391,135 @@ export class WorldSimulationEngine {
             nearSamamasakhliso: nearHall,
             farmLevel: farmEntity?.level ?? 1,
             researchedTechs: this.players[unit.ownerUid]?.researchedTechs ?? [],
-            cycleSec: Math.max(0.6, uParams.gatherCycleSec),
+            cycleSec: Math.max(0.4, uParams.gatherCycleSec),
             params: this.parameters,
           });
 
+          const effCycleSec = Math.max(0.08, gatherRes.outcome.effectiveCycleSec);
           unit.gatherTimer += dt;
-          if (unit.gatherTimer >= gatherRes.outcome.effectiveCycleSec) {
-            unit.gatherTimer = 0;
+          let gatherLoops = 0;
+          let totalHarvestedThisTick = 0;
 
-            if (gatherRes.outcome.resourceId && gatherRes.outcome.amount > 0) {
-              const resId = gatherRes.outcome.resourceId;
-              if (unit.carriedResource && unit.carriedResource !== resId) {
-                unit.carriedAmount = 0;
-              }
-              unit.carriedResource = resId;
-              const capacityRoom = Math.max(0, carryCap - (unit.carriedAmount ?? 0));
-              let harvested = Math.min(capacityRoom, gatherRes.outcome.amount);
-              let sourceDepleted = false;
+          while (unit.gatherTimer >= effCycleSec && gatherLoops < 5) {
+            unit.gatherTimer -= effCycleSec;
+            gatherLoops++;
 
-              if (isFarmSource && farmEntity) {
-                const farmMax = Math.max(
-                  this.getFarmMaxFood(farmEntity),
-                  farmEntity.farmFoodMax ?? 0,
-                );
-                const farmRem = farmEntity.farmFoodRemaining ?? farmMax;
-                harvested = Math.min(harvested, farmRem);
-                const nextFarmRem = Math.max(0, farmRem - harvested);
-                farmEntity.farmFoodMax = farmMax;
-                farmEntity.farmFoodRemaining = Math.round(nextFarmRem);
-                if (nextFarmRem <= 0) {
-                  farmEntity.farmDepleted = true;
-                  sourceDepleted = true;
-                  if (this.canWorkerStartSowingFarm(unit.ownerUid, farmEntity, unit.id)) {
-                    unit.sowFarmTargetId = farmEntity.id;
-                    unit.sowTimer = 0;
-                    unit.sowWoodPaid = false;
-                    unit.gatherFarmId = null;
+            if (!gatherRes.outcome.resourceId || gatherRes.outcome.amount <= 0) {
+              unit.gatherTimer = 0;
+              break;
+            }
+
+            const resId = gatherRes.outcome.resourceId;
+            if (unit.carriedResource && unit.carriedResource !== resId) {
+              unit.carriedAmount = 0;
+            }
+            unit.carriedResource = resId;
+            const capacityRoom = Math.max(0, carryCap - (unit.carriedAmount ?? 0));
+            let harvested = Math.min(capacityRoom, gatherRes.outcome.amount);
+            let sourceDepleted = false;
+
+            if (isFarmSource && farmEntity) {
+              const farmMax = Math.max(
+                this.getFarmMaxFood(farmEntity),
+                farmEntity.farmFoodMax ?? 0,
+              );
+              const farmRem = farmEntity.farmFoodRemaining ?? farmMax;
+              harvested = Math.min(harvested, farmRem);
+              const nextFarmRem = Math.max(0, farmRem - harvested);
+              farmEntity.farmFoodMax = farmMax;
+              farmEntity.farmFoodRemaining = Math.round(nextFarmRem);
+              if (nextFarmRem <= 0) {
+                farmEntity.farmDepleted = true;
+                sourceDepleted = true;
+                if (this.canWorkerStartSowingFarm(unit.ownerUid, farmEntity, unit.id)) {
+                  unit.sowFarmTargetId = farmEntity.id;
+                  unit.sowTimer = 0;
+                  unit.sowWoodPaid = false;
+                  unit.gatherFarmId = null;
+                  unit.isWaitingForFarm = false;
+                } else {
+                  const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
+                  if (altFarm) {
+                    unit.gatherFarmId = altFarm.id;
                     unit.isWaitingForFarm = false;
                   } else {
-                    const altFarm = this.findNearestActiveFarm(unit.ownerUid, unit.x, unit.y);
-                    if (altFarm) {
-                      unit.gatherFarmId = altFarm.id;
-                      unit.isWaitingForFarm = false;
-                    } else {
-                      unit.gatherFarmId = null;
-                      unit.isWaitingForFarm = true;
-                    }
+                    unit.gatherFarmId = null;
+                    unit.isWaitingForFarm = true;
                   }
-                  this.pushEffect({
-                    fromX: farmEntity.x,
-                    fromY: farmEntity.y,
-                    toX: farmEntity.x,
-                    toY: farmEntity.y,
-                    damage: 0,
-                    kind: 'gather',
-                    label: 'ფერმა გამოიფიტა!',
-                  });
                 }
-              } else if (isDepletableTerrain(gatherTerrain)) {
-                const rem = getRemainingTileReserve(
-                  tileX,
-                  tileY,
-                  gatherTerrain,
-                  this.tileReserves,
-                  this.mapSeed,
-                  this.parameters,
-                );
-                harvested = Math.min(harvested, rem);
-                const nextRem = Math.max(0, rem - harvested);
-                const k = tileKey(tileX, tileY);
-                if (nextRem <= 0) {
-                  delete this.tileReserves[k];
-                  this.terrainOverrides[k] = 'plain';
-                  this.invalidateNavCache();
-                  sourceDepleted = true;
-                  const nextNeighbor = this.findNearestGatherTile(
-                    tileX,
-                    tileY,
-                    gatherTerrain as 'forest' | 'quarry',
-                    14,
-                  );
-                  unit.gatherTile = nextNeighbor;
-                } else {
-                  this.tileReserves[k] = Math.round(nextRem);
-                }
-              }
-
-              const nextCargo = (unit.carriedAmount ?? 0) + harvested;
-              unit.carriedAmount = nextCargo;
-
-              if (harvested > 0) {
                 this.pushEffect({
-                  fromX: unit.x,
-                  fromY: unit.y,
-                  toX: targetX,
-                  toY: targetY,
-                  damage: harvested,
+                  fromX: farmEntity.x,
+                  fromY: farmEntity.y,
+                  toX: farmEntity.x,
+                  toY: farmEntity.y,
+                  damage: 0,
                   kind: 'gather',
-                  label: `${Math.round(nextCargo)}/${carryCap}`,
+                  label: 'ფერმა გამოიფიტა!',
                 });
               }
-
-              // Head to nearest Warehouse or Darbazi once full (unless worker just started sowing the depleted farm first!)
-              if (
-                !unit.sowFarmTargetId &&
-                (nextCargo >= carryCap ||
-                  (sourceDepleted && nextCargo > 0 && !unit.gatherTile && !unit.gatherFarmId))
-              ) {
-                const dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
-                if (dropoff) {
-                  unit.dropoffTargetId = dropoff.id;
-                }
+            } else if (isDepletableTerrain(gatherTerrain)) {
+              const rem = getRemainingTileReserve(
+                tileX,
+                tileY,
+                gatherTerrain,
+                this.tileReserves,
+                this.mapSeed,
+                this.parameters,
+              );
+              harvested = Math.min(harvested, rem);
+              const nextRem = Math.max(0, rem - harvested);
+              const k = tileKey(tileX, tileY);
+              if (nextRem <= 0) {
+                delete this.tileReserves[k];
+                this.terrainOverrides[k] = 'plain';
+                this.invalidateNavCache();
+                sourceDepleted = true;
+                const nextNeighbor = this.findNearestGatherTile(
+                  tileX,
+                  tileY,
+                  gatherTerrain as 'forest' | 'quarry',
+                  14,
+                );
+                unit.gatherTile = nextNeighbor;
+              } else {
+                this.tileReserves[k] = Math.round(nextRem);
               }
             }
+
+            const nextCargo = (unit.carriedAmount ?? 0) + harvested;
+            unit.carriedAmount = nextCargo;
+            totalHarvestedThisTick += harvested;
+
+            // Head to nearest Warehouse or Darbazi once full (unless worker just started sowing the depleted farm first!)
+            if (
+              !unit.sowFarmTargetId &&
+              (nextCargo >= carryCap ||
+                (sourceDepleted && nextCargo > 0 && !unit.gatherTile && !unit.gatherFarmId))
+            ) {
+              const dropoff = this.findNearestDropoff(unit.ownerUid, unit.x, unit.y);
+              if (dropoff) {
+                unit.dropoffTargetId = dropoff.id;
+              }
+              unit.gatherTimer = 0;
+              break;
+            }
+
+            if (sourceDepleted || harvested <= 0) {
+              unit.gatherTimer = 0;
+              break;
+            }
+          }
+
+          if (totalHarvestedThisTick > 0) {
+            this.pushEffect({
+              fromX: unit.x,
+              fromY: unit.y,
+              toX: targetX,
+              toY: targetY,
+              damage: totalHarvestedThisTick,
+              kind: 'gather',
+              label: `${Math.round(unit.carriedAmount ?? 0)}/${carryCap}`,
+            });
           }
         }
         continue;
