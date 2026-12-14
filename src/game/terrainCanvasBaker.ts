@@ -853,6 +853,7 @@ export function drawVisibleTerrainChunks(
   canvasHeight: number,
   camera: CameraState,
   snapshot: WorldSnapshot,
+  overrideMap?: Record<string, TerrainType>,
 ): void {
   const mapW = snapshot.mapWidth;
   const mapH = snapshot.mapHeight;
@@ -860,7 +861,7 @@ export function drawVisibleTerrainChunks(
   const regionId = snapshot.regionId;
   const sectorId = snapshot.sectorId;
   const genConfig = snapshot.parameters.mapGeneration;
-  const overrides = snapshot.terrainOverrides;
+  const overrides = overrideMap ?? snapshot.terrainOverrides;
 
   const worldSig = `${mapW}x${mapH}|${mapSeed}|${regionId ?? ''}|${sectorId ?? ''}|${computeGenSig(genConfig)}`;
   if (worldSig !== cachedWorldSig) {

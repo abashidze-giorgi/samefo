@@ -13,6 +13,8 @@ import {
   renderIsometricWorld,
   screenToGrid,
 } from '../game/isometricRenderer.ts';
+import { FogOfWarManager } from '../game/fogOfWar.ts';
+import { renderMinimapFogOverlay } from '../game/fogOfWarRenderer.ts';
 import { pickFarmAtWheatGrid } from '../game/farmWheatField.ts';
 import {
   getBuildingFootprint,
@@ -150,8 +152,26 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapTerrainCacheRef = useRef<{ sig: string; canvas: HTMLCanvasElement } | null>(null);
   const minimapDraggingRef = useRef(false);
+  const fogOfWarRef = useRef<FogOfWarManager | null>(null);
+  if (!fogOfWarRef.current) {
+    fogOfWarRef.current = new FogOfWarManager();
+  }
   const lastLinePlanSigRef = useRef<string>('');
   const [size, setSize] = useState({ width: 960, height: 540 });
+
+  useEffect(() => {
+    const flush = () => fogOfWarRef.current?.flushPersist();
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('beforeunload', flush);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('beforeunload', flush);
+      document.removeEventListener('visibilitychange', onVis);
+      fogOfWarRef.current?.dispose();
+    };
+  }, []);
   const minZoom = Math.max(0.2, snapshot.parameters.general.minZoom ?? 0.25);
   const maxZoom = Math.max(minZoom + 0.2, snapshot.parameters.general.maxZoom ?? 2.5);
   const defaultZoom = Math.max(
@@ -678,6 +698,11 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             if (onLinePlanChange) onLinePlanChange(null);
           }
 
+          const activeFog = !editorMode ? fogOfWarRef.current : null;
+          if (activeFog) {
+            activeFog.update(snapshot, currentUid, performance.now());
+          }
+
           renderIsometricWorld(ctx, size.width, size.height, {
             snapshot,
             camera: cameraRef.current,
@@ -692,39 +717,61 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             currentUid,
             selectionBox: selectionBoxRef.current,
             rallyPlacementBuildingId: pendingRallyBuildingId,
+            fogOfWar: activeFog,
           });
         }
       }
 
-      // Draw interactive isometric minimap (very lightweight — cached terrain base)
+      // Draw interactive isometric minimap (scales cleanly across 1x / 2x / 4x with Fog of War & Clouds)
       const mm = minimapCanvasRef.current;
       if (mm) {
         const mmW = mm.width;
         const mmH = mm.height;
         const mctx = mm.getContext('2d');
         if (mctx) {
+          const activeFog = !editorMode ? fogOfWarRef.current : null;
           const mapW = snapshot.mapWidth;
           const mapH = snapshot.mapHeight;
           const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
-          const overrideCount = Object.keys(snapshot.terrainOverrides).length;
-          const bridgeCount = snapshot.bridges?.length ?? 0;
+          const effectiveOverrides = activeFog
+            ? activeFog.rememberedTerrainOverrides
+            : snapshot.terrainOverrides;
+          const overrideCount = Object.keys(effectiveOverrides).length;
+          const bridgeCount = activeFog
+            ? Object.keys(activeFog.rememberedBridges).length
+            : (snapshot.bridges?.length ?? 0);
           const mc = snapshot.parameters.mapGeneration?.mountainClusters;
-          const terrainSig = `v4|${mapW}x${mapH}|${mapSeed}|${snapshot.regionId ?? ''}|${snapshot.sectorId ?? ''}|${overrideCount}|${bridgeCount}|${mc?.minCount ?? 0}-${mc?.maxCount ?? 0}`;
+          const fogMemSig = activeFog ? `f${activeFog.terrainMemoryVersion}` : 'ed';
+          const terrainSig = `v6|${mmW}x${mmH}|${mapW}x${mapH}|${mapSeed}|${snapshot.regionId ?? ''}|${snapshot.sectorId ?? ''}|${overrideCount}|${bridgeCount}|${fogMemSig}|${mc?.minCount ?? 0}-${mc?.maxCount ?? 0}`;
+
+          const pad = Math.max(6, Math.round(Math.min(mmW, mmH) * 0.045));
+          const halfW = (mmW - pad * 2) / (mapW + mapH);
+          const halfH = (mmH - pad * 2) / (mapW + mapH);
+          const ox = mmW * 0.5;
+          const oy = pad;
 
           let base = minimapTerrainCacheRef.current;
-          if (!base || base.sig !== terrainSig) {
+          if (!base || base.sig !== terrainSig || base.canvas.width !== mmW || base.canvas.height !== mmH) {
             const off = document.createElement('canvas');
             off.width = mmW;
             off.height = mmH;
             const octx = off.getContext('2d')!;
-            octx.fillStyle = '#131812';
-            octx.fillRect(0, 0, mmW, mmH);
+            octx.clearRect(0, 0, mmW, mmH);
 
-            const step = mapW > 96 ? 2 : 1;
-            const halfW = (mmW - 12) / (mapW + mapH);
-            const halfH = (mmH - 12) / (mapW + mapH);
-            const ox = mmW * 0.5;
-            const oy = 6;
+            // Paint & clip to exact seamless base island diamond so high-res 2x/4x minimaps have zero pinholes or exterior bleed
+            octx.beginPath();
+            octx.moveTo(ox, oy);
+            octx.lineTo(ox + mapW * halfW, oy + mapW * halfH);
+            octx.lineTo(ox + (mapW - mapH) * halfW, oy + (mapW + mapH) * halfH);
+            octx.lineTo(ox - mapH * halfW, oy + mapH * halfH);
+            octx.closePath();
+            octx.fillStyle = '#79A92A';
+            octx.fill();
+            octx.clip();
+
+            const step = mmW >= 336 ? 1 : mapW > 96 ? 2 : 1;
+            const stampW = Math.max(1.8, halfW * step * 2.15);
+            const stampH = Math.max(1.4, halfH * step * 2.15);
 
             for (let y = 0; y < mapH; y += step) {
               for (let x = 0; x < mapW; x += step) {
@@ -733,12 +780,13 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                   y,
                   mapW,
                   mapH,
-                  snapshot.terrainOverrides,
+                  effectiveOverrides,
                   mapSeed,
                   snapshot.parameters.mapGeneration,
                   snapshot.regionId,
                   snapshot.sectorId,
                 );
+                if (t === 'plain') continue;
                 let col = '#79A92A';
                 if (t === 'forest') col = '#26581D';
                 else if (t === 'hill') col = '#95B548';
@@ -756,36 +804,67 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 const px = ox + (x - y) * halfW;
                 const py = oy + (x + y) * halfH;
                 octx.fillStyle = col;
-                octx.fillRect(px - 1, py - 1, Math.max(1.8, step * 1.4), Math.max(1.4, step * 1.1));
+                octx.fillRect(px - stampW * 0.5, py - stampH * 0.5, stampW, stampH);
               }
             }
             base = { sig: terrainSig, canvas: off };
             minimapTerrainCacheRef.current = base;
           }
 
-          mctx.drawImage(base.canvas, 0, 0);
+          mctx.fillStyle = activeFog ? '#000000' : '#131812';
+          mctx.fillRect(0, 0, mmW, mmH);
+          mctx.drawImage(base.canvas, 0, 0, mmW, mmH);
 
-          const halfW = (mmW - 12) / (mapW + mapH);
-          const halfH = (mmH - 12) / (mapW + mapH);
-          const ox = mmW * 0.5;
-          const oy = 6;
           const toMM = (gx: number, gy: number) => ({
             x: ox + (gx - gy) * halfW,
             y: oy + (gx + gy) * halfH,
           });
+          const mmScale = Math.sqrt(mmW / 168);
+          const bldDotSz = Math.max(3.0, 3.2 * mmScale);
+          const unitDotSz = Math.max(1.8, 1.9 * mmScale);
 
-          // Draw entities on minimap
-          for (const ent of Object.values(snapshot.entities)) {
-            if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) continue;
+          // Draw buildings on minimap (live + stale remembered in fog; never unexplored or unseen new enemy buildings)
+          const mmBuildings = activeFog
+            ? activeFog.getRenderableBuildings(snapshot).map((b) => b.entity)
+            : Object.values(snapshot.entities).filter((e) => e.entityType === 'building');
+          for (const ent of mmBuildings) {
             const p = toMM(ent.x, ent.y);
             const isMine = ent.ownerUid === currentUid;
             const isNeutral = ent.ownerUid === 'neutral';
             mctx.fillStyle = isMine ? '#38BDF8' : isNeutral ? '#D6C7A9' : '#EF4444';
-            const sz = ent.entityType === 'building' ? 3.2 : 1.8;
-            mctx.fillRect(p.x - sz / 2, p.y - sz / 2, sz, sz);
+            mctx.fillRect(p.x - bldDotSz / 2, p.y - bldDotSz / 2, bldDotSz, bldDotSz);
           }
 
-          // Draw live viewport camera quadrilateral
+          // Draw units on minimap ONLY inside currently visible tiles (state === 2)
+          for (const ent of Object.values(snapshot.entities)) {
+            if (ent.entityType !== 'unit' || ent.dropoffInsideBuildingId) continue;
+            if (activeFog && !activeFog.isTileVisible(ent.x, ent.y)) continue;
+            const p = toMM(ent.x, ent.y);
+            const isMine = ent.ownerUid === currentUid;
+            const isNeutral = ent.ownerUid === 'neutral';
+            mctx.fillStyle = isMine ? '#7DD3FC' : isNeutral ? '#D6C7A9' : '#F87171';
+            mctx.fillRect(p.x - unitDotSz / 2, p.y - unitDotSz / 2, unitDotSz, unitDotSz);
+          }
+
+          // Overlay pure-black unexplored shroud & 45% black explored fog filter on minimap
+          if (activeFog) {
+            renderMinimapFogOverlay(mctx, mmW, mmH, activeFog);
+          }
+
+          // Subtle thin muted-gray diamond outline so map bounds remain visible against pure black
+          mctx.save();
+          mctx.strokeStyle = 'rgba(156, 163, 175, 0.38)';
+          mctx.lineWidth = 1;
+          mctx.beginPath();
+          mctx.moveTo(ox, oy);
+          mctx.lineTo(ox + mapW * halfW, oy + mapW * halfH);
+          mctx.lineTo(ox + (mapW - mapH) * halfW, oy + (mapW + mapH) * halfH);
+          mctx.lineTo(ox - mapH * halfW, oy + mapH * halfH);
+          mctx.closePath();
+          mctx.stroke();
+          mctx.restore();
+
+          // Draw live viewport camera quadrilateral on top of fog/clouds
           const cam = cameraRef.current;
           const v0 = screenToGrid(0, 0, cam, size.width, size.height);
           const v1 = screenToGrid(size.width, 0, cam, size.width, size.height);
@@ -797,7 +876,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           const m3 = toMM(v3.gx, v3.gy);
 
           mctx.strokeStyle = '#F7E7B8';
-          mctx.lineWidth = 1.25;
+          mctx.lineWidth = Math.max(1.25, 1.15 * mmScale);
           mctx.beginPath();
           mctx.moveTo(m0.x, m0.y);
           mctx.lineTo(m1.x, m1.y);
@@ -827,15 +906,22 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     editorPlacementFootprint,
     editorMode,
     currentUid,
+    minimapSizeMode,
+    mmWidth,
+    mmHeight,
   ]);
 
   const pickEntityAtScreen = (sx: number, sy: number): EntityInstance | null => {
     const cam = cameraRef.current;
+    const activeFog = !editorMode ? fogOfWarRef.current : null;
     const entities = Object.values(snapshot.entities).sort(
       (a, b) => b.x + b.y - (a.x + a.y),
     );
     for (const ent of entities) {
       if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) {
+        continue;
+      }
+      if (activeFog && !activeFog.isEntityVisibleLive(ent, snapshot.parameters)) {
         continue;
       }
       if (ent.entityType === 'building') {
@@ -896,6 +982,9 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
     // Fallback: clicking or right-clicking anywhere on a completed farm's plowed wheat field targets that farm
     const gridPos = screenToGrid(sx, sy, cam, size.width, size.height);
+    if (activeFog && !activeFog.isTileVisible(gridPos.gx, gridPos.gy)) {
+      return null;
+    }
     const farmBySoil = pickFarmAtWheatGrid(gridPos.gx, gridPos.gy, snapshot);
     if (farmBySoil) {
       return farmBySoil;
@@ -1024,10 +1113,11 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     const py = ((clientY - rect.top) / Math.max(1, rect.height)) * mm.height;
     const mapW = snapshot.mapWidth;
     const mapH = snapshot.mapHeight;
-    const halfW = (mm.width - 12) / (mapW + mapH);
-    const halfH = (mm.height - 12) / (mapW + mapH);
+    const pad = Math.max(6, Math.round(Math.min(mm.width, mm.height) * 0.045));
+    const halfW = (mm.width - pad * 2) / (mapW + mapH);
+    const halfH = (mm.height - pad * 2) / (mapW + mapH);
     const rx = px - mm.width * 0.5;
-    const ry = py - 6;
+    const ry = py - pad;
     const gx = (rx / halfW + ry / halfH) * 0.5;
     const gy = (ry / halfH - rx / halfW) * 0.5;
     panCameraToGrid(gx, gy);
@@ -1438,13 +1528,32 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
       {/* Compact coordinate, terrain & depletable reserve readout in bottom-left */}
       {hoverTile && (() => {
+        const activeFog = !editorMode ? fogOfWarRef.current : null;
+        const fogState = activeFog ? activeFog.getTileState(hoverTile.x, hoverTile.y) : 2;
+        if (fogState === 0) {
+          return (
+            <div className="pointer-events-none absolute bottom-2 left-2.5 bg-[#24201B]/90 border border-[#DAC8A8]/20 px-2.5 py-1 rounded text-[11px] text-[#F2E9D8] flex items-center gap-2">
+              <span className="font-numeric tabular-nums text-[#C89B3C]">
+                {hoverTile.x}, {hoverTile.y}
+              </span>
+              <span className="text-[#DAC8A8]/40">·</span>
+              <span className="text-[#CBD5E1]">დაუზვერავი ტერიტორია</span>
+            </div>
+          );
+        }
         const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
+        const effectiveOverrides = activeFog
+          ? activeFog.rememberedTerrainOverrides
+          : snapshot.terrainOverrides;
+        const effectiveReserves = activeFog
+          ? activeFog.rememberedTileReserves
+          : snapshot.tileReserves;
         const terrain = getEffectiveTerrainAt(
           hoverTile.x,
           hoverTile.y,
           snapshot.mapWidth,
           snapshot.mapHeight,
-          snapshot.terrainOverrides,
+          effectiveOverrides,
           mapSeed,
           snapshot.parameters.mapGeneration,
           snapshot.regionId,
@@ -1457,7 +1566,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 hoverTile.x,
                 hoverTile.y,
                 terrain,
-                snapshot.tileReserves,
+                effectiveReserves,
                 mapSeed,
                 snapshot.parameters,
               ),
@@ -1475,9 +1584,12 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             snapshot.regionId,
             snapshot.sectorId,
           );
-        const activeRoadBuild = snapshot.roadBuilds?.find(
-          (rb) => rb.gridX === hoverTile.x && rb.gridY === hoverTile.y,
-        );
+        const activeRoadBuild =
+          fogState === 2
+            ? snapshot.roadBuilds?.find(
+                (rb) => rb.gridX === hoverTile.x && rb.gridY === hoverTile.y,
+              )
+            : undefined;
         return (
           <div className="pointer-events-none absolute bottom-2 left-2.5 bg-[#24201B]/90 border border-[#DAC8A8]/20 px-2.5 py-1 rounded text-[11px] text-[#F2E9D8] flex items-center gap-2">
             <span className="font-numeric tabular-nums text-[#C89B3C]">

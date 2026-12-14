@@ -27,6 +27,8 @@ import { renderBridgeBlueprint, renderMapBridges } from './bridgeRenderer.ts';
 import type { BridgeBlueprintResult } from '../core/map/bridges.ts';
 import type { LineBlueprintPlan } from '../core/map/lineBlueprint.ts';
 import type { BridgeGridPoint, BridgeMaterial } from '../core/types.ts';
+import type { FogOfWarManager } from './fogOfWar.ts';
+import { renderFogAndCloudsOverlay } from './fogOfWarRenderer.ts';
 import {
   getBuildingSprite,
   getPalisadePartSprite,
@@ -228,6 +230,7 @@ export interface RenderOptions {
   currentUid: string;
   selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
   rallyPlacementBuildingId?: string | null;
+  fogOfWar?: FogOfWarManager | null;
 }
 
 type RenderQueueItem =
@@ -252,6 +255,7 @@ type RenderQueueItem =
       renderX: number;
       renderY: number;
       motion?: UnitMotionSample;
+      isFogMemory?: boolean;
     };
 
 export function renderIsometricWorld(
@@ -267,22 +271,36 @@ export function renderIsometricWorld(
   const z = camera.zoom;
   const nowSec = performance.now() / 1000;
 
-  // 1. Atmospheric dark woodland-slate backdrop outside the valley island
-  const bgGrad = ctx.createRadialGradient(
-    width * 0.5,
-    height * 0.44,
-    80,
-    width * 0.5,
-    height * 0.5,
-    Math.max(width, height) * 0.82,
-  );
-  bgGrad.addColorStop(0, '#1D291C');
-  bgGrad.addColorStop(1, '#0F1510');
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, width, height);
+  const activeFog = !editorMode ? (opts.fogOfWar ?? null) : null;
+
+  // 1. Backdrop outside the valley island (pure black under Fog of War so unexplored edges blend seamlessly)
+  if (activeFog) {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, width, height);
+  } else {
+    const bgGrad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.44,
+      80,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.82,
+    );
+    bgGrad.addColorStop(0, '#1D291C');
+    bgGrad.addColorStop(1, '#0F1510');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  const effectiveTerrainOverrides = activeFog
+    ? activeFog.rememberedTerrainOverrides
+    : snapshot.terrainOverrides;
+  const effectiveTileReserves = activeFog
+    ? activeFog.rememberedTileReserves
+    : snapshot.tileReserves;
 
   // 2. Draw visible 16x16 seamless pre-baked terrain chunks (scales smoothly to 128x128+)
-  drawVisibleTerrainChunks(ctx, width, height, camera, snapshot);
+  drawVisibleTerrainChunks(ctx, width, height, camera, snapshot, effectiveTerrainOverrides);
 
   const mapSeed = snapshot.mapSeed ?? params.mapGeneration?.seed ?? 1011;
   const genConfig = params.mapGeneration;
@@ -506,8 +524,14 @@ export function renderIsometricWorld(
   }
 
   // Build occupied footprint lookup so trees/rocks don't poke through buildings
-  const allEntities = Object.values(snapshot.entities);
-  const buildingOwnerByTile = buildBuildingOwnerByTile(allEntities, params);
+  const allLiveEntities = Object.values(snapshot.entities);
+  const renderableBuildings = activeFog
+    ? activeFog.getRenderableBuildings(snapshot)
+    : allLiveEntities
+        .filter((e) => e.entityType === 'building')
+        .map((entity) => ({ entity, isMemoryGhost: false }));
+  const renderedBuildingEntities = renderableBuildings.map((b) => b.entity);
+  const buildingOwnerByTile = buildBuildingOwnerByTile(renderedBuildingEntities, params);
   const buildingOccupiedTiles = new Set<string>(buildingOwnerByTile.keys());
 
   // 4. Unified Y-sorted render queue with strict viewport frustum culling (critical for 128x128!)
@@ -525,12 +549,16 @@ export function renderIsometricWorld(
 
   for (let y = minVisY; y <= maxVisY; y++) {
     for (let x = minVisX; x <= maxVisX; x++) {
+      // Skip completely unexplored tiles — they are fully covered by drifting clouds
+      if (activeFog && !activeFog.isTileExplored(x, y)) {
+        continue;
+      }
       const terrain = getEffectiveTerrainAt(
         x,
         y,
         mapW,
         mapH,
-        snapshot.terrainOverrides,
+        effectiveTerrainOverrides,
         mapSeed,
         genConfig,
         regionId,
@@ -589,7 +617,7 @@ export function renderIsometricWorld(
           x,
           y,
           terrain,
-          snapshot.tileReserves,
+          effectiveTileReserves,
           mapSeed,
           params,
         );
@@ -605,7 +633,7 @@ export function renderIsometricWorld(
             ny,
             mapW,
             mapH,
-            snapshot.terrainOverrides,
+            effectiveTerrainOverrides,
             mapSeed,
             genConfig,
             regionId,
@@ -629,6 +657,7 @@ export function renderIsometricWorld(
   }
 
   // 4.1 Unified modular sectional wooden & stone arched bridges (drawn above river water, below units/props)
+  const renderBridges = activeFog ? activeFog.getRenderableBridges(snapshot) : snapshot.bridges;
   renderMapBridges(
     ctx,
     camera,
@@ -636,12 +665,12 @@ export function renderIsometricWorld(
     height,
     mapW,
     mapH,
-    snapshot.terrainOverrides,
+    effectiveTerrainOverrides,
     mapSeed,
     genConfig,
     regionId,
     sectorId,
-    snapshot.bridges,
+    renderBridges,
     opts.selectedBridgeId,
   );
 
@@ -681,6 +710,9 @@ export function renderIsometricWorld(
       ) {
         continue;
       }
+      if (activeFog && !activeFog.isTileVisible(rb.gridX, rb.gridY)) {
+        continue;
+      }
       drawRoadBuildOrderMarker(ctx, rb, camera, width, height, z, nowSec);
     }
   }
@@ -695,7 +727,7 @@ export function renderIsometricWorld(
 
   // 4.3 Collect valid continuous wheat field plots around every completed farm (right up to the fence, never covering roads/water/bridges/resources/other buildings)
   const completedFarmFences: FarmFenceBounds[] = [];
-  for (const ent of allEntities) {
+  for (const ent of renderedBuildingEntities) {
     if (ent.entityType !== 'building' || ent.moduleId !== 'farm' || !ent.completed) {
       continue;
     }
@@ -709,8 +741,10 @@ export function renderIsometricWorld(
     );
   }
   const wheatRingTiles = collectCompletedFarmWheatTiles({
-    snapshot,
-    allEntities,
+    snapshot: activeFog
+      ? { ...snapshot, terrainOverrides: effectiveTerrainOverrides }
+      : snapshot,
+    allEntities: renderedBuildingEntities,
     buildingOwnerByTile,
     minVisX,
     maxVisX,
@@ -718,8 +752,11 @@ export function renderIsometricWorld(
     maxVisY,
   });
 
-  // Draw plowed soil foundation for all visible farm wheat tiles BEFORE depth-sorted units & stalks
+  // Draw plowed soil foundation for all visible/explored farm wheat tiles BEFORE depth-sorted units & stalks
   for (const wt of wheatRingTiles.values()) {
+    if (activeFog && !activeFog.isTileExplored(wt.gx, wt.gy)) {
+      continue;
+    }
     const pos = gridToScreen(wt.gx, wt.gy, camera, width, height);
     if (
       pos.sx < -cullPad ||
@@ -737,43 +774,52 @@ export function renderIsometricWorld(
     });
   }
 
-  for (const ent of allEntities) {
-    // Hide peasants while they are temporarily inside Darbazi delivering cargo
-    if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) {
-      continue;
-    }
-    let renderX = ent.x;
-    let renderY = ent.y;
-    let motion: UnitMotionSample | undefined;
-    if (ent.entityType === 'unit') {
-      motion = updateUnitVisualMotion(ent, nowMs, baseTickMs);
-      renderX = motion.renderX;
-      renderY = motion.renderY;
-    }
-    // Slightly bias building depth by bottom edge of its footprint for natural foreground sorting
+  // Queue visible & stale-remembered buildings (never reveal unseen enemy buildings or unexplored buildings)
+  for (const { entity: ent, isMemoryGhost } of renderableBuildings) {
+    const bParams = params.buildings[ent.moduleId];
     let depthBias = 0;
-    if (ent.entityType === 'building') {
-      const bParams = params.buildings[ent.moduleId];
-      if (bParams?.isGate && (ent.orientation === 'horiz' || ent.orientation === 'vert')) {
-        const gateCells = getEntityFootprintCells(
-          Math.round(ent.x),
-          Math.round(ent.y),
-          bParams,
-          ent.orientation,
-        );
-        if (gateCells.length > 0) {
-          const avgX = gateCells.reduce((s, c) => s + c.x, 0) / gateCells.length;
-          const avgY = gateCells.reduce((s, c) => s + c.y, 0) / gateCells.length;
-          depthBias = avgX + avgY - (ent.x + ent.y) + 0.08;
-        }
-      } else {
-        const fp = getBuildingFootprint(bParams, ent.orientation);
-        depthBias = (fp.w + fp.h - 2) * 0.14;
+    if (bParams?.isGate && (ent.orientation === 'horiz' || ent.orientation === 'vert')) {
+      const gateCells = getEntityFootprintCells(
+        Math.round(ent.x),
+        Math.round(ent.y),
+        bParams,
+        ent.orientation,
+      );
+      if (gateCells.length > 0) {
+        const avgX = gateCells.reduce((s, c) => s + c.x, 0) / gateCells.length;
+        const avgY = gateCells.reduce((s, c) => s + c.y, 0) / gateCells.length;
+        depthBias = avgX + avgY - (ent.x + ent.y) + 0.08;
       }
+    } else {
+      const fp = getBuildingFootprint(bParams, ent.orientation);
+      depthBias = (fp.w + fp.h - 2) * 0.14;
     }
     queue.push({
       kind: 'entity',
-      depth: renderX + renderY + depthBias,
+      depth: ent.x + ent.y + depthBias,
+      entity: ent,
+      renderX: ent.x,
+      renderY: ent.y,
+      isFogMemory: isMemoryGhost,
+    });
+  }
+
+  // Queue ONLY live units inside currently visible tiles (state === 2); units are completely hidden in fog & clouds!
+  for (const ent of allLiveEntities) {
+    if (ent.entityType !== 'unit') continue;
+    // Hide peasants while they are temporarily inside Darbazi delivering cargo
+    if (ent.dropoffInsideBuildingId) {
+      continue;
+    }
+    const motion = updateUnitVisualMotion(ent, nowMs, baseTickMs);
+    const renderX = motion.renderX;
+    const renderY = motion.renderY;
+    if (activeFog && !activeFog.isTileVisible(renderX, renderY)) {
+      continue;
+    }
+    queue.push({
+      kind: 'entity',
+      depth: renderX + renderY,
       entity: ent,
       renderX,
       renderY,
@@ -821,7 +867,7 @@ export function renderIsometricWorld(
       ) {
         continue;
       }
-      const isSelected = selectedIds.has(ent.id);
+      const isSelected = !item.isFogMemory && selectedIds.has(ent.id);
       const relation = resolveDiplomaticRelation(ent, currentUid, snapshot.players);
       const dipColor = getDiplomaticColor(relation, params, ent.color);
 
@@ -839,7 +885,8 @@ export function renderIsometricWorld(
           width,
           height,
           nowSec,
-          allEntities,
+          renderedBuildingEntities,
+          Boolean(item.isFogMemory),
         );
       } else {
         const unitTerrain = getEffectiveTerrainAt(
@@ -847,7 +894,7 @@ export function renderIsometricWorld(
           Math.round(item.renderY),
           mapW,
           mapH,
-          snapshot.terrainOverrides,
+          effectiveTerrainOverrides,
           mapSeed,
           genConfig,
           regionId,
@@ -875,7 +922,7 @@ export function renderIsometricWorld(
   }
 
   // 4.5 Rally Point flags & dashed paths (ONLY visible while the owning building is selected!)
-  for (const ent of allEntities) {
+  for (const ent of renderedBuildingEntities) {
     if (
       ent.entityType !== 'building' ||
       !ent.completed ||
@@ -912,9 +959,21 @@ export function renderIsometricWorld(
     );
   }
 
-  // 5. Combat, build, repair, gather, deposit & upgrade floating effects
+  // 5. Combat, build, repair, gather, deposit & upgrade floating effects (only in live vision!)
   for (const fx of snapshot.recentEffects) {
+    if (
+      activeFog &&
+      !activeFog.isTileVisible(fx.toX, fx.toY) &&
+      !activeFog.isTileVisible(fx.fromX, fx.fromY)
+    ) {
+      continue;
+    }
     drawEffect(ctx, fx, camera, width, height, z);
+  }
+
+  // 5.5 Atmospheric Fog of War (dimmed veil over explored fog + fluffy drifting clouds over unexplored map)
+  if (activeFog) {
+    renderFogAndCloudsOverlay(ctx, width, height, camera, activeFog, nowSec);
   }
 
   // 6. Marquee area selection box
@@ -2020,6 +2079,7 @@ function drawAdjarianBuilding(
   canvasHeight: number,
   nowSec: number,
   allEntities: EntityInstance[],
+  isFogMemory = false,
 ): void {
   const bParams = params.buildings[ent.moduleId];
   const { w: fw, h: fh } = getBuildingFootprint(bParams, ent.orientation);
@@ -2261,14 +2321,14 @@ function drawAdjarianBuilding(
     drawMineOreOverlay(ctx, cx, cy + 5 * z, z, bParams.mineOreVisual);
   }
 
-  // 5. Animated Waving Rooftop Diplomatic Flag (distinguishes Own / Ally / Enemy / Neutral!)
-  if (ent.completed && ent.moduleId !== 'palisade' && ent.moduleId !== 'stone_wall') {
+  // 5. Animated Waving Rooftop Diplomatic Flag (frozen/muted on remembered fog buildings)
+  if (!isFogMemory && ent.completed && ent.moduleId !== 'palisade' && ent.moduleId !== 'stone_wall') {
     drawWavingDiplomaticFlag(ctx, flagX, flagY, z, dipColor, nowSec + (ent.x * 0.7 + ent.y * 0.4));
   }
 
   // 6. Building Level Badge (I / II / III) when upgraded or selected
   const level = Math.max(1, ent.level || 1);
-  if (ent.completed && (level > 1 || isSelected)) {
+  if (!isFogMemory && ent.completed && (level > 1 || isSelected)) {
     const roman = level === 1 ? 'I' : level === 2 ? 'II' : level === 3 ? 'III' : `${level}`;
     ctx.save();
     const bx = flagX + 12 * z;
@@ -2288,37 +2348,40 @@ function drawAdjarianBuilding(
     ctx.restore();
   }
 
-  // 7. Construction / Upgrade / Research / Farm Reseeding / Health Bars
+  // 7. Construction / Upgrade / Research / Farm Reseeding / Health Bars (never leak live HP/progress in fog memory!)
   const barW = Math.max(38, 22 * Math.max(fw, fh)) * z;
   const isUnstartedWallTile =
     !ent.completed &&
     ent.buildProgress <= 0.001 &&
     (ent.moduleId === 'palisade' || ent.moduleId === 'stone_wall');
-  if (!ent.completed) {
-    if (!isUnstartedWallTile || isSelected) {
-      drawProgressBar(ctx, drawCx, topBarY, barW, ent.buildProgress, '#E5B942');
-    }
-  } else {
-    if (ent.hp < ent.maxHp || isSelected) {
-      drawHealthBar(ctx, drawCx, topBarY, barW, ent.hp / Math.max(1, ent.maxHp), dipColor);
-    }
-    if (ent.upgrading) {
-      const pct = 1 - ent.upgrading.remainingSec / Math.max(0.1, ent.upgrading.totalSec);
-      drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#38BDF8');
-    } else if (ent.researching) {
-      const pct = 1 - ent.researching.remainingSec / Math.max(0.1, ent.researching.totalSec);
-      drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#A855F7');
-    } else if (ent.sowing) {
-      const pct = 1 - ent.sowing.remainingSec / Math.max(0.1, ent.sowing.totalSec);
-      drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#FACC15');
-    } else if (ent.reseeding) {
-      const pct = 1 - ent.reseeding.remainingSec / Math.max(0.1, ent.reseeding.totalSec);
-      drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#4ADE80');
+  if (!isFogMemory) {
+    if (!ent.completed) {
+      if (!isUnstartedWallTile || isSelected) {
+        drawProgressBar(ctx, drawCx, topBarY, barW, ent.buildProgress, '#E5B942');
+      }
+    } else {
+      if (ent.hp < ent.maxHp || isSelected) {
+        drawHealthBar(ctx, drawCx, topBarY, barW, ent.hp / Math.max(1, ent.maxHp), dipColor);
+      }
+      if (ent.upgrading) {
+        const pct = 1 - ent.upgrading.remainingSec / Math.max(0.1, ent.upgrading.totalSec);
+        drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#38BDF8');
+      } else if (ent.researching) {
+        const pct = 1 - ent.researching.remainingSec / Math.max(0.1, ent.researching.totalSec);
+        drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#A855F7');
+      } else if (ent.sowing) {
+        const pct = 1 - ent.sowing.remainingSec / Math.max(0.1, ent.sowing.totalSec);
+        drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#FACC15');
+      } else if (ent.reseeding) {
+        const pct = 1 - ent.reseeding.remainingSec / Math.max(0.1, ent.reseeding.totalSec);
+        drawProgressBar(ctx, drawCx, topBarY - 7 * z, barW, pct, '#4ADE80');
+      }
     }
   }
 
   // 7.5 Explicit fallow/sowing/growth label for depleted farms (readable without relying on color alone)
   if (
+    !isFogMemory &&
     ent.moduleId === 'farm' &&
     ent.completed &&
     (ent.farmDepleted || ent.sowing || ent.reseeding)
