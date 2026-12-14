@@ -1,12 +1,12 @@
 {
-  "version": "2.1.15-6c09abbc",
-  "buildId": "2.1.15-aebeed39",
-  "baseVersion": "2.1.15",
-  "buildTimestamp": 1797168417453,
+  "version": "2.1.29-c1c974db",
+  "buildId": "2.1.29-cab22188",
+  "baseVersion": "2.1.29",
+  "buildTimestamp": 1797261110258,
   "minClientVersion": "1.0.0",
   "githubBaseUrl": "https://raw.githubusercontent.com/abashidze-giorgi/samefo/main",
-  "totalBytes": 60342618,
-  "assetCount": 107,
+  "totalBytes": 73828072,
+  "assetCount": 126,
   "assets": [
     {
       "id": "sprite:adjara/buildings/academy/active/sprite.jpg",
@@ -185,6 +185,38 @@
       "hash": "951aa34eaf935aa5"
     },
     {
+      "id": "sprite:adjara/buildings/stone_wall/horiz/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/stone_wall/horiz/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/stone_wall/horiz/sprite.jpg",
+      "size": 242675,
+      "hash": "1d448a60a7d3cd17"
+    },
+    {
+      "id": "sprite:adjara/buildings/stone_wall/iso/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/stone_wall/iso/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/stone_wall/iso/sprite.jpg",
+      "size": 706670,
+      "hash": "ddd5e01c57d82e15"
+    },
+    {
+      "id": "sprite:adjara/buildings/stone_wall/post/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/stone_wall/post/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/stone_wall/post/sprite.jpg",
+      "size": 589837,
+      "hash": "9ad934ea57195327"
+    },
+    {
+      "id": "sprite:adjara/buildings/stone_wall/vert/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/stone_wall/vert/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/stone_wall/vert/sprite.jpg",
+      "size": 568977,
+      "hash": "6b277a0fa374d362"
+    },
+    {
       "id": "sprite:adjara/buildings/warehouse/active/sprite.jpg",
       "category": "image",
       "url": "/assets/sprites/adjara/buildings/warehouse/active/sprite.jpg",
@@ -247,6 +279,54 @@
       "githubPath": "public/assets/sprites/adjara/buildings/wood_gate/working/sprite.jpg",
       "size": 689150,
       "hash": "7b4eeeb3c3139c9b"
+    },
+    {
+      "id": "sprite:adjara/resources/grass_meadow/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/resources/grass_meadow/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/resources/grass_meadow/active/sprite.jpg",
+      "size": 1615527,
+      "hash": "ed11a50490b89759"
+    },
+    {
+      "id": "sprite:adjara/resources/grass_pasture/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/resources/grass_pasture/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/resources/grass_pasture/active/sprite.jpg",
+      "size": 1505190,
+      "hash": "6c622ba632953ed9"
+    },
+    {
+      "id": "sprite:adjara/resources/tree_beech/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/resources/tree_beech/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/resources/tree_beech/active/sprite.jpg",
+      "size": 532032,
+      "hash": "1af23346c6372bf1"
+    },
+    {
+      "id": "sprite:adjara/resources/tree_grove/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/resources/tree_grove/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/resources/tree_grove/active/sprite.jpg",
+      "size": 649125,
+      "hash": "8b6c49085f720f27"
+    },
+    {
+      "id": "sprite:adjara/resources/tree_oak/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/resources/tree_oak/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/resources/tree_oak/active/sprite.jpg",
+      "size": 672940,
+      "hash": "26ce710445b5b79f"
+    },
+    {
+      "id": "sprite:adjara/resources/tree_spruce/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/resources/tree_spruce/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/resources/tree_spruce/active/sprite.jpg",
+      "size": 475908,
+      "hash": "e6511c5936487526"
     },
     {
       "id": "sprite:adjara/units/archer/idle/sprite.jpg",
@@ -785,6 +865,30 @@
       "hash": "ce2f0b394d89ea42"
     },
     {
+      "id": "image:clean_stone_wall_horiz_1797231872882.jpg",
+      "category": "image",
+      "url": "/src/assets/images/clean_stone_wall_horiz_1797231872882.jpg",
+      "githubPath": "src/assets/images/clean_stone_wall_horiz_1797231872882.jpg",
+      "size": 706670,
+      "hash": "ddd5e01c57d82e15"
+    },
+    {
+      "id": "image:clean_stone_wall_iso_1797231427506.jpg",
+      "category": "image",
+      "url": "/src/assets/images/clean_stone_wall_iso_1797231427506.jpg",
+      "githubPath": "src/assets/images/clean_stone_wall_iso_1797231427506.jpg",
+      "size": 638536,
+      "hash": "2f8b7af719e81aba"
+    },
+    {
+      "id": "image:clean_stone_wall_vert_1797231871031.jpg",
+      "category": "image",
+      "url": "/src/assets/images/clean_stone_wall_vert_1797231871031.jpg",
+      "githubPath": "src/assets/images/clean_stone_wall_vert_1797231871031.jpg",
+      "size": 655949,
+      "hash": "7ca95e1611e57e16"
+    },
+    {
       "id": "image:feodalebi_app_icon_1796731087711.jpg",
       "category": "image",
       "url": "/src/assets/images/feodalebi_app_icon_1796731087711.jpg",
@@ -801,6 +905,30 @@
       "hash": "619a11375a56472a"
     },
     {
+      "id": "image:palisade_end_post_1797227589158.jpg",
+      "category": "image",
+      "url": "/src/assets/images/palisade_end_post_1797227589158.jpg",
+      "githubPath": "src/assets/images/palisade_end_post_1797227589158.jpg",
+      "size": 469669,
+      "hash": "fd0b87ebcccad1f0"
+    },
+    {
+      "id": "image:photorealistic_stone_wall_horiz_1797229769041.jpg",
+      "category": "image",
+      "url": "/src/assets/images/photorealistic_stone_wall_horiz_1797229769041.jpg",
+      "githubPath": "src/assets/images/photorealistic_stone_wall_horiz_1797229769041.jpg",
+      "size": 641317,
+      "hash": "42b50b23b8828f8c"
+    },
+    {
+      "id": "image:photorealistic_stone_wall_iso_1797229768857.jpg",
+      "category": "image",
+      "url": "/src/assets/images/photorealistic_stone_wall_iso_1797229768857.jpg",
+      "githubPath": "src/assets/images/photorealistic_stone_wall_iso_1797229768857.jpg",
+      "size": 706763,
+      "hash": "f93480cfd107e693"
+    },
+    {
       "id": "image:river_bridge_scene_1796982168506.jpg",
       "category": "image",
       "url": "/src/assets/images/river_bridge_scene_1796982168506.jpg",
@@ -815,6 +943,30 @@
       "githubPath": "src/assets/images/stone_bridge_variants_1796982149525.jpg",
       "size": 862061,
       "hash": "29a206cd7a7ff2b8"
+    },
+    {
+      "id": "image:stone_wall_end_turret_1797227592052.jpg",
+      "category": "image",
+      "url": "/src/assets/images/stone_wall_end_turret_1797227592052.jpg",
+      "githubPath": "src/assets/images/stone_wall_end_turret_1797227592052.jpg",
+      "size": 678504,
+      "hash": "4ad5d13217b93311"
+    },
+    {
+      "id": "image:stone_wall_turret_solo_1797241572820.jpg",
+      "category": "image",
+      "url": "/src/assets/images/stone_wall_turret_solo_1797241572820.jpg",
+      "githubPath": "src/assets/images/stone_wall_turret_solo_1797241572820.jpg",
+      "size": 860188,
+      "hash": "926cee1cbb0358b3"
+    },
+    {
+      "id": "image:stone_wall_vert_ns_1797241572494.jpg",
+      "category": "image",
+      "url": "/src/assets/images/stone_wall_vert_ns_1797241572494.jpg",
+      "githubPath": "src/assets/images/stone_wall_vert_ns_1797241572494.jpg",
+      "size": 568977,
+      "hash": "6b277a0fa374d362"
     },
     {
       "id": "image:wooden_bridge_variants_1796982147149.jpg",

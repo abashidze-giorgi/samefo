@@ -4,6 +4,7 @@ import { getAuth } from 'firebase-admin/auth';
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import {
   RESOURCE_IDS,
+  TERRAIN_TYPES,
   type EntityInstance,
   type EstateSaveProof,
   type GameParameters,
@@ -29,6 +30,15 @@ const PROJECT_FALLBACK_SECRET = crypto
   .digest('hex');
 const RUNTIME_SIGNING_SECRET =
   ENV_SIGNING_SECRET.length >= 16 ? ENV_SIGNING_SECRET : PROJECT_FALLBACK_SECRET;
+
+const EXTRA_LEGACY_SECRETS = (process.env.ESTATE_LEGACY_SIGNING_SECRETS ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => s.length >= 16);
+
+const LEGACY_SIGNING_SECRETS = Array.from(
+  new Set([PROJECT_FALLBACK_SECRET, ...EXTRA_LEGACY_SECRETS]),
+).filter((secret) => secret !== RUNTIME_SIGNING_SECRET);
 
 export function isPersistentSigningSecretConfigured(): boolean {
   return ENV_SIGNING_SECRET.length >= 16;
@@ -375,9 +385,9 @@ function canonicalizeEstatePayloadForHmac(
   });
 }
 
-function computeHmacHex(canonicalPayload: string): string {
+function computeHmacHex(canonicalPayload: string, secret = RUNTIME_SIGNING_SECRET): string {
   return crypto
-    .createHmac('sha256', RUNTIME_SIGNING_SECRET)
+    .createHmac('sha256', secret)
     .update(canonicalPayload)
     .digest('hex');
 }
@@ -465,7 +475,7 @@ export function buildSignedSavedEstateFromSnapshot(
 }
 
 export type EstateVerificationResult =
-  | { ok: true }
+  | { ok: true; needsResign?: boolean; recoveredViaSanitization?: boolean }
   | {
       ok: false;
       reason:
@@ -522,7 +532,7 @@ export function verifySignedEstateSnapshot(
     return {
       ok: false,
       reason: 'missing_proof',
-      message: 'შენახული სამფლობელოს სერვერული ხელმოწერა ვერ მოიძებნა — დაიწყო ახალი დაცული სესია.',
+      message: 'შენახული სამფლობელოს სერვერული ხელმოწერა ვერ მოიძებნა — საჭიროა განახლება.',
     };
   }
 
@@ -534,9 +544,12 @@ export function verifySignedEstateSnapshot(
   };
   const actualBuf = Buffer.from(proof.sig.toLowerCase(), 'hex');
 
-  const matchesHmac = (candidateEstate: SavedEstateSnapshot): boolean => {
+  const matchesHmacWithSecret = (
+    candidateEstate: SavedEstateSnapshot,
+    secret: string,
+  ): boolean => {
     const canonical = canonicalizeEstatePayloadForHmac(candidateEstate, proofMeta);
-    const expectedSig = computeHmacHex(canonical);
+    const expectedSig = computeHmacHex(canonical, secret);
     const expectedBuf = Buffer.from(expectedSig, 'hex');
     return (
       actualBuf.length === expectedBuf.length &&
@@ -544,19 +557,36 @@ export function verifySignedEstateSnapshot(
     );
   };
 
-  let sigValid = matchesHmac(saved);
+  const legacyRegionAliases: Record<string, string[]> = {
+    shida_kartli: ['kartli'],
+    samtskhe_javakheti: ['meskheti'],
+    mtskheta_mtianeti: ['tusheti', 'khevsureti'],
+  };
 
-  // Backward compatibility if a legacy region alias was normalized after signing
-  if (!sigValid) {
-    const legacyRegionAliases: Record<string, string[]> = {
-      shida_kartli: ['kartli'],
-      samtskhe_javakheti: ['meskheti'],
-      mtskheta_mtianeti: ['tusheti', 'khevsureti'],
-    };
+  const matchesAnyRegionVariant = (secret: string): boolean => {
+    if (matchesHmacWithSecret(saved, secret)) return true;
     const aliases = legacyRegionAliases[saved.regionId] ?? [];
     for (const alias of aliases) {
-      if (matchesHmac({ ...saved, regionId: alias as SavedEstateSnapshot['regionId'] })) {
+      if (
+        matchesHmacWithSecret(
+          { ...saved, regionId: alias as SavedEstateSnapshot['regionId'] },
+          secret,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let sigValid = matchesAnyRegionVariant(RUNTIME_SIGNING_SECRET);
+  let usedLegacySecret = false;
+
+  if (!sigValid && LEGACY_SIGNING_SECRETS.length > 0) {
+    for (const legacySecret of LEGACY_SIGNING_SECRETS) {
+      if (matchesAnyRegionVariant(legacySecret)) {
         sigValid = true;
+        usedLegacySecret = true;
         break;
       }
     }
@@ -582,7 +612,285 @@ export function verifySignedEstateSnapshot(
     };
   }
 
-  return { ok: true };
+  return { ok: true, ...(usedLegacySecret ? { needsResign: true } : {}) };
+}
+
+const VALID_TERRAIN_SET = new Set<string>(TERRAIN_TYPES);
+const MAX_RECOVERED_RESOURCE_PER_KIND = 500_000;
+const MAX_RECOVERED_ENTITIES = 800;
+const MAX_RECOVERED_TRAINING_QUEUE = 20;
+
+export function sanitizeRecoveredOwnerEstate(
+  saved: SavedEstateSnapshot,
+  parameters: GameParameters,
+  verifiedOwnerUid: string,
+): SavedEstateSnapshot {
+  const mapW = Math.max(24, Math.min(256, Math.round(parameters.general.mapWidth || saved.mapWidth || 128)));
+  const mapH = Math.max(24, Math.min(256, Math.round(parameters.general.mapHeight || saved.mapHeight || 128)));
+  const ctx = resolveHierarchyContextForSector(saved.sectorId);
+  const secDef = getSectorById(saved.sectorId);
+
+  const safeResources = normalizeResourcesForSave(saved.resources);
+  for (const rId of RESOURCE_IDS) {
+    safeResources[rId] = Math.min(MAX_RECOVERED_RESOURCE_PER_KIND, Math.max(0, safeResources[rId]));
+  }
+
+  const validTechSet = new Set(Object.keys(parameters.technologies ?? {}));
+  const safeTechs = Array.isArray(saved.researchedTechs)
+    ? Array.from(
+        new Set(
+          saved.researchedTechs
+            .map((t) => String(t))
+            .filter((t) => validTechSet.has(t)),
+        ),
+      ).sort()
+    : [];
+
+  const safeOverrides: Record<string, TerrainType> = {};
+  if (saved.terrainOverrides && typeof saved.terrainOverrides === 'object') {
+    let count = 0;
+    for (const [k, v] of Object.entries(saved.terrainOverrides)) {
+      if (count >= mapW * mapH) break;
+      const parts = k.split(',');
+      if (parts.length !== 2) continue;
+      const gx = Number(parts[0]);
+      const gy = Number(parts[1]);
+      if (!Number.isInteger(gx) || !Number.isInteger(gy) || gx < 0 || gy < 0 || gx >= mapW || gy >= mapH) {
+        continue;
+      }
+      if (typeof v === 'string' && VALID_TERRAIN_SET.has(v)) {
+        safeOverrides[`${gx},${gy}`] = v as TerrainType;
+        count += 1;
+      }
+    }
+  }
+
+  const safeReserves: Record<string, number> = {};
+  if (saved.tileReserves && typeof saved.tileReserves === 'object') {
+    let count = 0;
+    for (const [k, v] of Object.entries(saved.tileReserves)) {
+      if (count >= mapW * mapH) break;
+      const parts = k.split(',');
+      if (parts.length !== 2) continue;
+      const gx = Number(parts[0]);
+      const gy = Number(parts[1]);
+      if (!Number.isInteger(gx) || !Number.isInteger(gy) || gx < 0 || gy < 0 || gx >= mapW || gy >= mapH) {
+        continue;
+      }
+      const num = Number(v);
+      if (Number.isFinite(num) && num >= 0) {
+        safeReserves[`${gx},${gy}`] = Math.min(50_000, Math.round(num));
+        count += 1;
+      }
+    }
+  }
+
+  const rawEntities: EntityInstance[] = Array.isArray(saved.entities)
+    ? saved.entities
+    : saved.entities && typeof saved.entities === 'object'
+      ? (Object.values(saved.entities as Record<string, EntityInstance>) as EntityInstance[])
+      : [];
+  const seenEntIds = new Set<string>();
+  const safeEntities: EntityInstance[] = [];
+
+  for (const raw of rawEntities) {
+    if (safeEntities.length >= MAX_RECOVERED_ENTITIES) break;
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id || typeof raw.moduleId !== 'string') {
+      continue;
+    }
+    if (seenEntIds.has(raw.id)) continue;
+
+    const isBuilding = raw.entityType === 'building';
+    const isUnit = raw.entityType === 'unit';
+    if (!isBuilding && !isUnit) continue;
+
+    const bParam = isBuilding ? parameters.buildings[raw.moduleId] : undefined;
+    const uParam = isUnit ? parameters.units[raw.moduleId] : undefined;
+    if (!bParam && !uParam) continue;
+
+    const isPerm = Boolean(raw.isPermanentEditorElement);
+    if (isPerm && raw.faction === 'enemy') continue;
+
+    // Only allow verified owner's entities, neutral world entities, or non-enemy permanent elements
+    if (
+      raw.ownerUid !== verifiedOwnerUid &&
+      raw.ownerUid !== 'neutral' &&
+      !(isPerm && raw.faction !== 'enemy')
+    ) {
+      continue;
+    }
+    const safeOwnerUid = raw.ownerUid;
+
+    const level = Math.max(1, Math.min(10, Math.round(Number(raw.level ?? 1) || 1)));
+    const baseMaxHp = bParam?.maxHp ?? uParam?.maxHp ?? 100;
+    const generousCapMaxHp = Math.max(200, Math.round(baseMaxHp * (1 + (level - 1) * 0.6) * 4));
+    const safeMaxHp = Math.max(1, Math.min(generousCapMaxHp, Math.round(Number(raw.maxHp ?? baseMaxHp) || baseMaxHp)));
+    const safeHp = Math.max(1, Math.min(safeMaxHp, Math.round(Number(raw.hp ?? safeMaxHp) || safeMaxHp)));
+
+    const normalized = normalizeEntityForSave({
+      ...raw,
+      ownerUid: safeOwnerUid,
+      x: Math.max(0, Math.min(mapW - 1, Number(raw.x ?? 0) || 0)),
+      y: Math.max(0, Math.min(mapH - 1, Number(raw.y ?? 0) || 0)),
+      level,
+      maxHp: safeMaxHp,
+      hp: safeHp,
+      ...(isBuilding && raw.moduleId === 'farm' && typeof raw.farmFoodMax === 'number'
+        ? { farmFoodMax: Math.max(0, Math.min(50_000, Math.round(raw.farmFoodMax))) }
+        : {}),
+      ...(isBuilding && raw.moduleId === 'farm' && typeof raw.farmFoodRemaining === 'number'
+        ? { farmFoodRemaining: Math.max(0, Math.min(50_000, Math.round(raw.farmFoodRemaining))) }
+        : {}),
+      ...(isUnit && typeof raw.carriedAmount === 'number'
+        ? { carriedAmount: Math.max(0, Math.min(500, raw.carriedAmount)) }
+        : {}),
+      trainingQueue: Array.isArray(raw.trainingQueue)
+        ? raw.trainingQueue
+            .filter((q) => q && typeof q.unitModuleId === 'string' && Boolean(parameters.units[q.unitModuleId]))
+            .slice(0, MAX_RECOVERED_TRAINING_QUEUE)
+        : [],
+    });
+    seenEntIds.add(normalized.id);
+    safeEntities.push(normalized);
+  }
+
+  const safeBridges = Array.isArray(saved.bridges)
+    ? saved.bridges
+        .filter(
+          (b) =>
+            b &&
+            typeof b.id === 'string' &&
+            Array.isArray(b.deckTiles) &&
+            b.deckTiles.length > 0 &&
+            b.deckTiles.length <= 200,
+        )
+        .slice(0, 64)
+        .map((b) => ({
+          ...b,
+          ownerUid: b.isPreBuilt ? b.ownerUid : verifiedOwnerUid,
+          widthTier: Math.max(1, Math.min(3, Math.round(Number(b.widthTier ?? 1) || 1))) as 1 | 2 | 3,
+          material: b.material === 'stone' ? ('stone' as const) : ('wood' as const),
+          buildProgress: b.completed ? 1 : Math.max(0, Math.min(1, round2(b.buildProgress, 0))),
+        }))
+    : [];
+
+  const safeRoadBuilds = Array.isArray(saved.roadBuilds)
+    ? saved.roadBuilds
+        .filter(
+          (rb) =>
+            rb &&
+            typeof rb.id === 'string' &&
+            Number.isFinite(rb.gridX) &&
+            Number.isFinite(rb.gridY) &&
+            rb.gridX >= 0 &&
+            rb.gridY >= 0 &&
+            rb.gridX < mapW &&
+            rb.gridY < mapH &&
+            (rb.targetTerrain === 'road_dirt' ||
+              rb.targetTerrain === 'road_cobble' ||
+              rb.targetTerrain === 'road_royal'),
+        )
+        .slice(0, 400)
+        .map((rb) => ({
+          ...rb,
+          ownerUid: verifiedOwnerUid,
+          gridX: Math.round(rb.gridX),
+          gridY: Math.round(rb.gridY),
+          progress: Math.max(0, Math.min(0.999, round2(rb.progress, 0))),
+        }))
+    : [];
+
+  const rawSeed = Math.round(Number(saved.mapSeed || 1011));
+  const safeSeed = Number.isFinite(rawSeed) && rawSeed > 0 ? rawSeed : 1011;
+  const fallbackSpawnX = Math.floor(mapW / 2);
+  const fallbackSpawnY = Math.floor(mapH / 2);
+
+  return {
+    ...saved,
+    sectorId: saved.sectorId,
+    regionId: saved.regionId || ctx.region.id || secDef.regionId,
+    sectorName: secDef?.name ?? saved.sectorName ?? `${ctx.village.name} · ნაკვეთი #${ctx.slotIndex + 1}`,
+    ownerUid: verifiedOwnerUid,
+    ownerName: String(saved.ownerName || 'ფეოდალი').slice(0, 80),
+    mapSeed: safeSeed,
+    mapWidth: mapW,
+    mapHeight: mapH,
+    spawnX: Math.max(1, Math.min(mapW - 2, round2(saved.spawnX, fallbackSpawnX))),
+    spawnY: Math.max(1, Math.min(mapH - 2, round2(saved.spawnY, fallbackSpawnY))),
+    resources: safeResources,
+    researchedTechs: safeTechs,
+    terrainOverrides: safeOverrides,
+    tileReserves: safeReserves,
+    bridges: safeBridges,
+    roadBuilds: safeRoadBuilds,
+    entities: safeEntities,
+    savedAtMs: Number.isFinite(saved.savedAtMs) && saved.savedAtMs > 0 ? saved.savedAtMs : Date.now(),
+  };
+}
+
+export type OwnerVerificationOrRecoveryResult =
+  | {
+      ok: true;
+      estate: SavedEstateSnapshot;
+      needsResign: boolean;
+      recoveredViaSanitization: boolean;
+    }
+  | {
+      ok: false;
+      reason:
+        | 'invalid_payload'
+        | 'identity_mismatch'
+        | 'missing_proof'
+        | 'bad_signature'
+        | 'rollback';
+      message: string;
+    };
+
+export function verifyOrRecoverOwnerEstate(
+  saved: SavedEstateSnapshot | null | undefined,
+  opts: {
+    expectedSectorId: string;
+    expectedOwnerUid?: string;
+    minSaveSeq?: number;
+    allowRollbackRecovery?: boolean;
+    allowOwnerSanitizedRecovery?: boolean;
+    parameters?: GameParameters;
+  },
+): OwnerVerificationOrRecoveryResult {
+  const check = verifySignedEstateSnapshot(saved, opts);
+  if (check.ok && saved) {
+    return {
+      ok: true,
+      estate: saved,
+      needsResign: Boolean(check.needsResign),
+      recoveredViaSanitization: false,
+    };
+  }
+
+  if (
+    !check.ok &&
+    saved &&
+    opts.allowOwnerSanitizedRecovery &&
+    opts.expectedOwnerUid &&
+    opts.parameters &&
+    (check.reason === 'bad_signature' || check.reason === 'missing_proof') &&
+    saved.sectorId === opts.expectedSectorId &&
+    saved.ownerUid === opts.expectedOwnerUid
+  ) {
+    const sanitized = sanitizeRecoveredOwnerEstate(
+      saved,
+      opts.parameters,
+      opts.expectedOwnerUid,
+    );
+    return {
+      ok: true,
+      estate: sanitized,
+      needsResign: true,
+      recoveredViaSanitization: true,
+    };
+  }
+
+  return check as Extract<EstateVerificationResult, { ok: false }>;
 }
 
 const DEFAULT_EXPEDITION_CAPS: Record<string, number> = {

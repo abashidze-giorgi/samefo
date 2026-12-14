@@ -1196,6 +1196,14 @@ export type ServerMessage =
       snapshot: WorldSnapshot;
       hydrationStatus?: 'hydrated' | 'fresh' | 'rejected';
       hydrationMessage?: string;
+      hydrationReason?:
+        | 'bad_signature'
+        | 'missing_proof'
+        | 'identity_mismatch'
+        | 'invalid_payload'
+        | 'rollback'
+        | 'resigned'
+        | 'error';
     }
   | {
       type: 'world:delta';

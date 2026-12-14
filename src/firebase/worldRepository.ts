@@ -2024,8 +2024,9 @@ export async function saveEstateToFirestore(
   const ref = doc(db, 'estates', safeId);
 
   const { contentSig, compactPayload } = serializeEstateCompactPayload(estate);
+  const fullSig = `${contentSig}|${estate.proof?.sig ?? ''}`;
 
-  if (lastEstateWriteSignature.get(safeId) === contentSig && !opts?.forceBackup) {
+  if (lastEstateWriteSignature.get(safeId) === fullSig && !opts?.forceBackup) {
     return;
   }
 
@@ -2090,7 +2091,7 @@ export async function saveEstateToFirestore(
         await updateExistingEstate();
       }
     }
-    lastEstateWriteSignature.set(safeId, contentSig);
+    lastEstateWriteSignature.set(safeId, fullSig);
 
     // Mirror healthy progressed estates to protected cloud backup subcollection (throttled)
     void saveEstateBackupToFirestore(estate, { force: opts?.forceBackup });

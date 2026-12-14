@@ -172,6 +172,7 @@ import {
   type ModalTab as SettingsModalTab,
 } from './components/StorageManagerModal.tsx';
 import { GameMenuModal } from './components/GameMenuModal.tsx';
+import { EstateRecoveryModal } from './components/EstateRecoveryModal.tsx';
 import { getDesktopBridge, loadHardwareSettings } from './desktop/desktopBridge.ts';
 import { checkServerBuildVersion } from './game/appUpdater.ts';
 import {
@@ -326,6 +327,12 @@ export default function App() {
   const [menuBackups, setMenuBackups] = useState<VaultBackupEntry[]>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [restoringBackup, setRestoringBackup] = useState(false);
+  const [recoveryModalState, setRecoveryModalState] = useState<{
+    open: boolean;
+    sectorId: string;
+    sectorName: string;
+    reasonMessage: string;
+  } | null>(null);
   const [fogResetSeq, setFogResetSeq] = useState(0);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -433,6 +440,9 @@ export default function App() {
   );
   const autoRecoveryAttemptedSigsRef = useRef<Set<string>>(new Set());
   const pendingIntentionalFreshSectorRef = useRef<string | null>(null);
+  const recoveryModalTimeoutRef = useRef<number | null>(null);
+  const restoringBackupRef = useRef<boolean>(false);
+  restoringBackupRef.current = restoringBackup;
 
   const admin = isAdminUser(user);
 
@@ -824,6 +834,71 @@ export default function App() {
     [user, isRaiding, activeSectorId, showToast],
   );
 
+  const handleRetryCloudRecovery = useCallback(async () => {
+    if (!user || isRaiding) return;
+    const targetSecId = recoveryModalState?.sectorId || activeSectorId;
+    if (!targetSecId) return;
+    setLoadingBackups(true);
+    try {
+      const { candidates } = await loadRankedEstateCandidates(targetSecId);
+      setMenuBackups(candidates);
+      const best =
+        candidates.find(
+          (c) => c.estate.ownerUid === user.uid && !isLikelyEmptyStarterEstate(c.metrics),
+        ) ?? candidates.find((c) => c.estate.ownerUid === user.uid);
+      if (best) {
+        handleRestoreBackup(best);
+      } else {
+        showToast('ღრუბელში დასაბრუნებელი ასლი ვერ მოიძებნა.', 'error');
+      }
+    } finally {
+      setLoadingBackups(false);
+    }
+  }, [
+    user,
+    isRaiding,
+    recoveryModalState?.sectorId,
+    activeSectorId,
+    loadRankedEstateCandidates,
+    handleRestoreBackup,
+    showToast,
+  ]);
+
+  const handleConfirmFreshStartFromRecovery = useCallback(() => {
+    if (!user) return;
+    const targetSecId =
+      recoveryModalState?.sectorId ||
+      snapshotRef.current.sectorId ||
+      activeSectorId ||
+      DEFAULT_SECTOR_ID;
+    const ctx = resolveHierarchyContextForSector(targetSecId);
+    const secDef = getSectorById(targetSecId);
+
+    if (recoveryModalTimeoutRef.current !== null) {
+      window.clearTimeout(recoveryModalTimeoutRef.current);
+      recoveryModalTimeoutRef.current = null;
+    }
+    setRecoveryModalState(null);
+    pendingIntentionalFreshSectorRef.current = targetSecId;
+    saveGuardBlockedRef.current = false;
+    setSaveGuardBlocked(false);
+    autoRecoveryAttemptedSigsRef.current.clear();
+    deleteEstateFromBrowser(targetSecId);
+    sectorWatermarkRef.current.delete(targetSecId);
+    recoveryCandidatesBySectorRef.current.delete(targetSecId);
+    clearPersistedFogForSector(user.uid, targetSecId);
+    setFogResetSeq((s) => s + 1);
+
+    sendCommand({
+      type: 'estate:enter',
+      sectorId: targetSecId,
+      regionId: secDef?.regionId ?? ctx.region.id ?? DEFAULT_REGION_ID,
+      savedEstate: undefined,
+      freshStart: true,
+    });
+    showToast('დაიწყო ახალი საწყისი სამფლობელო.');
+  }, [user, recoveryModalState?.sectorId, activeSectorId, sendCommand, showToast]);
+
   // Refresh backup list whenever the Game Menu opens
   useEffect(() => {
     if (gameMenuOpen && screen === 'world' && activeSectorId && user) {
@@ -1067,6 +1142,7 @@ export default function App() {
         setMySectorId(null);
         setIsRaiding(false);
         setRaidAlert(null);
+        setRecoveryModalState(null);
         latestSignedEstateRef.current = null;
         centeredOnceRef.current = false;
         restoredCameraSectorRef.current = null;
@@ -1417,15 +1493,28 @@ export default function App() {
           if (msg.type === 'estate:signed_snapshot') {
             latestSignedEstateRef.current = msg.savedEstate;
             const snapSecId = msg.savedEstate.sectorId;
-            const wm = sectorWatermarkRef.current.get(snapSecId);
-            const metrics = computeEstateMetrics(msg.savedEstate);
-            const isIntentionalFresh =
-              pendingIntentionalFreshSectorRef.current === snapSecId;
-            if (
-              !saveGuardBlockedRef.current &&
-              (isIntentionalFresh || !isSuspiciousEstateCollapse(metrics, wm))
-            ) {
+            if (msg.requestId === 'auto_resign' && !isRaidingRef.current) {
+              saveGuardBlockedRef.current = false;
+              setSaveGuardBlocked(false);
+              setRecoveryModalState(null);
               saveEstateToBrowser(msg.savedEstate);
+              void recordEstateBackupInVault(msg.savedEstate, { allowEmpty: true }).then((res) => {
+                if (res.watermark) {
+                  sectorWatermarkRef.current.set(snapSecId, res.watermark);
+                }
+              });
+              void saveEstateToFirestore(msg.savedEstate, { forceBackup: true }).catch(() => {});
+            } else {
+              const wm = sectorWatermarkRef.current.get(snapSecId);
+              const metrics = computeEstateMetrics(msg.savedEstate);
+              const isIntentionalFresh =
+                pendingIntentionalFreshSectorRef.current === snapSecId;
+              if (
+                !saveGuardBlockedRef.current &&
+                (isIntentionalFresh || !isSuspiciousEstateCollapse(metrics, wm))
+              ) {
+                saveEstateToBrowser(msg.savedEstate);
+              }
             }
             const resolver = pendingSaveResolversRef.current.get(msg.requestId);
             if (resolver) {
@@ -1551,6 +1640,11 @@ export default function App() {
                 (isSuspiciousEstateCollapse(liveMetrics, wm) ||
                   (isLikelyEmptyStarterEstate(liveMetrics) && hasHealthyBackup));
 
+              if (recoveryModalTimeoutRef.current !== null) {
+                window.clearTimeout(recoveryModalTimeoutRef.current);
+                recoveryModalTimeoutRef.current = null;
+              }
+
               if (
                 !isIntentionalFresh &&
                 (msg.hydrationStatus === 'rejected' ||
@@ -1558,15 +1652,37 @@ export default function App() {
               ) {
                 saveGuardBlockedRef.current = true;
                 setSaveGuardBlocked(true);
+                const reasonText =
+                  msg.hydrationMessage ||
+                  'ღრუბლიდან სამფლობელოს დადასტურება ვერ მოხერხდა — ცარიელი რუკის ჩართვა დაიბლოკა.';
+                const targetSecName =
+                  incoming.sectorName ||
+                  getSectorById(incomingSecId)?.name ||
+                  incomingSecId;
+                void refreshMenuBackups(incomingSecId);
                 void attemptAutoRecoveryForSector(
                   incomingSecId,
                   incoming.regionId,
                 ).then((dispatched) => {
                   if (!dispatched) {
-                    showToast(
-                      'ძველი სამფლობელოს ავტომატური აღდგენა ვერ დასრულდა — ცარიელი გადაწერა დაბლოკილია. გახსენით მენიუ → სარეზერვო ასლები.',
-                      'error',
-                    );
+                    setRecoveryModalState({
+                      open: true,
+                      sectorId: incomingSecId,
+                      sectorName: targetSecName,
+                      reasonMessage: reasonText,
+                    });
+                  } else {
+                    recoveryModalTimeoutRef.current = window.setTimeout(() => {
+                      recoveryModalTimeoutRef.current = null;
+                      if (saveGuardBlockedRef.current) {
+                        setRecoveryModalState({
+                          open: true,
+                          sectorId: incomingSecId,
+                          sectorName: targetSecName,
+                          reasonMessage: reasonText,
+                        });
+                      }
+                    }, 3500);
                   }
                 });
               } else if (
@@ -1577,8 +1693,12 @@ export default function App() {
                 const wasBlocked = saveGuardBlockedRef.current;
                 saveGuardBlockedRef.current = false;
                 setSaveGuardBlocked(false);
+                setRecoveryModalState(null);
                 autoRecoveryAttemptedSigsRef.current.clear();
-                if (wasBlocked && msg.hydrationStatus === 'hydrated') {
+                if (msg.hydrationReason === 'resigned') {
+                  tacticalAudio.play('save');
+                  showToast('სამფლობელო აღდგა და ციფრული ხელმოწერა განახლდა!');
+                } else if (wasBlocked && msg.hydrationStatus === 'hydrated') {
                   tacticalAudio.play('save');
                   showToast('სამფლობელო წარმატებით აღდგა სარეზერვო ასლიდან!');
                 }
@@ -1627,6 +1747,22 @@ export default function App() {
             );
           } else if (msg.type === 'command:error') {
             showToast(msg.message, 'error');
+            if (restoringBackupRef.current || saveGuardBlockedRef.current) {
+              setRestoringBackup(false);
+              const errSecId =
+                snapshotRef.current.sectorId || activeSectorIdRef.current || DEFAULT_SECTOR_ID;
+              const errSecName =
+                snapshotRef.current.sectorName ||
+                getSectorById(errSecId)?.name ||
+                errSecId;
+              void refreshMenuBackups(errSecId);
+              setRecoveryModalState({
+                open: true,
+                sectorId: errSecId,
+                sectorName: errSecName,
+                reasonMessage: msg.message,
+              });
+            }
           } else if (msg.type === 'command:notice') {
             showToast(msg.message, 'info');
           }
@@ -1650,6 +1786,10 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      if (recoveryModalTimeoutRef.current !== null) {
+        window.clearTimeout(recoveryModalTimeoutRef.current);
+        recoveryModalTimeoutRef.current = null;
+      }
       for (const [reqId, resolver] of pendingSaveResolversRef.current.entries()) {
         pendingSaveResolversRef.current.delete(reqId);
         resolver(null);
@@ -1669,6 +1809,7 @@ export default function App() {
     loadBestSavedEstate,
     loadRankedEstateCandidates,
     attemptAutoRecoveryForSector,
+    refreshMenuBackups,
   ]);
 
   const currentPlayer = user ? snapshot.players[user.uid] : undefined;
@@ -3530,7 +3671,11 @@ export default function App() {
           }}
         />
       ) : (
-        <div className="h-dvh w-screen flex flex-col bg-[#1B241E] text-[#F2E9D8] overflow-hidden">
+        <div
+          className={`h-dvh w-screen flex flex-col bg-[#1B241E] text-[#F2E9D8] overflow-hidden ${
+            recoveryModalState?.open ? 'pointer-events-none select-none' : ''
+          }`}
+        >
           <div
             className={`flex-1 flex min-h-0 relative overflow-hidden ${
               mode === 'editor' && admin && mapEditorEnabled ? 'flex-row' : 'flex-col'
@@ -4565,7 +4710,7 @@ export default function App() {
                 })()}
 
               {/* Cossacks-style translucent floating bottom HUD */}
-              {!(mode === 'editor' && admin) && (
+              {!(mode === 'editor' && admin) && !recoveryModalState?.open && (
                 <BottomRtsHud
                   snapshot={snapshot}
                   currentPlayer={currentPlayer}
@@ -4948,6 +5093,29 @@ export default function App() {
         }}
         onRestoreBackup={handleRestoreBackup}
         onExitToTitle={handleExitToTitle}
+      />
+      <EstateRecoveryModal
+        open={Boolean(recoveryModalState?.open && screen === 'world' && user)}
+        sectorName={
+          recoveryModalState?.sectorName ||
+          snapshot.sectorName ||
+          activeSectorId
+        }
+        reasonMessage={
+          recoveryModalState?.reasonMessage ||
+          'ღრუბლიდან სამფლობელოს დადასტურება ვერ მოხერხდა.'
+        }
+        backups={menuBackups}
+        loadingBackups={loadingBackups}
+        restoringBackup={restoringBackup}
+        onRetryCloud={() => void handleRetryCloudRecovery()}
+        onRestoreBackup={handleRestoreBackup}
+        onGoToGlobalMap={() => {
+          setRecoveryModalState(null);
+          setScreen('global_map');
+          void refreshGlobalSectors();
+        }}
+        onConfirmFreshStart={handleConfirmFreshStartFromRecovery}
       />
       <StorageManagerModal
         open={storageModalOpen}

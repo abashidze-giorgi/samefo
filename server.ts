@@ -31,7 +31,7 @@ import {
   isValidSectorId,
   resolveAuthoritativeRaidForce,
   verifyFirebaseIdToken,
-  verifySignedEstateSnapshot,
+  verifyOrRecoverOwnerEstate,
 } from './src/server/estateSecurity.ts';
 import {
   GITHUB_RELEASES_API_LATEST,
@@ -45,8 +45,8 @@ const app = express();
 app.use(express.json({ limit: '1mb' }));
 
 if (!isPersistentSigningSecretConfigured()) {
-  console.warn(
-    '[Feodalebi] ESTATE_SIGNING_SECRET is not set; using ephemeral runtime signing key (signed saves remain valid until server restart).',
+  console.info(
+    '[Feodalebi] ESTATE_SIGNING_SECRET is not set; using deterministic project signing key (set ESTATE_SIGNING_SECRET to enforce a custom secret).',
   );
 }
 
@@ -624,17 +624,31 @@ export async function startFeodalebiServer(
         candidate: SavedEstateSnapshot | null | undefined,
         expectedSectorId: string,
         expectedOwnerUid?: string,
-      ): { status: 'hydrated' | 'fresh' | 'rejected'; message?: string } => {
+      ): {
+        status: 'hydrated' | 'fresh' | 'rejected';
+        message?: string;
+        reason?:
+          | 'bad_signature'
+          | 'missing_proof'
+          | 'identity_mismatch'
+          | 'invalid_payload'
+          | 'rollback'
+          | 'resigned'
+          | 'error';
+        needsResign?: boolean;
+      } => {
         if (targetRoom.isHydrated()) {
           return { status: 'hydrated' };
         }
         if (!candidate) {
           return { status: 'fresh' };
         }
-        const check = verifySignedEstateSnapshot(candidate, {
+        const check = verifyOrRecoverOwnerEstate(candidate, {
           expectedSectorId,
           expectedOwnerUid,
           minSaveSeq: highestSaveSeqBySector.get(expectedSectorId),
+          allowOwnerSanitizedRecovery: Boolean(expectedOwnerUid),
+          parameters: sharedParameters,
         });
         if (!check.ok) {
           sendTo(ws, {
@@ -643,14 +657,44 @@ export async function startFeodalebiServer(
               : 'command:notice',
             message: check.message,
           });
-          return { status: 'rejected', message: check.message };
+          return { status: 'rejected', message: check.message, reason: check.reason };
         }
-        const hydrated = targetRoom.hydrateFromSavedEstate(candidate);
+        if (check.recoveredViaSanitization) {
+          console.info(
+            `[Feodalebi] Recovered and sanitized cross-device/legacy estate for uid=${expectedOwnerUid} sector=${expectedSectorId}`,
+          );
+        }
+        const hydrated = targetRoom.hydrateFromSavedEstate(check.estate);
         if (hydrated) {
-          recordVerifiedSaveSeq(expectedSectorId, candidate.proof?.saveSeq);
-          return { status: 'hydrated' };
+          recordVerifiedSaveSeq(expectedSectorId, check.estate.proof?.saveSeq);
+          return {
+            status: 'hydrated',
+            ...(check.needsResign ? { reason: 'resigned' as const, needsResign: true } : {}),
+          };
         }
         return { status: targetRoom.isHydrated() ? 'hydrated' : 'fresh' };
+      };
+
+      const sendResignedSnapshotIfNeeded = (
+        targetRoom: WorldSimulationEngine,
+        forceSend: boolean | undefined,
+      ): void => {
+        if (!forceSend || !meta.uid) return;
+        const ownerUid = targetRoom.getEstateOwnerUid();
+        if (ownerUid && ownerUid !== meta.uid) return;
+        const snap = targetRoom.getSnapshot();
+        const saveSeq = allocateSaveSeq(targetRoom.getSectorId());
+        const signedEstate = buildSignedSavedEstateFromSnapshot(
+          snap,
+          meta.uid,
+          meta.displayName,
+          saveSeq,
+        );
+        sendTo(ws, {
+          type: 'estate:signed_snapshot',
+          requestId: 'auto_resign',
+          savedEstate: signedEstate,
+        });
       };
 
       try {
@@ -728,7 +772,9 @@ export async function startFeodalebiServer(
             snapshot: room.getSnapshot(),
             hydrationStatus: hydrationRes.status,
             hydrationMessage: hydrationRes.message,
+            hydrationReason: hydrationRes.reason,
           });
+          sendResignedSnapshotIfNeeded(room, hydrationRes.needsResign);
           broadcastToRoom(meta.roomId, {
             type: 'world:delta',
             snapshot: room.getSnapshot(),
@@ -799,10 +845,12 @@ export async function startFeodalebiServer(
             }
           }
 
-          const check = verifySignedEstateSnapshot(cmd.savedEstate, {
+          const check = verifyOrRecoverOwnerEstate(cmd.savedEstate, {
             expectedSectorId: cmd.sectorId,
             expectedOwnerUid: meta.uid,
             allowRollbackRecovery: true,
+            allowOwnerSanitizedRecovery: true,
+            parameters: sharedParameters,
           });
           if (!check.ok) {
             sendTo(ws, {
@@ -810,6 +858,12 @@ export async function startFeodalebiServer(
               message: check.message,
             });
             return;
+          }
+
+          if (check.recoveredViaSanitization) {
+            console.info(
+              `[Feodalebi] Recovered & re-signed cross-device/legacy backup via estate:recover for uid=${meta.uid} sector=${cmd.sectorId}`,
+            );
           }
 
           const def = getSectorById(cmd.sectorId);
@@ -824,7 +878,7 @@ export async function startFeodalebiServer(
             cmd.sectorId,
             targetRegionId,
           );
-          const hydrated = recoveredRoom.hydrateFromSavedEstate(cmd.savedEstate);
+          const hydrated = recoveredRoom.hydrateFromSavedEstate(check.estate);
           if (!hydrated) {
             sendTo(ws, {
               type: 'command:error',
@@ -835,7 +889,7 @@ export async function startFeodalebiServer(
 
           rooms.set(cmd.sectorId, recoveredRoom);
           roomBroadcastMeta.delete(cmd.sectorId);
-          recordVerifiedSaveSeq(cmd.sectorId, cmd.savedEstate.proof?.saveSeq);
+          recordVerifiedSaveSeq(cmd.sectorId, check.estate.proof?.saveSeq);
           meta.roomId = recoveredRoom.getSectorId();
           meta.homeSectorId = recoveredRoom.getSectorId();
           recoveredRoom.handlePlayerJoin(
@@ -855,7 +909,9 @@ export async function startFeodalebiServer(
             type: 'world:init',
             snapshot: snap,
             hydrationStatus: 'hydrated',
+            ...(check.needsResign ? { hydrationReason: 'resigned' as const } : {}),
           });
+          sendResignedSnapshotIfNeeded(recoveredRoom, true);
           broadcastToRoom(meta.roomId, {
             type: 'world:delta',
             snapshot: snap,
@@ -918,7 +974,7 @@ export async function startFeodalebiServer(
 
           const room = getOrCreateRoom(cmd.sectorId, cmd.regionId);
           const hydrationRes = cmd.freshStart
-            ? ({ status: 'fresh' as const } as { status: 'hydrated' | 'fresh' | 'rejected'; message?: string })
+            ? ({ status: 'fresh' as const } as ReturnType<typeof tryHydrateVerifiedEstate>)
             : tryHydrateVerifiedEstate(room, cmd.savedEstate, room.getSectorId(), meta.uid);
           meta.roomId = room.getSectorId();
           meta.homeSectorId = room.getSectorId();
@@ -939,7 +995,9 @@ export async function startFeodalebiServer(
             snapshot: room.getSnapshot(),
             hydrationStatus: hydrationRes.status,
             hydrationMessage: hydrationRes.message,
+            hydrationReason: hydrationRes.reason,
           });
+          sendResignedSnapshotIfNeeded(room, hydrationRes.needsResign);
           broadcastToRoom(meta.roomId, {
             type: 'world:delta',
             snapshot: room.getSnapshot(),
@@ -1071,7 +1129,9 @@ export async function startFeodalebiServer(
             snapshot: homeRoom.getSnapshot(),
             hydrationStatus: hydrationRes.status,
             hydrationMessage: hydrationRes.message,
+            hydrationReason: hydrationRes.reason,
           });
+          sendResignedSnapshotIfNeeded(homeRoom, hydrationRes.needsResign);
           sendTo(ws, {
             type: 'command:notice',
             message: 'ლაშქარი დაბრუნდა საკუთარ სამფლობელოში.',
