@@ -234,7 +234,7 @@ export class WebGL2TerrainRenderer {
     }
 
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
@@ -312,8 +312,8 @@ export class WebGL2TerrainRenderer {
     gl.disable(gl.BLEND);
     gl.useProgram(this.solidProg);
     gl.uniform2f(this.uSolidViewSize, cssWidth, cssHeight);
-    // #7AA932 -> (122/255, 169/255, 50/255)
-    gl.uniform4f(this.uSolidColor, 0.4784, 0.6627, 0.1961, 1.0);
+    // Natural sunlit summer meadow base (#6F8736 -> 111/255, 135/255, 54/255)
+    gl.uniform4f(this.uSolidColor, 0.4353, 0.5294, 0.2118, 1.0);
     gl.bindVertexArray(this.solidVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.solidVbo);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, dv);
@@ -331,7 +331,7 @@ export class WebGL2TerrainRenderer {
 
     if (draws.length > 0) {
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.useProgram(this.quadProg);
       gl.uniform2f(this.uQuadViewSize, cssWidth, cssHeight);
       gl.uniform1i(this.uQuadTex, 0);

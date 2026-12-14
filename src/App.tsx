@@ -103,8 +103,27 @@ import {
 } from './core/map/bridges.ts';
 import {
   type LineBlueprintPlan,
-  planLineBlueprint,
+  planMultiSegmentLineBlueprint,
 } from './core/map/lineBlueprint.ts';
+
+const WAYPOINT_BADGES = ['ა', 'ბ', 'ც', 'დ', 'ე', 'ვ', 'ზ', 'თ', 'ი', 'კ', 'ლ', 'მ'];
+
+/**
+ * Only fortifications & infrastructure require an explicit confirmation step:
+ * Roads (linePlacement), Walls (linePlacement), Bridges (bridgePlacement), Gates, and Towers.
+ * All regular economic/military/civic buildings place immediately on click/tap.
+ */
+function requiresBuildConfirmation(
+  moduleId: string,
+  params: GameParameters,
+): boolean {
+  const b = params.buildings[moduleId];
+  if (!b) return false;
+  if (b.isGate) return true;
+  if (b.allowAdjacentWall || moduleId === 'palisade' || moduleId === 'stone_wall') return true;
+  if (moduleId === 'watchtower' || moduleId.includes('tower')) return true;
+  return false;
+}
 import { pickBridgeAtGrid } from './game/bridgeRenderer.ts';
 import {
   DEFAULT_REGION_ID,
@@ -318,14 +337,12 @@ export default function App() {
     active: boolean;
     mode: 'road' | 'wall';
     targetId: string;
-    startTile: { x: number; y: number } | null;
-    endTile: { x: number; y: number } | null;
+    waypoints: Array<{ x: number; y: number }>;
   }>({
     active: false,
     mode: 'road',
     targetId: 'road_dirt',
-    startTile: null,
-    endTile: null,
+    waypoints: [],
   });
   const [lineBlueprintPlan, setLineBlueprintPlan] = useState<LineBlueprintPlan | null>(
     null,
@@ -2103,28 +2120,28 @@ export default function App() {
       return;
     }
 
-    // 2.0 PLAY MODE: 3-Step Start (A) -> End (B) -> Confirm (დასტური) Line Blueprint (Roads & Walls)
+    // 2.0 PLAY MODE: Multi-Waypoint A -> B -> C -> D ... Line Blueprint (Roads & Walls)
     if (linePlacement.active) {
       const rx = Math.round(gx);
       const ry = Math.round(gy);
       tacticalAudio.play('click');
-      if (!linePlacement.startTile) {
-        setLinePlacement((prev) => ({
+      setLinePlacement((prev) => {
+        const last = prev.waypoints[prev.waypoints.length - 1];
+        if (last && last.x === rx && last.y === ry) {
+          return prev;
+        }
+        if (prev.waypoints.length >= 24) {
+          return prev;
+        }
+        return {
           ...prev,
-          startTile: { x: rx, y: ry },
-          endTile: null,
-        }));
-        return;
-      }
-      // Tap/click 2+ pins or moves End (B) so user can inspect green/red path & confirm on mobile or desktop
-      setLinePlacement((prev) => ({
-        ...prev,
-        endTile: { x: rx, y: ry },
-      }));
+          waypoints: [...prev.waypoints, { x: rx, y: ry }],
+        };
+      });
       return;
     }
 
-    // 2. PLAY MODE: Universal Pin -> Move / Rotate -> Confirm Building Placement (ALL buildings)
+    // 2. PLAY MODE: Instant placement for regular buildings; Pin -> Confirm ONLY for gates, towers & walls
     if (pendingBuildModuleId) {
       const rx = Math.round(gx);
       const ry = Math.round(gy);
@@ -2150,10 +2167,45 @@ export default function App() {
         orientation: requestedOrient,
         ownerUid: user.uid,
       });
-      const pinX = check.snappedGx ?? rx;
-      const pinY = check.snappedGy ?? ry;
-      setPendingBuildTile({ x: pinX, y: pinY });
-      tacticalAudio.play('click');
+
+      if (requiresBuildConfirmation(pendingBuildModuleId, snapshot.parameters)) {
+        const pinX = check.snappedGx ?? rx;
+        const pinY = check.snappedGy ?? ry;
+        setPendingBuildTile({ x: pinX, y: pinY });
+        tacticalAudio.play('click');
+        return;
+      }
+
+      // Regular building: place immediately without confirmation step!
+      if (!check.ok) {
+        showToast(check.error ?? 'აქ მშენებლობა შეუძლებელია.', 'error');
+        return;
+      }
+      const workerIds = selectedEntities
+        .filter(
+          (ent) =>
+            ent.ownerUid === user.uid &&
+            ent.entityType === 'unit' &&
+            snapshot.parameters.units[ent.moduleId]?.canBuild,
+        )
+        .map((ent) => ent.id);
+      const finalModuleId =
+        pendingBuildModuleId === UNIFIED_MINE_BUILD_ID
+          ? check.resolvedModuleId ?? UNIFIED_MINE_BUILD_ID
+          : pendingBuildModuleId;
+      sendCommand({
+        type: 'command:build',
+        workerIds,
+        buildingModuleId: finalModuleId,
+        gridX: check.snappedGx ?? rx,
+        gridY: check.snappedGy ?? ry,
+      });
+      tacticalAudio.play('build');
+      if (!shiftKey) {
+        setPendingBuildModuleId(null);
+        setPendingBuildTile(null);
+        setPendingGateOrientation('auto');
+      }
       return;
     }
 
@@ -2342,16 +2394,21 @@ export default function App() {
     if (!user || mode === 'editor') return;
 
     if (linePlacement.active) {
-      if (linePlacement.endTile) {
-        setLinePlacement((prev) => ({ ...prev, endTile: null }));
-      } else if (linePlacement.startTile) {
-        setLinePlacement((prev) => ({ ...prev, startTile: null, endTile: null }));
-        setLineBlueprintPlan(null);
+      if (linePlacement.waypoints.length > 0) {
+        setLinePlacement((prev) => ({
+          ...prev,
+          waypoints: prev.waypoints.slice(0, -1),
+        }));
+        if (linePlacement.waypoints.length <= 1) {
+          setLineBlueprintPlan(null);
+        }
+        tacticalAudio.play('click');
       } else {
-        setLinePlacement((prev) => ({ ...prev, active: false, startTile: null, endTile: null }));
+        setLinePlacement((prev) => ({ ...prev, active: false, waypoints: [] }));
         setLineBlueprintPlan(null);
         setPendingBuildModuleId(null);
         setPendingRoadAction(null);
+        tacticalAudio.play('click');
       }
       return;
     }
@@ -2772,8 +2829,7 @@ export default function App() {
             setLinePlacement((prev) => ({
               ...prev,
               active: false,
-              startTile: null,
-              endTile: null,
+              waypoints: [],
             }));
             setLineBlueprintPlan(null);
             setPendingBuildModuleId(null);
@@ -2912,21 +2968,17 @@ export default function App() {
 
       if (
         linePlacement.active &&
-        linePlacement.startTile &&
-        linePlacement.endTile &&
+        linePlacement.waypoints.length >= 2 &&
         e.key === 'Enter'
       ) {
         e.preventDefault();
         const curSnap = snapshotRef.current;
         const curPlayerNow = curSnap.players[user.uid];
         if (!curPlayerNow) return;
-        const plan = planLineBlueprint({
+        const plan = planMultiSegmentLineBlueprint({
           kind: linePlacement.mode,
           targetId: linePlacement.targetId,
-          startX: linePlacement.startTile.x,
-          startY: linePlacement.startTile.y,
-          endX: linePlacement.endTile.x,
-          endY: linePlacement.endTile.y,
+          waypoints: linePlacement.waypoints,
           wallet: curPlayerNow.resources,
           mapWidth: curSnap.mapWidth,
           mapHeight: curSnap.mapHeight,
@@ -2969,7 +3021,7 @@ export default function App() {
           });
         }
         tacticalAudio.play('build');
-        setLinePlacement((prev) => ({ ...prev, active: false, startTile: null, endTile: null }));
+        setLinePlacement((prev) => ({ ...prev, active: false, waypoints: [] }));
         setLineBlueprintPlan(null);
         setPendingBuildModuleId(null);
         setPendingRoadAction(null);
@@ -3472,6 +3524,10 @@ export default function App() {
                 pendingBuildModuleId &&
                 !linePlacement.active &&
                 (() => {
+                  const needsConfirm = requiresBuildConfirmation(
+                    pendingBuildModuleId,
+                    snapshot.parameters,
+                  );
                   const isGateBuild = Boolean(
                     snapshot.parameters.buildings[pendingBuildModuleId]?.isGate,
                   );
@@ -3480,23 +3536,24 @@ export default function App() {
                     isGateBuild && pendingGateOrientation !== 'auto'
                       ? pendingGateOrientation
                       : undefined;
-                  const pinCheck = pendingBuildTile
-                    ? validateBuildingPlacementShared({
-                        gx: pendingBuildTile.x,
-                        gy: pendingBuildTile.y,
-                        buildingModuleId: pendingBuildModuleId,
-                        mapWidth: snapshot.mapWidth,
-                        mapHeight: snapshot.mapHeight,
-                        terrainOverrides: snapshot.terrainOverrides,
-                        entities: snapshot.entities,
-                        params: snapshot.parameters,
-                        mapSeed: snapshot.mapSeed,
-                        regionId: snapshot.regionId,
-                        sectorId: snapshot.sectorId,
-                        orientation: requestedOrient,
-                        ownerUid: user.uid,
-                      })
-                    : null;
+                  const pinCheck =
+                    needsConfirm && pendingBuildTile
+                      ? validateBuildingPlacementShared({
+                          gx: pendingBuildTile.x,
+                          gy: pendingBuildTile.y,
+                          buildingModuleId: pendingBuildModuleId,
+                          mapWidth: snapshot.mapWidth,
+                          mapHeight: snapshot.mapHeight,
+                          terrainOverrides: snapshot.terrainOverrides,
+                          entities: snapshot.entities,
+                          params: snapshot.parameters,
+                          mapSeed: snapshot.mapSeed,
+                          regionId: snapshot.regionId,
+                          sectorId: snapshot.sectorId,
+                          orientation: requestedOrient,
+                          ownerUid: user.uid,
+                        })
+                      : null;
                   const resolvedId = pinCheck?.resolvedModuleId ?? pendingBuildModuleId;
                   const bParam =
                     resolvedId !== UNIFIED_MINE_BUILD_ID
@@ -3511,7 +3568,7 @@ export default function App() {
                   const activeOrient =
                     pinCheck?.resolvedOrientation ??
                     (pendingGateOrientation === 'auto' ? 'ew' : pendingGateOrientation);
-                  const canConfirmBuild = Boolean(pendingBuildTile && pinCheck?.ok);
+                  const canConfirmBuild = Boolean(needsConfirm && pendingBuildTile && pinCheck?.ok);
                   const reqT = bParam?.requiredTerrain
                     ? snapshot.parameters.terrain[bParam.requiredTerrain]?.name
                     : null;
@@ -3578,13 +3635,17 @@ export default function App() {
                             )}
                           </div>
                           <div className="text-[11px] mt-0.5 truncate">
-                            {!pendingBuildTile ? (
+                            {!needsConfirm ? (
                               <span className="text-[#C8B99F]">
                                 {isUnifiedMine
-                                  ? 'დააწკაპუნეთ 4-უჯრიან საბადოზე პოზიციის ასარჩევად'
+                                  ? 'დააწკაპუნეთ 4-უჯრიან საბადოზე დაუყოვნებლივ დასადგმელად'
                                   : reqT
-                                    ? `დააწკაპუნეთ ${reqT}-ზე პოზიციის ასარჩევად`
-                                    : 'დააწკაპუნეთ რუკაზე პოზიციის ასარჩევად'}
+                                    ? `დააწკაპუნეთ ${reqT}-ზე დასადგმელად · Shift: რამდენიმე`
+                                    : 'დააწკაპუნეთ რუკაზე დაუყოვნებლივ დასადგმელად · Shift: რამდენიმე'}
+                              </span>
+                            ) : !pendingBuildTile ? (
+                              <span className="text-[#C8B99F]">
+                                დააწკაპუნეთ რუკაზე პოზიციის ასარჩევად
                               </span>
                             ) : pinCheck?.ok ? (
                               <span className="text-[#86EFAC]">
@@ -3622,19 +3683,21 @@ export default function App() {
                               <span>შებრუნება (R)</span>
                             </button>
                           )}
-                          <button
-                            type="button"
-                            disabled={!canConfirmBuild}
-                            onClick={confirmNow}
-                            className={`min-h-[44px] sm:min-h-[36px] px-3.5 py-1.5 rounded text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 border ${
-                              canConfirmBuild
-                                ? 'bg-[#1E6B38] hover:bg-[#248244] border-[#4ADE80]/80 text-white cursor-pointer'
-                                : 'bg-[#2A221B] border-[#6B543D]/60 text-[#8F806C] cursor-not-allowed'
-                            }`}
-                          >
-                            <Check className="w-3.5 h-3.5 shrink-0" />
-                            <span>დასტური</span>
-                          </button>
+                          {needsConfirm && (
+                            <button
+                              type="button"
+                              disabled={!canConfirmBuild}
+                              onClick={confirmNow}
+                              className={`min-h-[44px] sm:min-h-[36px] px-3.5 py-1.5 rounded text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 border ${
+                                canConfirmBuild
+                                  ? 'bg-[#1E6B38] hover:bg-[#248244] border-[#4ADE80]/80 text-white cursor-pointer'
+                                  : 'bg-[#2A221B] border-[#6B543D]/60 text-[#8F806C] cursor-not-allowed'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5 shrink-0" />
+                              <span>დასტური</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -3679,29 +3742,31 @@ export default function App() {
                   const costLabel = costItems
                     .map((c) => `${c.amount} ${c.name}`)
                     .join(' · ');
+                  const wps = linePlacement.waypoints;
                   const canConfirmLine = Boolean(
-                    linePlacement.startTile &&
-                      linePlacement.endTile &&
+                    wps.length >= 2 &&
                       lineBlueprintPlan &&
                       !lineBlueprintPlan.error &&
                       affordableCount > 0,
                   );
 
-                  const stepPrompt = !linePlacement.startTile
-                    ? '1. აირჩიეთ საწყისი (A)'
-                    : !linePlacement.endTile
-                      ? '2. აირჩიეთ ბოლო წერტილი (B)'
-                      : '3. დაადასტურეთ ან გადააადგილეთ (B)';
+                  const wpChainLabel = wps
+                    .map((_, idx) => WAYPOINT_BADGES[idx] ?? String(idx + 1))
+                    .join('→');
+                  const nextLabel = WAYPOINT_BADGES[wps.length] ?? String(wps.length + 1);
+                  const stepPrompt =
+                    wps.length === 0
+                      ? '1. აირჩიეთ საწყისი წერტილი (ა)'
+                      : wps.length === 1
+                        ? '2. აირჩიეთ შემდეგი წერტილი (ბ)'
+                        : `${wpChainLabel} · დაამატეთ (${nextLabel}) ან დაადასტურეთ`;
 
                   const commitLineBlueprint = () => {
-                    if (!linePlacement.startTile || !linePlacement.endTile) return;
-                    const plan = planLineBlueprint({
+                    if (wps.length < 2) return;
+                    const plan = planMultiSegmentLineBlueprint({
                       kind: linePlacement.mode,
                       targetId: linePlacement.targetId,
-                      startX: linePlacement.startTile.x,
-                      startY: linePlacement.startTile.y,
-                      endX: linePlacement.endTile.x,
-                      endY: linePlacement.endTile.y,
+                      waypoints: wps,
                       wallet: currentPlayer.resources,
                       mapWidth: snapshot.mapWidth,
                       mapHeight: snapshot.mapHeight,
@@ -3751,8 +3816,7 @@ export default function App() {
                     setLinePlacement((prev) => ({
                       ...prev,
                       active: false,
-                      startTile: null,
-                      endTile: null,
+                      waypoints: [],
                     }));
                     setLineBlueprintPlan(null);
                     setPendingBuildModuleId(null);
@@ -3760,7 +3824,7 @@ export default function App() {
                   };
 
                   return (
-                    <div className="pointer-events-auto absolute bottom-[174px] sm:bottom-[184px] left-1/2 -translate-x-1/2 z-30 w-[min(96vw,640px)] bg-[#1F1A14]/96 border border-[#C89B3C]/80 rounded shadow-2xl px-3.5 py-2.5 text-[#F2E9D8]">
+                    <div className="pointer-events-auto absolute bottom-[174px] sm:bottom-[184px] left-1/2 -translate-x-1/2 z-30 w-[min(96vw,680px)] bg-[#1F1A14]/96 border border-[#C89B3C]/80 rounded shadow-2xl px-3.5 py-2.5 text-[#F2E9D8]">
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#6B4A27]/60">
                         <div className="flex items-center gap-2 min-w-0">
                           <Route className="w-4 h-4 text-[#F5C648] shrink-0" />
@@ -3826,7 +3890,7 @@ export default function App() {
 
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2.5 text-xs font-numeric tabular-nums">
-                          {linePlacement.startTile && lineBlueprintPlan ? (
+                          {wps.length >= 1 && lineBlueprintPlan ? (
                             <>
                               <span className="text-[#4ADE80] font-bold">
                                 ✓ აშენდება: {affordableCount}
@@ -3849,20 +3913,36 @@ export default function App() {
                             </>
                           ) : (
                             <span className="text-[#C8B99F]">
-                              მწვანე = ჰყოფნის · წითელი = არ ჰყოფნის · 8 მიმართულება და კუთხეები
+                              მარცხენა კლიკი: ა→ბ→ც→დ წერტილები · მარჯვენა: ბოლოს წაშლა
                             </span>
                           )}
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          {linePlacement.startTile && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {wps.length > 0 && (
                             <button
                               type="button"
                               onClick={() => {
                                 setLinePlacement((prev) => ({
                                   ...prev,
-                                  startTile: null,
-                                  endTile: null,
+                                  waypoints: prev.waypoints.slice(0, -1),
+                                }));
+                                if (wps.length <= 1) setLineBlueprintPlan(null);
+                                tacticalAudio.play('click');
+                              }}
+                              className="min-h-[44px] sm:min-h-[36px] px-2.5 py-1.5 rounded text-xs font-semibold bg-[#2A221A] hover:bg-[#3A2F24] border border-[#7A5730]/70 text-[#E6DAC3] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <span>← ბოლო</span>
+                            </button>
+                          )}
+
+                          {wps.length >= 2 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLinePlacement((prev) => ({
+                                  ...prev,
+                                  waypoints: [],
                                 }));
                                 setLineBlueprintPlan(null);
                                 tacticalAudio.play('click');
@@ -3894,8 +3974,7 @@ export default function App() {
                               setLinePlacement((prev) => ({
                                 ...prev,
                                 active: false,
-                                startTile: null,
-                                endTile: null,
+                                waypoints: [],
                               }));
                               setLineBlueprintPlan(null);
                               setPendingBuildModuleId(null);
@@ -4174,8 +4253,7 @@ export default function App() {
                         setLinePlacement((prev) => ({
                           ...prev,
                           active: false,
-                          startTile: null,
-                          endTile: null,
+                          waypoints: [],
                         }));
                         setLineBlueprintPlan(null);
                         setPendingBuildModuleId(null);
@@ -4184,8 +4262,7 @@ export default function App() {
                           active: true,
                           mode: 'wall',
                           targetId: bId,
-                          startTile: null,
-                          endTile: null,
+                          waypoints: [],
                         });
                         setLineBlueprintPlan(null);
                         setPendingBuildModuleId(bId);
@@ -4194,8 +4271,7 @@ export default function App() {
                       setLinePlacement((prev) => ({
                         ...prev,
                         active: false,
-                        startTile: null,
-                        endTile: null,
+                        waypoints: [],
                       }));
                       setLineBlueprintPlan(null);
                       setPendingBuildTile(null);
@@ -4215,8 +4291,7 @@ export default function App() {
                         active: true,
                         mode: 'road',
                         targetId: 'road_dirt',
-                        startTile: null,
-                        endTile: null,
+                        waypoints: [],
                       });
                       setLineBlueprintPlan(null);
                       setPendingRoadAction('build_or_upgrade');
@@ -4224,8 +4299,7 @@ export default function App() {
                       setLinePlacement((prev) => ({
                         ...prev,
                         active: false,
-                        startTile: null,
-                        endTile: null,
+                        waypoints: [],
                       }));
                       setLineBlueprintPlan(null);
                       setPendingRoadAction(action);
@@ -4238,8 +4312,7 @@ export default function App() {
                     setLinePlacement((prev) => ({
                       ...prev,
                       active: false,
-                      startTile: null,
-                      endTile: null,
+                      waypoints: [],
                     }));
                     setLineBlueprintPlan(null);
                     setPendingRallyBuildingId(null);
@@ -4259,8 +4332,7 @@ export default function App() {
                     setLinePlacement((prev) => ({
                       ...prev,
                       active: false,
-                      startTile: null,
-                      endTile: null,
+                      waypoints: [],
                     }));
                     setLineBlueprintPlan(null);
                     setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });
@@ -4274,8 +4346,7 @@ export default function App() {
                     setLinePlacement((prev) => ({
                       ...prev,
                       active: false,
-                      startTile: null,
-                      endTile: null,
+                      waypoints: [],
                     }));
                     setLineBlueprintPlan(null);
                     setBridgePlacement({ active: false, bankA: null, bankB: null, material: 'wood' });

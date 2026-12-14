@@ -45,7 +45,7 @@ import {
 } from '../core/map/bridges.ts';
 import {
   type LineBlueprintPlan,
-  planLineBlueprint,
+  planMultiSegmentLineBlueprint,
 } from '../core/map/lineBlueprint.ts';
 import {
   getCachedHardwareSettings,
@@ -76,8 +76,7 @@ interface IsometricMapCanvasProps {
     active: boolean;
     mode: 'road' | 'wall';
     targetId: string;
-    startTile: { x: number; y: number } | null;
-    endTile: { x: number; y: number } | null;
+    waypoints: Array<{ x: number; y: number }>;
   } | null;
   onLinePlanChange?: (plan: LineBlueprintPlan | null) => void;
   selectedBridgeId?: string | null;
@@ -163,7 +162,14 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   const glFogRendererRef = useRef<WebGL2FogRenderer | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapTerrainCacheRef = useRef<{ sig: string; canvas: HTMLCanvasElement } | null>(null);
-  const minimapDraggingRef = useRef(false);
+  const minimapPingRef = useRef<{ gx: number; gy: number; createdAt: number } | null>(null);
+  const minimapTouchRef = useRef<{
+    startX: number;
+    startY: number;
+    timer: number | null;
+    longPressFired: boolean;
+    moved: boolean;
+  } | null>(null);
   const fogOfWarRef = useRef<FogOfWarManager | null>(null);
   if (!fogOfWarRef.current) {
     fogOfWarRef.current = new FogOfWarManager();
@@ -755,24 +761,23 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           let lineBlueprintPreview: {
             mode: 'road' | 'wall';
             targetId: string;
-            startTile: { x: number; y: number } | null;
-            endTile: { x: number; y: number } | null;
-            plan: LineBlueprintPlan | null;
+            waypoints: Array<{ x: number; y: number }>;
+            pinnedPlan: LineBlueprintPlan | null;
+            cursorPreviewPlan: LineBlueprintPlan | null;
             label: string;
           } | null = null;
 
           if (linePlacement?.active && !editorMode) {
-            let plan: LineBlueprintPlan | null = null;
+            const wps = linePlacement.waypoints;
             const curPlayer = snapshot.players[currentUid];
-            const aimEnd = linePlacement.endTile ?? hoverTile;
-            if (linePlacement.startTile && aimEnd && curPlayer) {
-              plan = planLineBlueprint({
+            let pinnedPlan: LineBlueprintPlan | null = null;
+            let cursorPreviewPlan: LineBlueprintPlan | null = null;
+
+            if (wps.length >= 1 && curPlayer) {
+              pinnedPlan = planMultiSegmentLineBlueprint({
                 kind: linePlacement.mode,
                 targetId: linePlacement.targetId,
-                startX: linePlacement.startTile.x,
-                startY: linePlacement.startTile.y,
-                endX: aimEnd.x,
-                endY: aimEnd.y,
+                waypoints: wps,
                 wallet: curPlayer.resources,
                 mapWidth: snapshot.mapWidth,
                 mapHeight: snapshot.mapHeight,
@@ -784,7 +789,27 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 regionId: snapshot.regionId,
                 sectorId: snapshot.sectorId,
               });
+
+              const lastWp = wps[wps.length - 1];
+              if (hoverTile && (hoverTile.x !== lastWp.x || hoverTile.y !== lastWp.y)) {
+                cursorPreviewPlan = planMultiSegmentLineBlueprint({
+                  kind: linePlacement.mode,
+                  targetId: linePlacement.targetId,
+                  waypoints: [...wps, hoverTile],
+                  wallet: curPlayer.resources,
+                  mapWidth: snapshot.mapWidth,
+                  mapHeight: snapshot.mapHeight,
+                  terrainOverrides: snapshot.terrainOverrides,
+                  entities: snapshot.entities,
+                  roadBuilds: snapshot.roadBuilds,
+                  params: snapshot.parameters,
+                  mapSeed: snapshot.mapSeed,
+                  regionId: snapshot.regionId,
+                  sectorId: snapshot.sectorId,
+                });
+              }
             }
+
             const label =
               linePlacement.mode === 'road'
                 ? snapshot.parameters.terrain[linePlacement.targetId as keyof typeof snapshot.parameters.terrain]?.name ??
@@ -794,17 +819,21 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             lineBlueprintPreview = {
               mode: linePlacement.mode,
               targetId: linePlacement.targetId,
-              startTile: linePlacement.startTile,
-              endTile: linePlacement.endTile,
-              plan,
+              waypoints: wps,
+              pinnedPlan,
+              cursorPreviewPlan,
               label,
             };
-            const sig = plan
-              ? `${linePlacement.mode}|${linePlacement.targetId}|${linePlacement.startTile?.x},${linePlacement.startTile?.y}|${aimEnd?.x},${aimEnd?.y}|${linePlacement.endTile ? 'pin' : 'hov'}|${plan.affordableTiles.length}|${plan.unaffordableTiles.length}|${Math.floor(curPlayer?.resources.wood ?? 0)}|${Math.floor(curPlayer?.resources.stone ?? 0)}|${Math.floor(curPlayer?.resources.gold ?? 0)}`
-              : `none|${linePlacement.mode}|${linePlacement.targetId}|${linePlacement.startTile ? 's' : '0'}|${linePlacement.endTile ? 'e' : '0'}`;
+
+            // Report pinned chain plan to HUD once 2+ waypoints are placed; show live cursor preview while aiming B from A
+            const reportedPlan = wps.length >= 2 ? pinnedPlan : (cursorPreviewPlan ?? pinnedPlan);
+            const wpSig = wps.map((p) => `${p.x},${p.y}`).join(';');
+            const sig = reportedPlan
+              ? `${linePlacement.mode}|${linePlacement.targetId}|${wpSig}|${wps.length < 2 && hoverTile ? `${hoverTile.x},${hoverTile.y}` : 'pin'}|${reportedPlan.affordableTiles.length}|${reportedPlan.unaffordableTiles.length}|${Math.floor(curPlayer?.resources.wood ?? 0)}|${Math.floor(curPlayer?.resources.stone ?? 0)}|${Math.floor(curPlayer?.resources.gold ?? 0)}`
+              : `none|${linePlacement.mode}|${linePlacement.targetId}|${wpSig}`;
             if (onLinePlanChange && sig !== lastLinePlanSigRef.current) {
               lastLinePlanSigRef.current = sig;
-              onLinePlanChange(plan);
+              onLinePlanChange(reportedPlan);
             }
           } else if (lastLinePlanSigRef.current !== '') {
             lastLinePlanSigRef.current = '';
@@ -898,8 +927,13 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         const camNow = cameraRef.current;
         const activeFogCheck = !editorMode ? fogOfWarRef.current : null;
         const mmCamSig = `${mmW}x${mmH}|${Math.round(camNow.offsetX)}|${Math.round(camNow.offsetY)}|${camNow.zoom.toFixed(3)}|${activeFogCheck?.gridVersion ?? -1}|${editorMode ? 1 : 0}`;
+        const activePing = minimapPingRef.current;
+        const hasActivePing = Boolean(activePing && nowMs - activePing.createdAt < 780);
+        if (activePing && !hasActivePing) {
+          minimapPingRef.current = null;
+        }
         const shouldPaintMinimap =
-          mmCamSig !== lastMinimapCamSig || nowMs - lastMinimapPaintMs >= 50;
+          hasActivePing || mmCamSig !== lastMinimapCamSig || nowMs - lastMinimapPaintMs >= 50;
         const mctx = shouldPaintMinimap ? mm.getContext('2d') : null;
         if (mctx) {
           lastMinimapPaintMs = nowMs;
@@ -1059,6 +1093,42 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           mctx.lineTo(m3.x, m3.y);
           mctx.closePath();
           mctx.stroke();
+
+          // Animated confirmation pulse ring for unit orders issued on the minimap (visible above black fog too)
+          const ping = minimapPingRef.current;
+          if (ping) {
+            const elapsed = nowMs - ping.createdAt;
+            const duration = 780;
+            if (elapsed >= 0 && elapsed < duration) {
+              const t = elapsed / duration;
+              const easeOut = 1 - (1 - t) * (1 - t);
+              const fade = 1 - t;
+              const pp = toMM(ping.gx, ping.gy);
+              const outerR = (2.5 + easeOut * 11.5) * mmScale;
+              const innerR = (1.2 + easeOut * 6.5) * mmScale;
+
+              mctx.save();
+              mctx.strokeStyle = `rgba(110, 231, 183, ${(fade * 0.95).toFixed(3)})`;
+              mctx.lineWidth = Math.max(1.4, 1.5 * mmScale);
+              mctx.beginPath();
+              mctx.arc(pp.x, pp.y, outerR, 0, Math.PI * 2);
+              mctx.stroke();
+
+              mctx.strokeStyle = `rgba(253, 224, 71, ${(fade * 0.85).toFixed(3)})`;
+              mctx.lineWidth = Math.max(1.0, 1.1 * mmScale);
+              mctx.beginPath();
+              mctx.arc(pp.x, pp.y, innerR, 0, Math.PI * 2);
+              mctx.stroke();
+
+              mctx.fillStyle = `rgba(254, 240, 138, ${Math.min(1, fade * 1.35).toFixed(3)})`;
+              mctx.beginPath();
+              mctx.arc(pp.x, pp.y, Math.max(1.8, 2.0 * mmScale), 0, Math.PI * 2);
+              mctx.fill();
+              mctx.restore();
+            } else {
+              minimapPingRef.current = null;
+            }
+          }
         }
       }
     };
@@ -1268,22 +1338,42 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     emitCameraChange();
   };
 
-  const handleMinimapPointer = (clientX: number, clientY: number) => {
+  const commandUnitsViaMinimap = (clientX: number, clientY: number) => {
     const mm = minimapCanvasRef.current;
-    if (!mm) return;
+    if (!mm || editorMode) return;
     const rect = mm.getBoundingClientRect();
     const px = ((clientX - rect.left) / Math.max(1, rect.width)) * mm.width;
     const py = ((clientY - rect.top) / Math.max(1, rect.height)) * mm.height;
-    const mapW = snapshot.mapWidth;
-    const mapH = snapshot.mapHeight;
+    const snap = liveSnapshotRef?.current ?? snapshot;
+    const mapW = snap.mapWidth;
+    const mapH = snap.mapHeight;
     const pad = Math.max(6, Math.round(Math.min(mm.width, mm.height) * 0.045));
     const halfW = (mm.width - pad * 2) / (mapW + mapH);
     const halfH = (mm.height - pad * 2) / (mapW + mapH);
     const rx = px - mm.width * 0.5;
     const ry = py - pad;
-    const gx = (rx / halfW + ry / halfH) * 0.5;
-    const gy = (ry / halfH - rx / halfW) * 0.5;
-    panCameraToGrid(gx, gy);
+    const rawGx = (rx / halfW + ry / halfH) * 0.5;
+    const rawGy = (ry / halfH - rx / halfW) * 0.5;
+    // Ignore clicks outside the isometric map diamond border
+    if (rawGx < -0.5 || rawGx > mapW - 0.5 || rawGy < -0.5 || rawGy > mapH - 0.5) {
+      return;
+    }
+    const gx = Math.max(0, Math.min(mapW - 1, Math.round(rawGx)));
+    const gy = Math.max(0, Math.min(mapH - 1, Math.round(rawGy)));
+
+    // Never moves camera; dispatches unit move/patrol/rally command directly to target (including unexplored black fog)
+    onTileRightClick(gx, gy, null);
+    if (hasSelectedOrderTarget) {
+      minimapPingRef.current = { gx, gy, createdAt: performance.now() };
+    }
+  };
+
+  const clearMinimapTouchTimer = () => {
+    const t = minimapTouchRef.current;
+    if (t && t.timer !== null) {
+      window.clearTimeout(t.timer);
+      t.timer = null;
+    }
   };
 
   // Mouse handlers (PC: Left-drag = Marquee Box Selection; Right/Middle-drag = Map Pan; Right-click = Action)
@@ -1840,57 +1930,93 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
 
 
-      {/* Interactive Minimap for fast navigation across 256x256 estate */}
+      {/* Interactive Minimap — Left-click/tap: resize (1x->2x->4x); Right-click/long-press: send units (never moves camera) */}
       <div className="absolute bottom-2 lg:bottom-9 right-2.5 z-10 bg-[#1B1713]/92 border border-[#DAC8A8]/25 rounded p-1 shadow-lg">
         <canvas
           ref={minimapCanvasRef}
           width={mmWidth}
           height={mmHeight}
-          className={`${mmCssClass} block cursor-pointer rounded-sm`}
-          title="მინირუკა — მარცხენა კლიკი: ზომის შეცვლა (1x->2x->4x) · მარჯვენა კლიკი/ჩათრევა: კამერის გადატანა"
+          className={`${mmCssClass} block cursor-pointer rounded-sm select-none touch-none`}
+          title="მინირუკა — მარცხენა კლიკი / შეხება: ზომის შეცვლა (1x→2x→4x) · მარჯვენა კლიკი / ხანგრძლივი დაჭერა: იუნიტების გაგზავნა"
           onMouseDown={(e) => {
             e.stopPropagation();
-            minimapClickStartRef.current = { x: e.clientX, y: e.clientY };
+            if (Date.now() - lastTouchEndTimeRef.current < 550) return;
             if (e.button === 2) {
               e.preventDefault();
-              handleMinimapPointer(e.clientX, e.clientY);
+              commandUnitsViaMinimap(e.clientX, e.clientY);
               return;
             }
-            minimapDraggingRef.current = true;
-            handleMinimapPointer(e.clientX, e.clientY);
-          }}
-          onMouseMove={(e) => {
-            if (!minimapDraggingRef.current) return;
-            e.stopPropagation();
-            handleMinimapPointer(e.clientX, e.clientY);
+            if (e.button === 0) {
+              minimapClickStartRef.current = { x: e.clientX, y: e.clientY };
+            }
           }}
           onMouseUp={(e) => {
+            e.stopPropagation();
+            if (Date.now() - lastTouchEndTimeRef.current < 550) return;
             const start = minimapClickStartRef.current;
             minimapClickStartRef.current = null;
-            minimapDraggingRef.current = false;
-            if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4 && e.button === 0) {
+            if (start && e.button === 0 && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 8) {
               cycleMinimapSize();
             }
           }}
           onMouseLeave={() => {
             minimapClickStartRef.current = null;
-            minimapDraggingRef.current = false;
           }}
           onContextMenu={(e) => {
             e.preventDefault();
-            handleMinimapPointer(e.clientX, e.clientY);
+            e.stopPropagation();
           }}
           onTouchStart={(e) => {
             e.stopPropagation();
-            if (e.touches[0]) {
-              handleMinimapPointer(e.touches[0].clientX, e.touches[0].clientY);
-            }
+            clearMinimapTouchTimer();
+            const touch = e.touches[0];
+            if (!touch) return;
+            const startX = touch.clientX;
+            const startY = touch.clientY;
+            const state = {
+              startX,
+              startY,
+              timer: window.setTimeout(() => {
+                if (!minimapTouchRef.current || minimapTouchRef.current.moved) return;
+                minimapTouchRef.current.longPressFired = true;
+                minimapTouchRef.current.timer = null;
+                try {
+                  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                    navigator.vibrate(18);
+                  }
+                } catch {}
+                commandUnitsViaMinimap(startX, startY);
+              }, 340),
+              longPressFired: false,
+              moved: false,
+            };
+            minimapTouchRef.current = state;
           }}
           onTouchMove={(e) => {
             e.stopPropagation();
-            if (e.touches[0]) {
-              handleMinimapPointer(e.touches[0].clientX, e.touches[0].clientY);
+            const touch = e.touches[0];
+            const state = minimapTouchRef.current;
+            if (!touch || !state) return;
+            if (Math.hypot(touch.clientX - state.startX, touch.clientY - state.startY) > 12) {
+              state.moved = true;
+              clearMinimapTouchTimer();
             }
+          }}
+          onTouchEnd={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            lastTouchEndTimeRef.current = Date.now();
+            const state = minimapTouchRef.current;
+            clearMinimapTouchTimer();
+            minimapTouchRef.current = null;
+            if (state && !state.longPressFired && !state.moved) {
+              cycleMinimapSize();
+            }
+          }}
+          onTouchCancel={(e) => {
+            e.stopPropagation();
+            clearMinimapTouchTimer();
+            minimapTouchRef.current = null;
           }}
         />
       </div>

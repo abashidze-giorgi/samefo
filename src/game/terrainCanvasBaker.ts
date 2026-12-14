@@ -11,6 +11,10 @@ import {
 } from '../core/map/defaultTerrain.ts';
 import type { CameraState } from './isometricRenderer.ts';
 import { gridToScreen, screenToGrid } from './isometricRenderer.ts';
+import {
+  getPhotorealisticGrassTextures,
+  type LoadedGrassTextures,
+} from './spriteManager.ts';
 
 const ISO_TILE_W = 64;
 const ISO_TILE_H = 32;
@@ -122,7 +126,7 @@ function computeGenSig(gen?: MapGenerationConfig): string {
   const g = gen ?? DEFAULT_MAP_GENERATION;
   const m = g.mountainClusters ?? DEFAULT_MAP_GENERATION.mountainClusters;
   return [
-    'v6',
+    'v7',
     g.seed,
     g.starterClearingRadius,
     g.forestClusters.minCount,
@@ -185,6 +189,7 @@ function bakeTerrainChunk(
   regionId: GlobalRegionId | undefined,
   sectorId: string | undefined,
   chunkSig: string,
+  grassTex: LoadedGrassTextures,
 ): BakedChunk {
   const cx1 = Math.min(mapW, cx0 + CHUNK_TILES);
   const cy1 = Math.min(mapH, cy0 + CHUNK_TILES);
@@ -241,12 +246,18 @@ function bakeTerrainChunk(
   const imgData = ctx.createImageData(width, height);
   const data = imgData.data;
 
-  // Tiny overlap (~0.045 tile = ~1.5px) guarantees zero subpixel cracks between adjacent chunks
-  const seamPad = 0.045;
+  // Solid ~1.8px overlap across neighbor boundaries; with WebGL2 Premultiplied Alpha blending
+  // identical world-space colors blend as (0.5*C + 0.5*C = C) -> mathematically zero seam!
+  const seamPad = 0.055;
   const worldGxMin = cx0 - 0.5;
   const worldGxMax = cx1 - 0.5;
   const worldGyMin = cy0 - 0.5;
   const worldGyMax = cy1 - 0.5;
+
+  const meadowData = grassTex.meadow?.data ?? null;
+  const pastureData = grassTex.pasture?.data ?? null;
+  const grassMask = (grassTex.meadow?.size ?? grassTex.pasture?.size ?? 256) - 1;
+  const grassStride = grassTex.meadow?.size ?? grassTex.pasture?.size ?? 256;
 
   for (let py = 0; py < height; py++) {
     const ry = py - anchorY;
@@ -340,17 +351,11 @@ function bakeTerrainChunk(
       addCode(c01, w01);
       addCode(c11, w11);
 
-      const wPlain = Math.max(
-        0,
-        1 - wForest - wHill - wQuarry - wGold - wCoal - wIron - wMountain,
-      );
-
-      // Painterly multi-octave sunlit meadow grass (smooth chartreuse-gold <-> lush emerald transitions)
-      const macroGlade = sampleValueNoise2D(gx + warpX * 0.8, gy + warpY * 0.8, 10.5, 11);
-      const midMeadow = sampleValueNoise2D(gx, gy, 4.2, 47);
-      const turfClump = sampleValueNoise2D(gx, gy, 1.55, 29);
-      const fineTuft = sampleValueNoise2D(gx, gy, 0.36, 73);
-      // Anisotropic vertical grass-blade micro-texture
+      // Multi-octave sunlight & biome fields (deterministic world-space -> 100% seamless across chunk borders)
+      const macroGlade = sampleValueNoise2D(gx + warpX * 0.8, gy + warpY * 0.8, 11.5, 11);
+      const midMeadow = sampleValueNoise2D(gx, gy, 4.6, 47);
+      const turfClump = sampleValueNoise2D(gx, gy, 1.65, 29);
+      const fineTuft = sampleValueNoise2D(gx, gy, 0.38, 73);
       const bladeStreak =
         (microHash(worldPx, Math.floor(worldPy * 0.55)) * 0.65 +
           microHash(worldPx, worldPy) * 0.35 -
@@ -361,33 +366,66 @@ function bakeTerrainChunk(
       const sunRaw = macroGlade * 0.58 + midMeadow * 0.30 + turfClump * 0.12;
       const sunMix = smoothstep((sunRaw - 0.22) / 0.56);
 
-      // 3-stop painterly grass gradient: Deep Emerald -> Lush Pasture -> Sunlit Chartreuse Glade
       let r: number;
       let g: number;
       let b: number;
-      if (sunMix < 0.52) {
-        const t = sunMix / 0.52;
-        r = 76 + (128 - 76) * t;
-        g = 122 + (172 - 122) * t;
-        b = 26 + (33 - 26) * t;
+
+      if (meadowData || pastureData) {
+        // Photorealistic dual-scale world-space grass sampling (zero tiling repetition, zero chunk seams!)
+        const primary = meadowData ?? pastureData!;
+        const secondary = pastureData ?? meadowData!;
+
+        // Primary sunlit summer meadow at 1:1 world pixel scale
+        const u1 = worldPx & grassMask;
+        const v1 = worldPy & grassMask;
+        const p1 = (v1 * grassStride + u1) * 4;
+
+        // Secondary rotated/incommensurate scale from same meadow texture breaks any wallpaper period
+        const u1b = Math.floor(worldPx * 0.61 + worldPy * 0.27 + 41) & grassMask;
+        const v1b = Math.floor(worldPy * 0.61 - worldPx * 0.27 + 97) & grassMask;
+        const p1b = (v1b * grassStride + u1b) * 4;
+
+        let mr = primary[p1] * 0.72 + primary[p1b] * 0.28;
+        let mg = primary[p1 + 1] * 0.72 + primary[p1b + 1] * 0.28;
+        let mb = primary[p1 + 2] * 0.72 + primary[p1b + 2] * 0.28;
+
+        // Lush clover-pasture patches blended organically into the golden-green summer meadow
+        const cloverMask = smoothstep((midMeadow * 0.62 + turfClump * 0.38 - 0.36) / 0.34) * 0.52;
+        if (cloverMask > 0.01) {
+          const u2 = Math.floor(worldPx * 0.87 + 73) & grassMask;
+          const v2 = Math.floor(worldPy * 0.87 + 139) & grassMask;
+          const p2 = (v2 * grassStride + u2) * 4;
+          mr = mr * (1 - cloverMask) + secondary[p2] * cloverMask;
+          mg = mg * (1 - cloverMask) + secondary[p2 + 1] * cloverMask;
+          mb = mb * (1 - cloverMask) + secondary[p2 + 2] * cloverMask;
+        }
+
+        // Warm sunlit summer daylight lift & rolling cloud-sun glades harmonizing with Darbazi sprites
+        const sunLift = 1.04 + (sunMix - 0.42) * 0.44;
+        const warmR = 1.24 + sunMix * 0.14;
+        const warmG = 1.18 + sunMix * 0.08;
+        const warmB = 0.92 + sunMix * 0.06;
+
+        r = mr * sunLift * warmR + (fineTuft - 0.5) * 8;
+        g = mg * sunLift * warmG + (fineTuft - 0.5) * 9;
+        b = mb * sunLift * warmB + (fineTuft - 0.5) * 4;
       } else {
-        const t = (sunMix - 0.52) / 0.48;
-        r = 128 + (194 - 128) * t;
-        g = 172 + (212 - 172) * t;
-        b = 33 + (42 - 33) * t;
-      }
-
-      // Soft organic turf clumps & velvety grass-blade highlights
-      const tuftDelta = (fineTuft - 0.5) * 20 + bladeStreak * 11;
-      r += tuftDelta * 0.92;
-      g += tuftDelta * 1.12;
-      b += tuftDelta * 0.38;
-
-      // Occasional warm golden sunlit grass tips in bright meadow glades
-      if (wPlain > 0.72 && sunMix > 0.62 && grain > 0.93) {
-        r += 22;
-        g += 18;
-        b += 4;
+        // Warm sunlit summer meadow fallback while photorealistic ground textures finish decoding
+        if (sunMix < 0.52) {
+          const t = sunMix / 0.52;
+          r = 86 + (122 - 86) * t;
+          g = 108 + (142 - 108) * t;
+          b = 34 + (44 - 34) * t;
+        } else {
+          const t = (sunMix - 0.52) / 0.48;
+          r = 122 + (156 - 122) * t;
+          g = 142 + (168 - 142) * t;
+          b = 44 + (54 - 44) * t;
+        }
+        const tuftDelta = (fineTuft - 0.5) * 18 + bladeStreak * 10;
+        r += tuftDelta * 0.95;
+        g += tuftDelta * 1.08;
+        b += tuftDelta * 0.42;
       }
 
       // Soft directional canopy shadow cast by nearby forests to the lower-right/south-east
@@ -404,37 +442,37 @@ function bakeTerrainChunk(
           (sampleCode(sx0, sy0 + 1) === 1 ? (1 - sfx) * sfy : 0) +
           (sampleCode(sx0 + 1, sy0 + 1) === 1 ? sfx * sfy : 0);
         if (forestShadow > 0.02) {
-          const shadeAmt = smoothstep(Math.min(1, forestShadow * 1.15)) * 0.34;
-          r *= 1 - shadeAmt * 1.12;
-          g *= 1 - shadeAmt * 0.94;
-          b *= 1 - shadeAmt * 0.85;
+          const shadeAmt = smoothstep(Math.min(1, forestShadow * 1.15)) * 0.32;
+          r *= 1 - shadeAmt * 1.10;
+          g *= 1 - shadeAmt * 0.92;
+          b *= 1 - shadeAmt * 0.84;
         }
       }
 
-      // Mossy woodland floor with dark pine-needle & mossy stone speckles
+      // Mossy woodland floor preserving photorealistic grass & fern texture under shaded canopy
       if (wForest > 0.01) {
         const fEdge = smoothstep(Math.min(1, wForest * 1.25));
         const mossPatch = sampleValueNoise2D(gx, gy, 0.95, 193);
-        const fR = 46 + mossPatch * 34 + (fineTuft - 0.5) * 14 + (grain - 0.5) * 12;
-        const fG = 74 + mossPatch * 42 + (fineTuft - 0.5) * 16 + (grain - 0.5) * 14;
-        const fB = 22 + mossPatch * 14 + (grain - 0.5) * 8;
+        const fR = r * (0.50 + mossPatch * 0.14) + 14 + (grain - 0.5) * 8;
+        const fG = g * (0.58 + mossPatch * 0.16) + 18 + (grain - 0.5) * 10;
+        const fB = b * (0.52 + mossPatch * 0.12) + 8 + (grain - 0.5) * 6;
         r = r * (1 - fEdge) + fR * fEdge;
         g = g * (1 - fEdge) + fG * fEdge;
         b = b * (1 - fEdge) + fB * fEdge;
       }
 
-      // Walkable grassy hills (warm sunlit NW ridge, deeper emerald SE slope)
+      // Walkable sunlit grassy hills (warm sunlit NW ridge, deeper olive-emerald SE slope over real grass)
       if (wHill > 0.01) {
         const hL = sampleCode(x0 - 1, y0) === 2 ? 1 : 0;
         const hR = sampleCode(x0 + 1, y0) === 2 ? 1 : 0;
         const hU = sampleCode(x0, y0 - 1) === 2 ? 1 : 0;
         const hD = sampleCode(x0, y0 + 1) === 2 ? 1 : 0;
-        const slopeLight = (hR + hD - hL - hU) * 0.14 + (macroGlade - 0.5) * 0.22;
-        const hillLift = 1 + slopeLight;
+        const slopeLight = (hR + hD - hL - hU) * 0.15 + (macroGlade - 0.5) * 0.18;
+        const hillLift = 1.04 + slopeLight;
 
-        const hRcol = (138 + turfClump * 28) * hillLift + bladeStreak * 8;
-        const hGcol = (176 + turfClump * 24) * hillLift + bladeStreak * 10;
-        const hBcol = (46 + turfClump * 14) * hillLift + (grain - 0.5) * 8;
+        const hRcol = r * hillLift + 8 * wHill;
+        const hGcol = g * hillLift + 6 * wHill;
+        const hBcol = b * hillLift + 3 * wHill;
         r = r * (1 - wHill) + hRcol * wHill;
         g = g * (1 - wHill) + hGcol * wHill;
         b = b * (1 - wHill) + hBcol * wHill;
@@ -874,7 +912,8 @@ export function collectVisibleTerrainChunks(
   const genConfig = snapshot.parameters.mapGeneration;
   const overrides = overrideMap ?? snapshot.terrainOverrides;
 
-  const worldSig = `${mapW}x${mapH}|${mapSeed}|${regionId ?? ''}|${sectorId ?? ''}|${computeGenSig(genConfig)}`;
+  const grassTex = getPhotorealisticGrassTextures();
+  const worldSig = `${mapW}x${mapH}|${mapSeed}|${regionId ?? ''}|${sectorId ?? ''}|${computeGenSig(genConfig)}|g${grassTex.version}`;
   if (worldSig !== cachedWorldSig) {
     chunkCache.clear();
     cachedWorldSig = worldSig;
@@ -994,6 +1033,7 @@ export function collectVisibleTerrainChunks(
         regionId,
         sectorId,
         cand.chunkSig,
+        grassTex,
       );
       baked++;
       chunkCache.delete(cand.key);
@@ -1047,7 +1087,7 @@ export function drawVisibleTerrainChunks(
   ctx.lineTo(pBottom.sx, pBottom.sy);
   ctx.lineTo(pLeft.sx, pLeft.sy);
   ctx.closePath();
-  ctx.fillStyle = '#7AA932';
+  ctx.fillStyle = '#6F8736';
   ctx.fill();
   ctx.restore();
 

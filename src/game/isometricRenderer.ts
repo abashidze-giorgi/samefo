@@ -33,9 +33,11 @@ import type { FogOfWarManager } from './fogOfWar.ts';
 import { renderFogAndCloudsOverlay } from './fogOfWarRenderer.ts';
 import {
   getBuildingSprite,
+  getForestTreeSprites,
   getPalisadePartSprite,
   getStoneWallPartSprite,
   getUnitSprite,
+  type LoadedForestTreeSprites,
 } from './spriteManager.ts';
 import {
   resolveBuildingSpriteState,
@@ -222,9 +224,9 @@ export interface RenderOptions {
   lineBlueprintPreview?: {
     mode: 'road' | 'wall';
     targetId: string;
-    startTile: { x: number; y: number } | null;
-    endTile?: { x: number; y: number } | null;
-    plan: LineBlueprintPlan | null;
+    waypoints: Array<{ x: number; y: number }>;
+    pinnedPlan: LineBlueprintPlan | null;
+    cursorPreviewPlan: LineBlueprintPlan | null;
     label: string;
   } | null;
   selectedBridgeId?: string | null;
@@ -251,6 +253,7 @@ interface CachedPropStamp {
 
 const PROP_STAMP_ZOOM = 1.5;
 const propStampCache = new Map<string, CachedPropStamp>();
+let cachedForestSpriteVersion = -1;
 let reusableOccupiedMask = new Uint8Array(0);
 
 function getOrBakePropStamp(
@@ -259,8 +262,18 @@ function getOrBakePropStamp(
   gy: number,
   reserveRatio: number,
 ): CachedPropStamp {
+  const isForest = terrain === 'forest';
+  const treeSprites = isForest ? getForestTreeSprites() : null;
+  if (isForest && treeSprites && treeSprites.version !== cachedForestSpriteVersion) {
+    // Evict older procedural/partial forest stamps as photorealistic tree sprites finish loading
+    for (const k of Array.from(propStampCache.keys())) {
+      if (k.startsWith('forest|')) propStampCache.delete(k);
+    }
+    cachedForestSpriteVersion = treeSprites.version;
+  }
+
   const tier =
-    terrain === 'forest'
+    isForest
       ? reserveRatio > 0.66
         ? 2
         : reserveRatio > 0.33
@@ -273,28 +286,31 @@ function getOrBakePropStamp(
             ? 1
             : 0
         : 0;
-  const variantCount = terrain === 'forest' ? 16 : terrain === 'quarry' ? 8 : 4;
+  const variantCount = isForest ? 16 : terrain === 'quarry' ? 8 : 4;
   const variant = ((gx * 73 + gy * 137) & 0x7fffffff) % variantCount;
-  const key = `${terrain}|${variant}|${tier}`;
+  const key = isForest
+    ? `${terrain}|${variant}|${tier}|t${treeSprites?.version ?? 0}`
+    : `${terrain}|${variant}|${tier}`;
   const cached = propStampCache.get(key);
   if (cached) return cached;
 
-  const isForest = terrain === 'forest';
-  const w = isForest ? 176 : 124;
-  const h = isForest ? 156 : 96;
-  const ax = isForest ? 84 : 62;
-  const ay = isForest ? 114 : 62;
+  const w = isForest ? 228 : 124;
+  const h = isForest ? 208 : 96;
+  const ax = isForest ? 114 : 62;
+  const ay = isForest ? 156 : 62;
 
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const sctx = c.getContext('2d')!;
+  sctx.imageSmoothingEnabled = true;
+  sctx.imageSmoothingQuality = 'high';
   const synthGx = variant * 7 + 3;
   const synthGy = variant * 11 + 5;
   const ratioRep = tier === 2 ? 1.0 : tier === 1 ? 0.5 : 0.15;
 
   if (terrain === 'forest') {
-    drawColchianForestCluster(sctx, ax, ay, PROP_STAMP_ZOOM, synthGx, synthGy, ratioRep);
+    drawColchianForestCluster(sctx, ax, ay, PROP_STAMP_ZOOM, synthGx, synthGy, ratioRep, treeSprites ?? undefined);
   } else if (terrain === 'quarry') {
     drawLimestoneQuarry(sctx, ax, ay, PROP_STAMP_ZOOM, synthGx, synthGy, ratioRep);
   } else if (terrain === 'gold_deposit') {
@@ -1233,28 +1249,132 @@ function drawColchianForestCluster(
   gx: number,
   gy: number,
   reserveRatio = 1,
+  treeSprites?: LoadedForestTreeSprites,
 ): void {
   const standingCount = reserveRatio > 0.66 ? 4 : reserveRatio > 0.33 ? 2 : 1;
+  // Back-to-front isometric slots so foreground trees naturally overlap background canopies
   const slots = [
-    { dx: -14, dy: -6, s: 0.96 },
-    { dx: 12, dy: -5, s: 1.02 },
+    { dx: -15, dy: -8, s: 0.96 },
+    { dx: 13, dy: -6, s: 1.02 },
     { dx: -4, dy: 2, s: 1.12 },
-    { dx: 9, dy: 5, s: 0.86 },
+    { dx: 10, dy: 6, s: 0.88 },
   ];
 
-  // Draw small cut timber stumps for harvested slots
+  // Draw realistic cut timber stumps for harvested slots
   for (let i = standingCount; i < 4; i++) {
     const slot = slots[i];
     const jx = (tileSeed(gx, gy, i * 3 + 1) - 0.5) * 6;
     const jy = (tileSeed(gx, gy, i * 3 + 2) - 0.5) * 4;
     const tx = cx + (slot.dx + jx) * z;
     const ty = cy + (slot.dy + jy) * z;
-    ctx.fillStyle = '#4B3420';
-    ctx.fillRect(tx - 2.3 * z, ty - 2.2 * z, 4.6 * z, 3.2 * z);
-    ctx.fillStyle = '#C6A372';
+
+    // Subtle ground contact shadow around stump
+    ctx.fillStyle = 'rgba(18, 24, 10, 0.34)';
     ctx.beginPath();
-    ctx.ellipse(tx, ty - 2.1 * z, 2.3 * z, 1.1 * z, 0, 0, Math.PI * 2);
+    ctx.ellipse(tx + 2.2 * z, ty + 0.8 * z, 4.6 * z, 2.0 * z, 0.1, 0, Math.PI * 2);
     ctx.fill();
+
+    // Bark body
+    ctx.fillStyle = '#4B3420';
+    ctx.beginPath();
+    ctx.moveTo(tx - 3.0 * z, ty + 1.1 * z);
+    ctx.lineTo(tx - 2.3 * z, ty - 2.6 * z);
+    ctx.lineTo(tx + 2.3 * z, ty - 2.6 * z);
+    ctx.lineTo(tx + 3.2 * z, ty + 1.1 * z);
+    ctx.closePath();
+    ctx.fill();
+
+    // Fresh pale sapwood cut top & inner heartwood ring
+    ctx.fillStyle = '#D2B07E';
+    ctx.beginPath();
+    ctx.ellipse(tx, ty - 2.5 * z, 2.4 * z, 1.15 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#A9824F';
+    ctx.beginPath();
+    ctx.ellipse(tx, ty - 2.5 * z, 1.3 * z, 0.58 * z, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const anyPhotoSprite = Boolean(
+    treeSprites && (treeSprites.oak || treeSprites.beech || treeSprites.spruce || treeSprites.grove),
+  );
+
+  if (anyPhotoSprite && treeSprites) {
+    // 1st pass: soft layered directional ground shadows underneath the whole woodland cluster
+    for (let i = 0; i < standingCount; i++) {
+      const slot = slots[i];
+      const jx = (tileSeed(gx, gy, i * 5 + 1) - 0.5) * 7;
+      const jy = (tileSeed(gx, gy, i * 5 + 2) - 0.5) * 4.5;
+      const tx = cx + (slot.dx + jx) * z;
+      const ty = cy + (slot.dy + jy) * z;
+      const scale = slot.s * (0.88 + tileSeed(gx, gy, i * 5 + 3) * 0.24);
+      const isGroveSlot = i === 3 && tileSeed(gx, gy, i * 7 + 41) < 0.45;
+      const radX = (isGroveSlot ? 12 : 18) * z * scale;
+      const radY = (isGroveSlot ? 5.2 : 7.6) * z * scale;
+
+      ctx.fillStyle = 'rgba(15, 24, 9, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(tx + 10.5 * z * scale, ty + 3.4 * z * scale, radX * 1.24, radY * 1.22, 0.16, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(12, 20, 7, 0.30)';
+      ctx.beginPath();
+      ctx.ellipse(tx + 7.2 * z * scale, ty + 2.2 * z * scale, radX * 0.88, radY * 0.84, 0.16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2nd pass: photorealistic mixed Georgian forest trees (Colchian oak, highland beech, Caucasian spruce, grove)
+    for (let i = 0; i < standingCount; i++) {
+      const slot = slots[i];
+      const jx = (tileSeed(gx, gy, i * 5 + 1) - 0.5) * 7;
+      const jy = (tileSeed(gx, gy, i * 5 + 2) - 0.5) * 4.5;
+      const tx = cx + (slot.dx + jx) * z;
+      const ty = cy + (slot.dy + jy) * z;
+      const scale = slot.s * (0.88 + tileSeed(gx, gy, i * 5 + 3) * 0.24);
+      const speciesRoll = tileSeed(gx, gy, i * 7 + 41);
+      const flipX = tileSeed(gx, gy, i * 11 + 19) > 0.5;
+
+      const wanted: 'oak' | 'beech' | 'spruce' | 'grove' =
+        i === 3 && speciesRoll < 0.45
+          ? 'grove'
+          : speciesRoll > 0.68
+            ? 'spruce'
+            : speciesRoll > 0.32
+              ? 'oak'
+              : 'beech';
+
+      const sprite =
+        treeSprites[wanted] ??
+        treeSprites.oak ??
+        treeSprites.beech ??
+        treeSprites.spruce ??
+        treeSprites.grove;
+      if (!sprite) continue;
+
+      const baseTargetH =
+        wanted === 'spruce'
+          ? 68
+          : wanted === 'beech'
+            ? 64
+            : wanted === 'oak'
+              ? 60
+              : 46;
+      const targetH = baseTargetH * z * scale;
+      const aspect = sprite.width / Math.max(1, sprite.height);
+      const targetW = targetH * aspect;
+      const drawY = ty - targetH * 0.94;
+
+      ctx.save();
+      if (flipX) {
+        ctx.translate(tx, drawY);
+        ctx.scale(-1, 1);
+        ctx.drawImage(sprite.canvas, -targetW * 0.5, 0, targetW, targetH);
+      } else {
+        ctx.drawImage(sprite.canvas, tx - targetW * 0.5, drawY, targetW, targetH);
+      }
+      ctx.restore();
+    }
+    return;
   }
 
   for (let i = 0; i < standingCount; i++) {
@@ -4501,6 +4621,12 @@ function drawProceduralCannon(
   ctx.restore();
 }
 
+const WAYPOINT_LABELS = ['ა', 'ბ', 'ც', 'დ', 'ე', 'ვ', 'ზ', 'თ', 'ი', 'კ', 'ლ', 'მ'];
+
+function getWaypointLabel(index: number): string {
+  return WAYPOINT_LABELS[index] ?? String(index + 1);
+}
+
 function renderLineBlueprint(
   ctx: CanvasRenderingContext2D,
   camera: CameraState,
@@ -4512,9 +4638,9 @@ function renderLineBlueprint(
   preview: {
     mode: 'road' | 'wall';
     targetId: string;
-    startTile: { x: number; y: number } | null;
-    endTile?: { x: number; y: number } | null;
-    plan: LineBlueprintPlan | null;
+    waypoints: Array<{ x: number; y: number }>;
+    pinnedPlan: LineBlueprintPlan | null;
+    cursorPreviewPlan: LineBlueprintPlan | null;
     label: string;
   },
 ): void {
@@ -4526,7 +4652,7 @@ function renderLineBlueprint(
     gy: number,
     fill: string,
     stroke: string,
-    glyph?: '✓' | '✕' | 'A' | 'B',
+    glyph?: string,
     hatched?: boolean,
   ) => {
     const p = gridToScreen(gx, gy, camera, width, height);
@@ -4567,101 +4693,23 @@ function renderLineBlueprint(
       ctx.fillStyle =
         glyph === '✕'
           ? '#FEE2E2'
-          : glyph === 'A' || glyph === 'B'
-            ? '#FEF3C7'
-            : '#DCFCE7';
+          : glyph === '✓'
+            ? '#DCFCE7'
+            : '#FEF3C7';
       ctx.fillText(glyph, p.sx, p.sy);
     }
     ctx.restore();
   };
 
-  // Phase 1: waiting for Start tile (1st click)
-  if (!preview.startTile) {
-    if (hoverTile) {
-      const pulse = 0.28 + Math.sin(nowSec * 6) * 0.08;
-      drawDiamond(
-        hoverTile.x,
-        hoverTile.y,
-        `rgba(245, 198, 72, ${pulse.toFixed(2)})`,
-        '#F5C648',
-        'A',
-      );
-    }
-    return;
-  }
-
-  // Phase 2: Start tile pinned -> render A* path with GREEN affordable prefix & RED unaffordable tail
-  const plan = preview.plan;
-  if (!plan || plan.tiles.length === 0) {
-    drawDiamond(
-      preview.startTile.x,
-      preview.startTile.y,
-      'rgba(239, 68, 68, 0.35)',
-      '#EF4444',
-      '✕',
-      true,
-    );
-    return;
-  }
-
-  for (const step of plan.tiles) {
-    if (step.alreadySatisfied) {
-      drawDiamond(
-        step.x,
-        step.y,
-        'rgba(148, 163, 184, 0.22)',
-        'rgba(203, 213, 225, 0.65)',
-      );
-    } else if (step.affordable) {
-      drawDiamond(
-        step.x,
-        step.y,
-        preview.mode === 'wall'
-          ? 'rgba(34, 197, 94, 0.42)'
-          : 'rgba(34, 197, 94, 0.34)',
-        '#4ADE80',
-        '✓',
-      );
-    } else {
-      drawDiamond(
-        step.x,
-        step.y,
-        'rgba(239, 68, 68, 0.38)',
-        '#F87171',
-        '✕',
-        true,
-      );
-    }
-  }
-
-  // Connecting tactical dashed centerline along A* path
-  if (plan.tiles.length >= 2) {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
-    ctx.lineWidth = Math.max(1.5, 2.2 * z);
-    ctx.setLineDash([6 * z, 4 * z]);
-    ctx.lineDashOffset = -nowSec * 18 * z;
-    ctx.beginPath();
-    plan.tiles.forEach((pt, idx) => {
-      const sp = gridToScreen(pt.x, pt.y, camera, width, height);
-      if (idx === 0) ctx.moveTo(sp.sx, sp.sy);
-      else ctx.lineTo(sp.sx, sp.sy);
-    });
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Emphasize Start (A) and End (B) pins
-  const startPt = plan.tiles[0];
-  const endPt = plan.tiles[plan.tiles.length - 1];
-  const drawPin = (gx: number, gy: number, letter: string, bg: string) => {
+  const drawPin = (gx: number, gy: number, letter: string, bg: string, alpha = 1) => {
     const p = gridToScreen(gx, gy, camera, width, height);
     ctx.save();
+    ctx.globalAlpha = alpha;
     ctx.fillStyle = bg;
     ctx.strokeStyle = '#181410';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.arc(p.sx, p.sy - halfH * 0.75, Math.max(8, 9 * z), 0, Math.PI * 2);
+    ctx.arc(p.sx, p.sy - halfH * 0.75, Math.max(8, 9.2 * z), 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#181410';
@@ -4671,13 +4719,157 @@ function renderLineBlueprint(
     ctx.fillText(letter, p.sx, p.sy - halfH * 0.75 + 0.5);
     ctx.restore();
   };
-  drawPin(startPt.x, startPt.y, 'A', '#F5C648');
-  if (preview.endTile || endPt.x !== startPt.x || endPt.y !== startPt.y) {
-    drawPin(
-      endPt.x,
-      endPt.y,
-      'B',
-      preview.endTile ? (endPt.affordable ? '#22C55E' : '#EF4444') : endPt.affordable ? '#86EFAC' : '#FCA5A5',
-    );
+
+  // Phase 1: waiting for Start tile (ა)
+  if (preview.waypoints.length === 0) {
+    if (hoverTile) {
+      const pulse = 0.28 + Math.sin(nowSec * 6) * 0.08;
+      drawDiamond(
+        hoverTile.x,
+        hoverTile.y,
+        `rgba(245, 198, 72, ${pulse.toFixed(2)})`,
+        '#F5C648',
+        'ა',
+      );
+    }
+    return;
+  }
+
+  const pinnedPlan = preview.pinnedPlan;
+  const cursorPlan = preview.cursorPreviewPlan;
+
+  if ((!pinnedPlan || pinnedPlan.tiles.length === 0) && (!cursorPlan || cursorPlan.tiles.length === 0)) {
+    const p0 = preview.waypoints[0];
+    drawDiamond(p0.x, p0.y, 'rgba(239, 68, 68, 0.35)', '#EF4444', '✕', true);
+    return;
+  }
+
+  // Track pinned tile keys so the live cursor tail renders cleanly without double-darkening pinned tiles
+  const pinnedKeys = new Set<string>();
+  if (pinnedPlan) {
+    for (const step of pinnedPlan.tiles) {
+      pinnedKeys.add(`${step.x},${step.y}`);
+    }
+  }
+
+  // 1) Softer live preview tail from last pinned waypoint -> cursor (not built until clicked!)
+  if (cursorPlan && cursorPlan.tiles.length > 0) {
+    for (const step of cursorPlan.tiles) {
+      if (pinnedKeys.has(`${step.x},${step.y}`)) continue;
+      if (step.alreadySatisfied) {
+        drawDiamond(
+          step.x,
+          step.y,
+          'rgba(148, 163, 184, 0.14)',
+          'rgba(203, 213, 225, 0.42)',
+        );
+      } else if (step.affordable) {
+        drawDiamond(
+          step.x,
+          step.y,
+          'rgba(74, 222, 128, 0.19)',
+          'rgba(134, 239, 172, 0.65)',
+        );
+      } else {
+        drawDiamond(
+          step.x,
+          step.y,
+          'rgba(248, 113, 113, 0.20)',
+          'rgba(252, 165, 165, 0.68)',
+          undefined,
+          true,
+        );
+      }
+    }
+
+    if (cursorPlan.tiles.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.42)';
+      ctx.lineWidth = Math.max(1.2, 1.7 * z);
+      ctx.setLineDash([4 * z, 5 * z]);
+      ctx.lineDashOffset = -nowSec * 14 * z;
+      ctx.beginPath();
+      cursorPlan.tiles.forEach((pt, idx) => {
+        const sp = gridToScreen(pt.x, pt.y, camera, width, height);
+        if (idx === 0) ctx.moveTo(sp.sx, sp.sy);
+        else ctx.lineTo(sp.sx, sp.sy);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 2) Crisp pinned segments (ა -> ბ -> ც -> დ ...) that WILL be built on Confirm
+  if (pinnedPlan && pinnedPlan.tiles.length > 0) {
+    for (const step of pinnedPlan.tiles) {
+      if (step.alreadySatisfied) {
+        drawDiamond(
+          step.x,
+          step.y,
+          'rgba(148, 163, 184, 0.24)',
+          'rgba(203, 213, 225, 0.70)',
+        );
+      } else if (step.affordable) {
+        drawDiamond(
+          step.x,
+          step.y,
+          preview.mode === 'wall'
+            ? 'rgba(34, 197, 94, 0.44)'
+            : 'rgba(34, 197, 94, 0.36)',
+          '#4ADE80',
+          '✓',
+        );
+      } else {
+        drawDiamond(
+          step.x,
+          step.y,
+          'rgba(239, 68, 68, 0.40)',
+          '#F87171',
+          '✕',
+          true,
+        );
+      }
+    }
+
+    if (pinnedPlan.tiles.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.90)';
+      ctx.lineWidth = Math.max(1.6, 2.3 * z);
+      ctx.setLineDash([6 * z, 4 * z]);
+      ctx.lineDashOffset = -nowSec * 18 * z;
+      ctx.beginPath();
+      pinnedPlan.tiles.forEach((pt, idx) => {
+        const sp = gridToScreen(pt.x, pt.y, camera, width, height);
+        if (idx === 0) ctx.moveTo(sp.sx, sp.sy);
+        else ctx.lineTo(sp.sx, sp.sy);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 3) Draw numbered Georgian badges (ა, ბ, ც, დ...) for all pinned waypoints + translucent next-point badge on cursor
+  const pinVertices =
+    pinnedPlan?.resolvedWaypoints && pinnedPlan.resolvedWaypoints.length > 0
+      ? pinnedPlan.resolvedWaypoints
+      : preview.waypoints;
+
+  pinVertices.forEach((wp, idx) => {
+    const bg = idx === 0 ? '#F5C648' : '#22C55E';
+    drawPin(wp.x, wp.y, getWaypointLabel(idx), bg, 1);
+  });
+
+  if (cursorPlan && cursorPlan.tiles.length > 0) {
+    const cursorEnd = cursorPlan.tiles[cursorPlan.tiles.length - 1];
+    const lastPinned = pinVertices[pinVertices.length - 1];
+    if (!lastPinned || cursorEnd.x !== lastPinned.x || cursorEnd.y !== lastPinned.y) {
+      drawPin(
+        cursorEnd.x,
+        cursorEnd.y,
+        getWaypointLabel(pinVertices.length),
+        cursorEnd.affordable ? '#86EFAC' : '#FCA5A5',
+        0.78,
+      );
+    }
   }
 }

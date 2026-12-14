@@ -48,11 +48,47 @@ export interface ProcessedPalisadePart {
   height: number;
 }
 
+export interface GrassTexturePixels {
+  data: Uint8ClampedArray;
+  size: number;
+}
+
+export interface LoadedGrassTextures {
+  version: number;
+  meadow: GrassTexturePixels | null;
+  pasture: GrassTexturePixels | null;
+}
+
+export type ForestTreeSpecies = 'oak' | 'beech' | 'spruce' | 'grove';
+
+export interface LoadedForestTreeSprites {
+  version: number;
+  oak: ProcessedPalisadePart | null;
+  beech: ProcessedPalisadePart | null;
+  spruce: ProcessedPalisadePart | null;
+  grove: ProcessedPalisadePart | null;
+}
+
 const spriteCache = new Map<string, ProcessedSprite>();
 const palisadePartCache = new Map<string, ProcessedPalisadePart>();
 const stoneWallPartCache = new Map<string, ProcessedPalisadePart>();
 const unitSpriteCache = new Map<string, ProcessedUnitSprite>();
 const loadingUrls = new Set<string>();
+
+const GRASS_TEX_SIZE = 256;
+const grassTexturesState: LoadedGrassTextures = {
+  version: 0,
+  meadow: null,
+  pasture: null,
+};
+
+const forestTreeSpritesState: LoadedForestTreeSprites = {
+  version: 0,
+  oak: null,
+  beech: null,
+  spruce: null,
+  grove: null,
+};
 
 /**
  * Loads a principality's building sprite for the requested state asynchronously,
@@ -201,6 +237,131 @@ export function getStoneWallPartSprite(
     triggerWallPartLoad('stone_wall', p, '28', stoneWallPartCache);
   }
   return null;
+}
+
+function triggerGrassTextureLoad(slot: 'meadow' | 'pasture', elementId: string): void {
+  const cacheKey = `grass_tex|v1|${slot}`;
+  if (grassTexturesState[slot] || loadingUrls.has(cacheKey)) return;
+  loadingUrls.add(cacheKey);
+
+  const cleanUrl = `/assets/sprites/adjara/resources/${elementId}/active/sprite.jpg`;
+  const versionedUrl = `${cleanUrl}?v=1`;
+
+  void (async () => {
+    const localUrl = await readLocalAssetUrl(cleanUrl, 'image').catch(() => null);
+    const candidates = [localUrl ?? versionedUrl, toGitHubRawAssetUrl(cleanUrl)].filter(
+      (u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx,
+    );
+    try {
+      let decoded: DecodableSpriteSource | null = null;
+      for (const candidate of candidates) {
+        decoded = await decodeSpriteSourceOffThread(candidate);
+        if (decoded) break;
+      }
+      if (!decoded) return;
+      try {
+        const work = document.createElement('canvas');
+        work.width = GRASS_TEX_SIZE;
+        work.height = GRASS_TEX_SIZE;
+        const ctx = work.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(decoded, 0, 0, GRASS_TEX_SIZE, GRASS_TEX_SIZE);
+        const imgData = ctx.getImageData(0, 0, GRASS_TEX_SIZE, GRASS_TEX_SIZE);
+        grassTexturesState[slot] = {
+          data: imgData.data,
+          size: GRASS_TEX_SIZE,
+        };
+        grassTexturesState.version++;
+      } finally {
+        closeIfBitmap(decoded);
+      }
+    } finally {
+      if (localUrl && localUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(localUrl);
+        } catch {
+          // ignore
+        }
+      }
+      loadingUrls.delete(cacheKey);
+    }
+  })();
+}
+
+/**
+ * Returns cached photorealistic summer meadow & clover pasture ground textures (256x256 pixel arrays)
+ * loaded via local cache + GitHub Raw CDN. Increments `version` whenever a texture finishes decoding.
+ */
+export function getPhotorealisticGrassTextures(): LoadedGrassTextures {
+  if (!grassTexturesState.meadow) {
+    triggerGrassTextureLoad('meadow', 'grass_meadow');
+  }
+  if (!grassTexturesState.pasture) {
+    triggerGrassTextureLoad('pasture', 'grass_pasture');
+  }
+  return grassTexturesState;
+}
+
+function triggerForestTreeLoad(species: ForestTreeSpecies, elementId: string): void {
+  const cacheKey = `forest_tree|v1|${species}`;
+  if (forestTreeSpritesState[species] || loadingUrls.has(cacheKey)) return;
+  loadingUrls.add(cacheKey);
+
+  const cleanUrl = `/assets/sprites/adjara/resources/${elementId}/active/sprite.jpg`;
+  const versionedUrl = `${cleanUrl}?v=1`;
+
+  void (async () => {
+    const localUrl = await readLocalAssetUrl(cleanUrl, 'image').catch(() => null);
+    const candidates = [localUrl ?? versionedUrl, toGitHubRawAssetUrl(cleanUrl)].filter(
+      (u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx,
+    );
+    try {
+      let decoded: DecodableSpriteSource | null = null;
+      for (const candidate of candidates) {
+        decoded = await decodeSpriteSourceOffThread(candidate);
+        if (decoded) break;
+      }
+      if (!decoded) return;
+      try {
+        const processed = keyWhiteBackgroundAndTrim(decoded, 320, true, true);
+        forestTreeSpritesState[species] = processed;
+        forestTreeSpritesState.version++;
+      } catch {
+        const fallback = drawFallbackCanvas(decoded);
+        forestTreeSpritesState[species] = {
+          canvas: fallback,
+          width: fallback.width,
+          height: fallback.height,
+        };
+        forestTreeSpritesState.version++;
+      } finally {
+        closeIfBitmap(decoded);
+      }
+    } finally {
+      if (localUrl && localUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(localUrl);
+        } catch {
+          // ignore
+        }
+      }
+      loadingUrls.delete(cacheKey);
+    }
+  })();
+}
+
+/**
+ * Returns cached alpha-keyed photorealistic Georgian forest tree sprites (oak, beech, spruce, grove)
+ * loaded via local cache + GitHub Raw CDN. Increments `version` as sprites become ready.
+ */
+export function getForestTreeSprites(): LoadedForestTreeSprites {
+  if (!forestTreeSpritesState.oak) triggerForestTreeLoad('oak', 'tree_oak');
+  if (!forestTreeSpritesState.beech) triggerForestTreeLoad('beech', 'tree_beech');
+  if (!forestTreeSpritesState.spruce) triggerForestTreeLoad('spruce', 'tree_spruce');
+  if (!forestTreeSpritesState.grove) triggerForestTreeLoad('grove', 'tree_grove');
+  return forestTreeSpritesState;
 }
 
 /**
@@ -607,6 +768,7 @@ function keyWhiteBackgroundAndTrim(
   img: DecodableSpriteSource,
   maxDim: number,
   keyInteriorWhite: boolean,
+  foliageDefringe = false,
 ): { canvas: HTMLCanvasElement; width: number; height: number } {
   const dims = getSpriteSourceDimensions(img);
   const srcW = dims.w || 512;
@@ -782,7 +944,26 @@ function keyWhiteBackgroundAndTrim(
         const b = data[p + 2];
         const lum = (r + g + b) / 3;
         const sat = Math.max(r, g, b) - Math.min(r, g, b);
-        if (lum > 195 && sat < 36) {
+        if (foliageDefringe) {
+          // Foliage anti-alias defringe: strip white-sky halos around fine oak/beech/spruce leaves & needles
+          if (lum > 188 && sat < 48) {
+            const fade = Math.max(0, Math.min(1, (226 - lum) / 42));
+            data[p + 3] = Math.round(data[p + 3] * fade * 0.48);
+            data[p] = Math.round(r * 0.52);
+            data[p + 1] = Math.round(g * 0.62);
+            data[p + 2] = Math.round(b * 0.44);
+          } else if (lum > 152 && sat < 42) {
+            data[p + 3] = Math.round(data[p + 3] * 0.72);
+            data[p] = Math.round(r * 0.68);
+            data[p + 1] = Math.round(g * 0.76);
+            data[p + 2] = Math.round(b * 0.58);
+          } else if (bgNeighbors >= 2 && lum > 135) {
+            data[p + 3] = Math.round(data[p + 3] * 0.80);
+            data[p] = Math.round(r * 0.82);
+            data[p + 1] = Math.round(g * 0.86);
+            data[p + 2] = Math.round(b * 0.74);
+          }
+        } else if (lum > 195 && sat < 36) {
           const fade = Math.max(0, Math.min(1, (242 - lum) / 48));
           data[p + 3] = Math.round(data[p + 3] * fade * 0.65);
           data[p] = Math.round(r * 0.72);
@@ -791,6 +972,27 @@ function keyWhiteBackgroundAndTrim(
         } else if (bgNeighbors >= 2 && lum > 175) {
           data[p + 3] = Math.round(data[p + 3] * 0.78);
         }
+      }
+    }
+  }
+
+  // Extra 1-pass interior bright-sky speck cleanup for dense tree canopies
+  if (foliageDefringe) {
+    for (let i = 0; i < total; i++) {
+      if (isBg[i]) continue;
+      const p = i * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const lum = (r + g + b) / 3;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      if (lum >= 208 && sat <= 28) {
+        data[p + 3] = 0;
+      } else if (lum >= 186 && sat <= 24) {
+        data[p + 3] = Math.round(data[p + 3] * 0.35);
+        data[p] = Math.round(r * 0.55);
+        data[p + 1] = Math.round(g * 0.65);
+        data[p + 2] = Math.round(b * 0.45);
       }
     }
   }

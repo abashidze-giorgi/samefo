@@ -38,6 +38,8 @@ export interface LineBlueprintPlan {
   start: { x: number; y: number };
   end: { x: number; y: number };
   resolvedEnd: { x: number; y: number };
+  /** Ordered resolved vertices for multi-waypoint (A -> B -> C -> D...) lines */
+  resolvedWaypoints?: Array<{ x: number; y: number }>;
   tiles: LineBlueprintTile[];
   affordableTiles: Array<{ x: number; y: number }>;
   unaffordableTiles: Array<{ x: number; y: number }>;
@@ -495,6 +497,10 @@ export function planLineBlueprint(args: {
     start: { x: sx, y: sy },
     end: { x: ex, y: ey },
     resolvedEnd: lastTile,
+    resolvedWaypoints: [
+      { x: sx, y: sy },
+      ...(lastTile.x !== sx || lastTile.y !== sy ? [lastTile] : []),
+    ],
     tiles,
     affordableTiles,
     unaffordableTiles,
@@ -502,6 +508,218 @@ export function planLineBlueprint(args: {
     totalCost: runningTotalCost,
     missingForAll,
     reroutedAroundObstacle,
+    error: null,
+  };
+}
+
+/**
+ * Multi-waypoint (A -> B -> C -> D ...) obstacle-avoiding line blueprint planner
+ * for Roads and Fortification Walls. Chains consecutive A* segments from each
+ * resolved vertex to the next, deduplicates shared/crossing tiles, and computes
+ * one unified cumulative wallet affordability pass across the entire chain.
+ */
+export function planMultiSegmentLineBlueprint(args: {
+  kind: 'road' | 'wall';
+  targetId: string;
+  waypoints: Array<{ x: number; y: number }>;
+  wallet: ResourceBundle;
+  mapWidth: number;
+  mapHeight: number;
+  terrainOverrides: Record<string, TerrainType>;
+  entities: Record<string, EntityInstance>;
+  roadBuilds?: RoadBuildOrder[];
+  params: GameParameters;
+  mapSeed?: number;
+  regionId?: GlobalRegionId;
+  sectorId?: string;
+  maxTiles?: number;
+}): LineBlueprintPlan {
+  const {
+    kind,
+    targetId,
+    waypoints,
+    wallet,
+    mapWidth,
+    mapHeight,
+    terrainOverrides,
+    entities,
+    roadBuilds = [],
+    params,
+    mapSeed,
+    regionId,
+    sectorId,
+  } = args;
+
+  const maxTotalTiles = Math.max(20, Math.min(360, args.maxTiles ?? 260));
+
+  if (waypoints.length === 0) {
+    return {
+      kind,
+      targetId,
+      start: { x: 0, y: 0 },
+      end: { x: 0, y: 0 },
+      resolvedEnd: { x: 0, y: 0 },
+      resolvedWaypoints: [],
+      tiles: [],
+      affordableTiles: [],
+      unaffordableTiles: [],
+      affordableCost: createEmptyResources(),
+      totalCost: createEmptyResources(),
+      missingForAll: createEmptyResources(),
+      reroutedAroundObstacle: false,
+      error: null,
+    };
+  }
+
+  if (waypoints.length === 1) {
+    const p0 = waypoints[0];
+    const single = planLineBlueprint({
+      kind,
+      targetId,
+      startX: p0.x,
+      startY: p0.y,
+      endX: p0.x,
+      endY: p0.y,
+      wallet,
+      mapWidth,
+      mapHeight,
+      terrainOverrides,
+      entities,
+      roadBuilds,
+      params,
+      mapSeed,
+      regionId,
+      sectorId,
+      maxTiles: maxTotalTiles,
+    });
+    return {
+      ...single,
+      resolvedWaypoints: single.tiles.length > 0 ? [single.tiles[0]] : [p0],
+    };
+  }
+
+  // Chain consecutive A* segments from each resolved waypoint to the next
+  const combinedTiles: Array<{ x: number; y: number; alreadySatisfied: boolean; unitCost: ResourceBundle }> = [];
+  const seenKeys = new Set<string>();
+  const resolvedWaypoints: Array<{ x: number; y: number }> = [];
+  let anyRerouted = false;
+  let currentStart = waypoints[0];
+
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const nextTarget = waypoints[i + 1];
+    const seg = planLineBlueprint({
+      kind,
+      targetId,
+      startX: currentStart.x,
+      startY: currentStart.y,
+      endX: nextTarget.x,
+      endY: nextTarget.y,
+      wallet,
+      mapWidth,
+      mapHeight,
+      terrainOverrides,
+      entities,
+      roadBuilds,
+      params,
+      mapSeed,
+      regionId,
+      sectorId,
+      maxTiles: 160,
+    });
+
+    if (seg.error && i === 0) {
+      return {
+        ...seg,
+        resolvedWaypoints: [waypoints[0]],
+      };
+    }
+    if (seg.tiles.length === 0) {
+      continue;
+    }
+
+    if (i === 0) {
+      resolvedWaypoints.push({ x: seg.tiles[0].x, y: seg.tiles[0].y });
+    }
+    resolvedWaypoints.push({ x: seg.resolvedEnd.x, y: seg.resolvedEnd.y });
+    if (seg.reroutedAroundObstacle) anyRerouted = true;
+
+    for (const t of seg.tiles) {
+      if (combinedTiles.length >= maxTotalTiles) break;
+      const k = tileKey(t.x, t.y);
+      if (seenKeys.has(k)) continue;
+      seenKeys.add(k);
+      combinedTiles.push({
+        x: t.x,
+        y: t.y,
+        alreadySatisfied: t.alreadySatisfied,
+        unitCost: t.unitCost,
+      });
+    }
+
+    currentStart = seg.resolvedEnd;
+    if (combinedTiles.length >= maxTotalTiles) break;
+  }
+
+  // Unified cumulative affordability pass from Waypoint A through final Waypoint
+  let remainingWallet: ResourceBundle = { ...wallet };
+  let runningTotalCost = createEmptyResources();
+  let affordableCost = createEmptyResources();
+  let stillAffording = true;
+
+  const tiles: LineBlueprintTile[] = [];
+  const affordableTiles: Array<{ x: number; y: number }> = [];
+  const unaffordableTiles: Array<{ x: number; y: number }> = [];
+
+  for (const pt of combinedTiles) {
+    runningTotalCost = addResources(runningTotalCost, pt.unitCost);
+    let affordable = false;
+    if (pt.alreadySatisfied) {
+      affordable = stillAffording;
+    } else if (stillAffording && canAfford(remainingWallet, pt.unitCost)) {
+      remainingWallet = subtractResources(remainingWallet, pt.unitCost);
+      affordableCost = addResources(affordableCost, pt.unitCost);
+      affordable = true;
+      affordableTiles.push({ x: pt.x, y: pt.y });
+    } else {
+      stillAffording = false;
+      affordable = false;
+      unaffordableTiles.push({ x: pt.x, y: pt.y });
+    }
+
+    tiles.push({
+      x: pt.x,
+      y: pt.y,
+      affordable,
+      alreadySatisfied: pt.alreadySatisfied,
+      unitCost: pt.unitCost,
+      cumulativeCost: { ...runningTotalCost },
+    });
+  }
+
+  const missingForAll = createEmptyResources();
+  for (const rid of RESOURCE_IDS) {
+    const need = runningTotalCost[rid] ?? 0;
+    const have = wallet[rid] ?? 0;
+    missingForAll[rid] = Math.max(0, Math.ceil(need - have));
+  }
+
+  const first = tiles[0] ?? waypoints[0];
+  const last = tiles[tiles.length - 1] ?? waypoints[waypoints.length - 1];
+
+  return {
+    kind,
+    targetId,
+    start: { x: first.x, y: first.y },
+    end: waypoints[waypoints.length - 1],
+    resolvedEnd: { x: last.x, y: last.y },
+    resolvedWaypoints,
+    tiles,
+    affordableTiles,
+    unaffordableTiles,
+    affordableCost,
+    totalCost: runningTotalCost,
+    missingForAll,
+    reroutedAroundObstacle: anyRerouted,
     error: null,
   };
 }
