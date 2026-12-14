@@ -34,7 +34,7 @@ interface PersistedFogPayload {
 }
 
 const FOW_STORAGE_PREFIX = 'feodalebi_fow_v1:';
-const SAVE_DEBOUNCE_MS = 2200;
+const SAVE_DEBOUNCE_MS = 12000;
 
 /** Precomputed circular disk offsets (dx, dy pairs) per integer radius*2 key */
 const diskOffsetCache = new Map<number, Int16Array>();
@@ -231,6 +231,23 @@ export class FogOfWarManager {
 
   public isTileExplored(gx: number, gy: number): boolean {
     return this.getTileState(gx, gy) >= 1;
+  }
+
+  /** Fast check used by terrain baker to skip baking 16x16 chunks that are 100% unexplored pure black */
+  public isRectAnyExplored(x0: number, y0: number, x1: number, y1: number): boolean {
+    const sx = Math.max(0, x0);
+    const sy = Math.max(0, y0);
+    const ex = Math.min(this.mapW, x1);
+    const ey = Math.min(this.mapH, y1);
+    const grid = this.grid;
+    const w = this.mapW;
+    for (let y = sy; y < ey; y++) {
+      const row = y * w;
+      for (let x = sx; x < ex; x++) {
+        if (grid[row + x] > 0) return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -609,7 +626,12 @@ export class FogOfWarManager {
     if (this.saveTimer !== null) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.flushPersist();
+      const win = typeof window !== 'undefined' ? (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }) : null;
+      if (win && typeof win.requestIdleCallback === 'function') {
+        win.requestIdleCallback(() => this.flushPersist(), { timeout: 2500 });
+      } else {
+        this.flushPersist();
+      }
     }, SAVE_DEBOUNCE_MS);
   }
 

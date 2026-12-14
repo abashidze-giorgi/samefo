@@ -15,6 +15,10 @@ import {
 } from '../game/isometricRenderer.ts';
 import { FogOfWarManager } from '../game/fogOfWar.ts';
 import { renderMinimapFogOverlay } from '../game/fogOfWarRenderer.ts';
+import {
+  WebGL2FogRenderer,
+  WebGL2TerrainRenderer,
+} from '../game/webgl2WorldRenderer.ts';
 import { pickFarmAtWheatGrid } from '../game/farmWheatField.ts';
 import {
   getBuildingFootprint,
@@ -52,6 +56,8 @@ import {
 
 interface IsometricMapCanvasProps {
   snapshot: WorldSnapshot;
+  /** Optional live snapshot ref updated at full server tick rate so 120+ FPS rendering bypasses React HUD throttling */
+  liveSnapshotRef?: React.MutableRefObject<WorldSnapshot>;
   currentUid: string;
   selectedIds: Set<string>;
   onSelectEntities: (ids: string[], additive?: boolean) => void;
@@ -96,6 +102,7 @@ interface IsometricMapCanvasProps {
 
 export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   snapshot,
+  liveSnapshotRef,
   currentUid,
   selectedIds,
   onSelectEntities,
@@ -148,7 +155,12 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         : 'w-[126px] h-[72px] sm:w-[168px] sm:h-[96px]';
 
 
+  const glTerrainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const glFogCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const marqueeDivRef = useRef<HTMLDivElement | null>(null);
+  const glTerrainRendererRef = useRef<WebGL2TerrainRenderer | null>(null);
+  const glFogRendererRef = useRef<WebGL2FogRenderer | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapTerrainCacheRef = useRef<{ sig: string; canvas: HTMLCanvasElement } | null>(null);
   const minimapDraggingRef = useRef(false);
@@ -201,6 +213,23 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     });
   };
   const [hoverTile, setHoverTile] = useState<{ x: number; y: number } | null>(null);
+  const hoverTileRef = useRef<{ x: number; y: number } | null>(null);
+  const lastHoverBadgeMsRef = useRef<number>(0);
+
+  const updateHoverTileFast = (next: { x: number; y: number } | null, forceHud = false) => {
+    const prev = hoverTileRef.current;
+    const same =
+      (prev === null && next === null) ||
+      (prev !== null && next !== null && prev.x === next.x && prev.y === next.y);
+    hoverTileRef.current = next;
+    if (same && !forceHud) return;
+    // Skip React HUD badge churn while actively panning/dragging camera
+    if (!forceHud && mouseRef.current.kind !== 'none' && mouseRef.current.moved) return;
+    const now = performance.now();
+    if (!forceHud && now - lastHoverBadgeMsRef.current < 85) return;
+    lastHoverBadgeMsRef.current = now;
+    setHoverTile(next);
+  };
 
   // Keep camera zoom clamped within admin-configured minZoom..maxZoom (and apply defaultZoom once)
   useEffect(() => {
@@ -421,11 +450,68 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     });
   }, []);
 
-  // Render loop (GPU-accelerated desynchronized canvas + live FPS cap & DPR quality control)
+  // Pack latest React props into a single ref read by the permanent zero-teardown rAF loop
+  const renderPropsRef = useRef({
+    snapshot,
+    liveSnapshotRef,
+    currentUid,
+    selectedIds,
+    editorMode,
+    pendingBuildModuleId,
+    pendingBuildTile,
+    pendingGateOrientation,
+    pendingRoadAction,
+    bridgePlacement,
+    linePlacement,
+    onLinePlanChange,
+    selectedBridgeId,
+    pendingRallyBuildingId,
+    editorPlacementLabel,
+    editorPlacementFootprint,
+    minimapSizeMode,
+    mmWidth,
+    mmHeight,
+  });
+  renderPropsRef.current = {
+    snapshot,
+    liveSnapshotRef,
+    currentUid,
+    selectedIds,
+    editorMode,
+    pendingBuildModuleId,
+    pendingBuildTile,
+    pendingGateOrientation,
+    pendingRoadAction,
+    bridgePlacement,
+    linePlacement,
+    onLinePlanChange,
+    selectedBridgeId,
+    pendingRallyBuildingId,
+    editorPlacementLabel,
+    editorPlacementFootprint,
+    minimapSizeMode,
+    mmWidth,
+    mmHeight,
+  };
+
+  // Permanent zero-teardown GPU WebGL2 + 2D overlay render loop (NEVER restarts on mouse move or ticks!)
   useEffect(() => {
     let rafId = 0;
     let lastPaintedMs = 0;
-    const useDesynchronized = isDesktopApp();
+    let lastMinimapPaintMs = 0;
+    let lastMinimapCamSig = '';
+
+    const glTerrain = new WebGL2TerrainRenderer();
+    const glFog = new WebGL2FogRenderer();
+    glTerrainRendererRef.current = glTerrain;
+    glFogRendererRef.current = glFog;
+
+    if (glTerrainCanvasRef.current) {
+      glTerrain.init(glTerrainCanvasRef.current);
+    }
+    if (glFogCanvasRef.current) {
+      glFog.init(glFogCanvasRef.current);
+    }
 
     const draw = (nowMs: number) => {
       rafId = requestAnimationFrame(draw);
@@ -439,6 +525,25 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       }
       lastPaintedMs = nowMs;
 
+      const rp = renderPropsRef.current;
+      const snapshot = rp.liveSnapshotRef?.current ?? rp.snapshot;
+      const currentUid = rp.currentUid;
+      const selectedIds = rp.selectedIds;
+      const editorMode = rp.editorMode;
+      const pendingBuildModuleId = rp.pendingBuildModuleId;
+      const pendingBuildTile = rp.pendingBuildTile;
+      const pendingGateOrientation = rp.pendingGateOrientation;
+      const pendingRoadAction = rp.pendingRoadAction;
+      const bridgePlacement = rp.bridgePlacement;
+      const linePlacement = rp.linePlacement;
+      const onLinePlanChange = rp.onLinePlanChange;
+      const selectedBridgeId = rp.selectedBridgeId;
+      const pendingRallyBuildingId = rp.pendingRallyBuildingId;
+      const editorPlacementLabel = rp.editorPlacementLabel;
+      const editorPlacementFootprint = rp.editorPlacementFootprint;
+      const hoverTile = hoverTileRef.current;
+      const size = sizeRef.current;
+
       const canvas = canvasRef.current;
       if (canvas) {
         const dpr = resolveEffectiveDpr(hw.renderQuality);
@@ -448,9 +553,17 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           canvas.width = targetW;
           canvas.height = targetH;
         }
+
+        // Lazy-reinit WebGL2 layers if canvases mounted slightly later
+        if (glTerrainCanvasRef.current && !glTerrain.isReady()) {
+          glTerrain.init(glTerrainCanvasRef.current);
+        }
+        if (glFogCanvasRef.current && !glFog.isReady()) {
+          glFog.init(glFogCanvasRef.current);
+        }
+
         const ctx = canvas.getContext('2d', {
-          alpha: false,
-          desynchronized: useDesynchronized,
+          alpha: true,
         });
         if (ctx) {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -700,9 +813,29 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
           const activeFog = !editorMode ? fogOfWarRef.current : null;
           if (activeFog) {
-            activeFog.update(snapshot, currentUid, performance.now());
+            activeFog.update(snapshot, currentUid, nowMs);
           }
 
+          const effectiveOverridesForGl = activeFog
+            ? activeFog.rememberedTerrainOverrides
+            : snapshot.terrainOverrides;
+
+          // Layer 1 (Bottom GPU WebGL2): Backdrop + Meadow + VRAM-cached 16x16 Terrain Chunks
+          const glTerrainOk = glTerrain.render(
+            size.width,
+            size.height,
+            dpr,
+            cameraRef.current,
+            snapshot,
+            effectiveOverridesForGl,
+            Boolean(activeFog),
+            activeFog ? (x0, y0, x1, y1) => activeFog.isRectAnyExplored(x0, y0, x1, y1) : undefined,
+          );
+
+          // Layer 3 readiness check (Top GPU WebGL2 GLSL Gaussian Fog of War)
+          const glFogOk = glFog.isReady();
+
+          // Layer 2 (Middle Transparent 2D): Y-sorted entities, cached props, bridges, previews, effects
           renderIsometricWorld(ctx, size.width, size.height, {
             snapshot,
             camera: cameraRef.current,
@@ -718,17 +851,59 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             selectionBox: selectionBoxRef.current,
             rallyPlacementBuildingId: pendingRallyBuildingId,
             fogOfWar: activeFog,
+            skipTerrainAndBackdrop: glTerrainOk,
+            skipFogOverlay: glFogOk,
+            skipSelectionBox: glFogOk,
           });
+
+          // Layer 3 (Top GPU WebGL2): GLSL 9-Tap Gaussian Pure-Black Fog of War
+          if (glFogOk) {
+            if (activeFog) {
+              glFog.render(size.width, size.height, dpr, cameraRef.current, activeFog);
+            } else {
+              glFog.clear(size.width, size.height, dpr);
+            }
+          }
+
+          // Update top marquee selection box DOM overlay above WebGL2 fog (0 React re-renders!)
+          const marqueeEl = marqueeDivRef.current;
+          if (marqueeEl) {
+            const sb = selectionBoxRef.current;
+            if (glFogOk && sb) {
+              const rx = Math.min(sb.x1, sb.x2);
+              const ry = Math.min(sb.y1, sb.y2);
+              const rw = Math.abs(sb.x2 - sb.x1);
+              const rh = Math.abs(sb.y2 - sb.y1);
+              if (rw > 3 || rh > 3) {
+                marqueeEl.style.display = 'block';
+                marqueeEl.style.left = `${rx}px`;
+                marqueeEl.style.top = `${ry}px`;
+                marqueeEl.style.width = `${rw}px`;
+                marqueeEl.style.height = `${rh}px`;
+              } else {
+                marqueeEl.style.display = 'none';
+              }
+            } else {
+              marqueeEl.style.display = 'none';
+            }
+          }
         }
       }
 
-      // Draw interactive isometric minimap (scales cleanly across 1x / 2x / 4x with Fog of War & Clouds)
+      // Draw interactive isometric minimap (throttled to ~20Hz unless camera/size/fog changed for 144Hz headroom)
       const mm = minimapCanvasRef.current;
       if (mm) {
         const mmW = mm.width;
         const mmH = mm.height;
-        const mctx = mm.getContext('2d');
+        const camNow = cameraRef.current;
+        const activeFogCheck = !editorMode ? fogOfWarRef.current : null;
+        const mmCamSig = `${mmW}x${mmH}|${Math.round(camNow.offsetX)}|${Math.round(camNow.offsetY)}|${camNow.zoom.toFixed(3)}|${activeFogCheck?.gridVersion ?? -1}|${editorMode ? 1 : 0}`;
+        const shouldPaintMinimap =
+          mmCamSig !== lastMinimapCamSig || nowMs - lastMinimapPaintMs >= 50;
+        const mctx = shouldPaintMinimap ? mm.getContext('2d') : null;
         if (mctx) {
+          lastMinimapPaintMs = nowMs;
+          lastMinimapCamSig = mmCamSig;
           const activeFog = !editorMode ? fogOfWarRef.current : null;
           const mapW = snapshot.mapWidth;
           const mapH = snapshot.mapHeight;
@@ -888,44 +1063,31 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       }
     };
     rafId = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(rafId);
-  }, [
-    snapshot,
-    size,
-    selectedIds,
-    hoverTile,
-    pendingBuildModuleId,
-    pendingBuildTile,
-    pendingGateOrientation,
-    pendingRoadAction,
-    bridgePlacement,
-    linePlacement,
-    selectedBridgeId,
-    pendingRallyBuildingId,
-    editorPlacementLabel,
-    editorPlacementFootprint,
-    editorMode,
-    currentUid,
-    minimapSizeMode,
-    mmWidth,
-    mmHeight,
-  ]);
+    return () => {
+      cancelAnimationFrame(rafId);
+      glTerrain.dispose();
+      glFog.dispose();
+      glTerrainRendererRef.current = null;
+      glFogRendererRef.current = null;
+    };
+  }, []);
 
   const pickEntityAtScreen = (sx: number, sy: number): EntityInstance | null => {
     const cam = cameraRef.current;
+    const curSnap = liveSnapshotRef?.current ?? snapshot;
     const activeFog = !editorMode ? fogOfWarRef.current : null;
-    const entities = Object.values(snapshot.entities).sort(
+    const entities = Object.values(curSnap.entities).sort(
       (a, b) => b.x + b.y - (a.x + a.y),
     );
     for (const ent of entities) {
       if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) {
         continue;
       }
-      if (activeFog && !activeFog.isEntityVisibleLive(ent, snapshot.parameters)) {
+      if (activeFog && !activeFog.isEntityVisibleLive(ent, curSnap.parameters)) {
         continue;
       }
       if (ent.entityType === 'building') {
-        const bParams = snapshot.parameters.buildings[ent.moduleId];
+        const bParams = curSnap.parameters.buildings[ent.moduleId];
         const fp = getBuildingFootprint(bParams, ent.orientation);
         let anchorX = ent.x;
         let anchorY = ent.y;
@@ -985,12 +1147,12 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     if (activeFog && !activeFog.isTileVisible(gridPos.gx, gridPos.gy)) {
       return null;
     }
-    const farmBySoil = pickFarmAtWheatGrid(gridPos.gx, gridPos.gy, snapshot);
+    const farmBySoil = pickFarmAtWheatGrid(gridPos.gx, gridPos.gy, curSnap);
     if (farmBySoil) {
       return farmBySoil;
     }
     const stalkBaseGrid = screenToGrid(sx, sy + 4.5 * cam.zoom, cam, size.width, size.height);
-    return pickFarmAtWheatGrid(stalkBaseGrid.gx, stalkBaseGrid.gy, snapshot);
+    return pickFarmAtWheatGrid(stalkBaseGrid.gx, stalkBaseGrid.gy, curSnap);
   };
 
   const selectEntitiesInBox = (
@@ -1006,7 +1168,8 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     const matchedUnits: string[] = [];
     const matchedBuildings: string[] = [];
 
-    for (const ent of Object.values(snapshot.entities)) {
+    const curSnap = liveSnapshotRef?.current ?? snapshot;
+    for (const ent of Object.values(curSnap.entities)) {
       if (ent.ownerUid !== currentUid) continue;
       if (ent.entityType === 'unit' && ent.dropoffInsideBuildingId) continue;
       const pos = gridToScreen(ent.x, ent.y, cam, size.width, size.height);
@@ -1201,6 +1364,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
       }
     }
 
+    const curSnap = liveSnapshotRef?.current ?? snapshot;
     const { gx, gy } = screenToGrid(
       sx,
       sy,
@@ -1210,10 +1374,10 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
     );
     const rx = Math.round(gx);
     const ry = Math.round(gy);
-    if (rx >= 0 && ry >= 0 && rx < snapshot.mapWidth && ry < snapshot.mapHeight) {
-      setHoverTile({ x: rx, y: ry });
+    if (rx >= 0 && ry >= 0 && rx < curSnap.mapWidth && ry < curSnap.mapHeight) {
+      updateHoverTileFast({ x: rx, y: ry });
     } else {
-      setHoverTile(null);
+      updateHoverTileFast(null);
     }
   };
 
@@ -1460,10 +1624,17 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
   return (
     <div ref={containerRef} className="relative w-full h-full overflow-hidden select-none">
+      {/* Layer 1 (Bottom GPU WebGL2): Hardware-accelerated backdrop & VRAM terrain chunks */}
+      <canvas
+        ref={glTerrainCanvasRef}
+        style={{ width: size.width, height: size.height }}
+        className="pointer-events-none absolute inset-0 block"
+      />
+      {/* Layer 2 (Middle Interactive 2D): Y-sorted entities, cached props, bridges, selection rings, previews */}
       <canvas
         ref={canvasRef}
         style={{ width: size.width, height: size.height }}
-        className={`block touch-none ${
+        className={`relative block touch-none ${
           pendingBuildModuleId ||
           pendingRoadAction ||
           bridgePlacement?.active ||
@@ -1479,7 +1650,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         onMouseLeave={() => {
           mouseRef.current.kind = 'none';
           selectionBoxRef.current = null;
-          setHoverTile(null);
+          updateHoverTileFast(null, true);
         }}
         onContextMenu={handleContextMenu}
         onWheel={handleWheel}
@@ -1490,6 +1661,18 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
           clearLongPressTimer();
           selectionBoxRef.current = null;
         }}
+      />
+      {/* Layer 3 (Top GPU WebGL2): Hardware GLSL 9-tap Gaussian pure-black Fog of War */}
+      <canvas
+        ref={glFogCanvasRef}
+        style={{ width: size.width, height: size.height }}
+        className="pointer-events-none absolute inset-0 block"
+      />
+      {/* Marquee drag-selection box rendered above WebGL2 fog with zero React re-renders */}
+      <div
+        ref={marqueeDivRef}
+        style={{ display: 'none' }}
+        className="pointer-events-none absolute border border-[#F0C952] bg-[#DAAF3A]/15"
       />
 
       {/* Pending build placement banner is unified into the floating confirmation bar in App.tsx */}

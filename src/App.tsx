@@ -232,9 +232,11 @@ export default function App() {
       const cachedParams = await loadCachedGameParameters<GameParameters>();
       if (cachedParams) {
         const sanitized = sanitizeParameters(cachedParams);
-        setSnapshot((prev) =>
-          prev.tick === 0 ? { ...prev, parameters: sanitized } : prev,
-        );
+        setSnapshot((prev) => {
+          const next = prev.tick === 0 ? { ...prev, parameters: sanitized } : prev;
+          snapshotRef.current = next;
+          return next;
+        });
       }
 
       if (finalState.isComplete && !finalState.hasError) {
@@ -375,7 +377,8 @@ export default function App() {
   const lastProgressedCloudSigRef = useRef<string>('');
   const pendingFreshClaimCloudSyncRef = useRef<string | null>(null);
   const snapshotRef = useRef<WorldSnapshot>(snapshot);
-  snapshotRef.current = snapshot;
+  const lastHudSnapshotFlushMsRef = useRef<number>(0);
+  const hudFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCloudSaveMsRef = useRef<number>(0);
   const wasPausedBeforeEditorRef = useRef<boolean>(false);
   const latestSignedEstateRef = useRef<SavedEstateSnapshot | null>(null);
@@ -498,7 +501,8 @@ export default function App() {
             paused: true,
             speed: snapshotRef.current.speed,
           });
-          setSnapshot((prev) => ({ ...prev, paused: true }));
+          snapshotRef.current = { ...snapshotRef.current, paused: true };
+          setSnapshot(snapshotRef.current);
         }
       } else {
         setPendingBuildModuleId(null);
@@ -514,7 +518,8 @@ export default function App() {
             paused: false,
             speed: snapshotRef.current.speed,
           });
-          setSnapshot((prev) => ({ ...prev, paused: false }));
+          snapshotRef.current = { ...snapshotRef.current, paused: false };
+          setSnapshot(snapshotRef.current);
         }
       }
     },
@@ -1180,26 +1185,57 @@ export default function App() {
                 : sanitizeParameters(incomingParams)
               : null;
 
-            setSnapshot((prev) => ({
+            const prevSnap = snapshotRef.current;
+            const mergedSnap: WorldSnapshot = {
               ...incoming,
-              parameters: resolvedParams ?? prev.parameters,
+              parameters: resolvedParams ?? prevSnap.parameters,
               terrainOverrides:
                 incoming.terrainOverrides !== undefined
                   ? incoming.terrainOverrides
-                  : prev.terrainOverrides,
+                  : prevSnap.terrainOverrides,
               tileReserves:
                 incoming.tileReserves !== undefined
                   ? incoming.tileReserves
-                  : prev.tileReserves,
+                  : prevSnap.tileReserves,
               bridges:
                 incoming.bridges !== undefined
                   ? incoming.bridges
-                  : prev.bridges,
+                  : prevSnap.bridges,
               roadBuilds:
                 incoming.roadBuilds !== undefined
                   ? incoming.roadBuilds
-                  : prev.roadBuilds,
-            }));
+                  : prevSnap.roadBuilds,
+            };
+            // Always update live ref at 0ms latency so the 120-144 FPS WebGL2 canvas stays silky-smooth
+            snapshotRef.current = mergedSnap;
+
+            const prevEntCount = Object.keys(prevSnap.entities).length;
+            const nextEntCount = Object.keys(mergedSnap.entities).length;
+            const urgentHudChange =
+              msg.type === 'world:init' ||
+              prevEntCount !== nextEntCount ||
+              prevSnap.paused !== mergedSnap.paused ||
+              prevSnap.speed !== mergedSnap.speed ||
+              prevSnap.sectorId !== mergedSnap.sectorId ||
+              incoming.terrainOverrides !== undefined ||
+              incoming.bridges !== undefined ||
+              incoming.roadBuilds !== undefined;
+
+            const nowPerf = performance.now();
+            if (urgentHudChange || nowPerf - lastHudSnapshotFlushMsRef.current >= 180) {
+              if (hudFlushTimerRef.current !== null) {
+                clearTimeout(hudFlushTimerRef.current);
+                hudFlushTimerRef.current = null;
+              }
+              lastHudSnapshotFlushMsRef.current = nowPerf;
+              setSnapshot(mergedSnap);
+            } else if (hudFlushTimerRef.current === null) {
+              hudFlushTimerRef.current = setTimeout(() => {
+                hudFlushTimerRef.current = null;
+                lastHudSnapshotFlushMsRef.current = performance.now();
+                setSnapshot(snapshotRef.current);
+              }, 180);
+            }
 
             if (incoming.sectorId) {
               setActiveSectorId(incoming.sectorId);
@@ -1241,7 +1277,8 @@ export default function App() {
             }
           } else if (msg.type === 'config:updated') {
             const safeParams = sanitizeParameters(msg.parameters);
-            setSnapshot((prev) => ({ ...prev, parameters: safeParams }));
+            snapshotRef.current = { ...snapshotRef.current, parameters: safeParams };
+            setSnapshot(snapshotRef.current);
           } else if (msg.type === 'raid:alert') {
             setRaidAlert({
               sectorId: msg.sectorId,
@@ -3129,6 +3166,7 @@ export default function App() {
               />
               <IsometricMapCanvas
                 snapshot={snapshot}
+                liveSnapshotRef={snapshotRef}
                 currentUid={user.uid}
                 selectedIds={selectedIds}
                 onSelectEntities={(ids, additive) => {

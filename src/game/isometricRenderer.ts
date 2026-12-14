@@ -18,7 +18,9 @@ import {
   resolveDiplomaticRelation,
 } from '../core/parameters.ts';
 import {
+  getBaseTerrainGrid,
   getEffectiveTerrainAt,
+  getEffectiveTerrainFromGrid,
   getInitialTileReserve,
   getRemainingTileReserve,
 } from '../core/map/defaultTerrain.ts';
@@ -231,6 +233,81 @@ export interface RenderOptions {
   selectionBox?: { x1: number; y1: number; x2: number; y2: number } | null;
   rallyPlacementBuildingId?: string | null;
   fogOfWar?: FogOfWarManager | null;
+  /** True when the bottom hardware WebGL2 canvas already rendered backdrop & terrain chunks */
+  skipTerrainAndBackdrop?: boolean;
+  /** True when the top hardware WebGL2 canvas renders the GPU GLSL Fog of War overlay */
+  skipFogOverlay?: boolean;
+  /** True when the marquee selection box is rendered above the WebGL2 fog canvas */
+  skipSelectionBox?: boolean;
+}
+
+interface CachedPropStamp {
+  canvas: HTMLCanvasElement;
+  w: number;
+  h: number;
+  ax: number;
+  ay: number;
+}
+
+const PROP_STAMP_ZOOM = 1.5;
+const propStampCache = new Map<string, CachedPropStamp>();
+let reusableOccupiedMask = new Uint8Array(0);
+
+function getOrBakePropStamp(
+  terrain: 'forest' | 'quarry' | 'gold_deposit' | 'coal_deposit' | 'iron_deposit',
+  gx: number,
+  gy: number,
+  reserveRatio: number,
+): CachedPropStamp {
+  const tier =
+    terrain === 'forest'
+      ? reserveRatio > 0.66
+        ? 2
+        : reserveRatio > 0.33
+          ? 1
+          : 0
+      : terrain === 'quarry'
+        ? reserveRatio > 0.66
+          ? 2
+          : reserveRatio > 0.33
+            ? 1
+            : 0
+        : 0;
+  const variantCount = terrain === 'forest' ? 16 : terrain === 'quarry' ? 8 : 4;
+  const variant = ((gx * 73 + gy * 137) & 0x7fffffff) % variantCount;
+  const key = `${terrain}|${variant}|${tier}`;
+  const cached = propStampCache.get(key);
+  if (cached) return cached;
+
+  const isForest = terrain === 'forest';
+  const w = isForest ? 176 : 124;
+  const h = isForest ? 156 : 96;
+  const ax = isForest ? 84 : 62;
+  const ay = isForest ? 114 : 62;
+
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const sctx = c.getContext('2d')!;
+  const synthGx = variant * 7 + 3;
+  const synthGy = variant * 11 + 5;
+  const ratioRep = tier === 2 ? 1.0 : tier === 1 ? 0.5 : 0.15;
+
+  if (terrain === 'forest') {
+    drawColchianForestCluster(sctx, ax, ay, PROP_STAMP_ZOOM, synthGx, synthGy, ratioRep);
+  } else if (terrain === 'quarry') {
+    drawLimestoneQuarry(sctx, ax, ay, PROP_STAMP_ZOOM, synthGx, synthGy, ratioRep);
+  } else if (terrain === 'gold_deposit') {
+    drawOreDepositOutcrop(sctx, ax, ay, PROP_STAMP_ZOOM, synthGx, synthGy, 'gold');
+  } else if (terrain === 'coal_deposit') {
+    drawOreDepositOutcrop(sctx, ax, ay, PROP_STAMP_ZOOM, synthGx, synthGy, 'coal');
+  } else {
+    drawOreDepositOutcrop(sctx, ax, ay, PROP_STAMP_ZOOM, synthGx, synthGy, 'iron');
+  }
+
+  const stamp: CachedPropStamp = { canvas: c, w, h, ax, ay };
+  propStampCache.set(key, stamp);
+  return stamp;
 }
 
 type RenderQueueItem =
@@ -272,26 +349,6 @@ export function renderIsometricWorld(
   const nowSec = performance.now() / 1000;
 
   const activeFog = !editorMode ? (opts.fogOfWar ?? null) : null;
-
-  // 1. Backdrop outside the valley island (pure black under Fog of War so unexplored edges blend seamlessly)
-  if (activeFog) {
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, width, height);
-  } else {
-    const bgGrad = ctx.createRadialGradient(
-      width * 0.5,
-      height * 0.44,
-      80,
-      width * 0.5,
-      height * 0.5,
-      Math.max(width, height) * 0.82,
-    );
-    bgGrad.addColorStop(0, '#1D291C');
-    bgGrad.addColorStop(1, '#0F1510');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, width, height);
-  }
-
   const effectiveTerrainOverrides = activeFog
     ? activeFog.rememberedTerrainOverrides
     : snapshot.terrainOverrides;
@@ -299,13 +356,44 @@ export function renderIsometricWorld(
     ? activeFog.rememberedTileReserves
     : snapshot.tileReserves;
 
-  // 2. Draw visible 16x16 seamless pre-baked terrain chunks (scales smoothly to 128x128+)
-  drawVisibleTerrainChunks(ctx, width, height, camera, snapshot, effectiveTerrainOverrides);
+  // 1 & 2. Backdrop + pre-baked 16x16 terrain chunks (offloaded to bottom WebGL2 GPU canvas when available)
+  if (opts.skipTerrainAndBackdrop) {
+    ctx.clearRect(0, 0, width, height);
+  } else {
+    if (activeFog) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, width, height);
+    } else {
+      const bgGrad = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.44,
+        80,
+        width * 0.5,
+        height * 0.5,
+        Math.max(width, height) * 0.82,
+      );
+      bgGrad.addColorStop(0, '#1D291C');
+      bgGrad.addColorStop(1, '#0F1510');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, width, height);
+    }
+    drawVisibleTerrainChunks(
+      ctx,
+      width,
+      height,
+      camera,
+      snapshot,
+      effectiveTerrainOverrides,
+      activeFog ? (x0, y0, x1, y1) => activeFog.isRectAnyExplored(x0, y0, x1, y1) : undefined,
+    );
+  }
 
   const mapSeed = snapshot.mapSeed ?? params.mapGeneration?.seed ?? 1011;
   const genConfig = params.mapGeneration;
   const regionId = snapshot.regionId;
   const sectorId = snapshot.sectorId;
+  const baseTerrainGrid = getBaseTerrainGrid(mapW, mapH, mapSeed, genConfig, regionId, sectorId);
+  const hasTerrainOverrides = Object.keys(effectiveTerrainOverrides).length > 0;
 
   // 3. Subtle placement / road footprint preview (supports mobile pinned blueprints even when hoverTile is null)
   if (placementPreview || (hoverTile && (roadPreview || editorMode))) {
@@ -532,7 +620,21 @@ export function renderIsometricWorld(
         .map((entity) => ({ entity, isMemoryGhost: false }));
   const renderedBuildingEntities = renderableBuildings.map((b) => b.entity);
   const buildingOwnerByTile = buildBuildingOwnerByTile(renderedBuildingEntities, params);
-  const buildingOccupiedTiles = new Set<string>(buildingOwnerByTile.keys());
+  const totalTiles = mapW * mapH;
+  if (reusableOccupiedMask.length !== totalTiles) {
+    reusableOccupiedMask = new Uint8Array(totalTiles);
+  } else {
+    reusableOccupiedMask.fill(0);
+  }
+  for (const tileKeyStr of buildingOwnerByTile.keys()) {
+    const comma = tileKeyStr.indexOf(',');
+    if (comma <= 0) continue;
+    const bx = Number(tileKeyStr.slice(0, comma));
+    const by = Number(tileKeyStr.slice(comma + 1));
+    if (bx >= 0 && by >= 0 && bx < mapW && by < mapH) {
+      reusableOccupiedMask[by * mapW + bx] = 1;
+    }
+  }
 
   // 4. Unified Y-sorted render queue with strict viewport frustum culling (critical for 128x128!)
   const queue: RenderQueueItem[] = [];
@@ -548,21 +650,20 @@ export function renderIsometricWorld(
   const maxVisY = Math.min(mapH - 1, Math.ceil(Math.max(cTL.gy, cTR.gy, cBR.gy, cBL.gy)) + 2);
 
   for (let y = minVisY; y <= maxVisY; y++) {
+    const rowOff = y * mapW;
     for (let x = minVisX; x <= maxVisX; x++) {
-      // Skip completely unexplored tiles — they are fully covered by drifting clouds
+      // Skip completely unexplored tiles — they are fully covered by solid black shroud
       if (activeFog && !activeFog.isTileExplored(x, y)) {
         continue;
       }
-      const terrain = getEffectiveTerrainAt(
+      const terrain = getEffectiveTerrainFromGrid(
         x,
         y,
         mapW,
         mapH,
+        baseTerrainGrid,
         effectiveTerrainOverrides,
-        mapSeed,
-        genConfig,
-        regionId,
-        sectorId,
+        hasTerrainOverrides,
       );
       if (terrain === 'river') {
         const pos = gridToScreen(x, y, camera, width, height);
@@ -597,7 +698,7 @@ export function renderIsometricWorld(
       ) {
         continue;
       }
-      if (buildingOccupiedTiles.has(`${x},${y}`)) {
+      if (reusableOccupiedMask[rowOff + x] === 1) {
         continue;
       }
       const pos = gridToScreen(x, y, camera, width, height);
@@ -628,16 +729,14 @@ export function renderIsometricWorld(
           ny >= 0 &&
           nx < mapW &&
           ny < mapH &&
-          getEffectiveTerrainAt(
+          getEffectiveTerrainFromGrid(
             nx,
             ny,
             mapW,
             mapH,
+            baseTerrainGrid,
             effectiveTerrainOverrides,
-            mapSeed,
-            genConfig,
-            regionId,
-            sectorId,
+            hasTerrainOverrides,
           ) === 'mountain';
         if (isMtn(x, y - 1)) neighborMask |= 1;
         if (isMtn(x + 1, y)) neighborMask |= 2;
@@ -829,21 +928,27 @@ export function renderIsometricWorld(
 
   queue.sort((a, b) => a.depth - b.depth);
 
+  const stampScale = z / PROP_STAMP_ZOOM;
   for (const item of queue) {
     if (item.kind === 'prop') {
       const { sx, sy } = gridToScreen(item.gx, item.gy, camera, width, height);
-      if (item.terrain === 'forest') {
-        drawColchianForestCluster(ctx, sx, sy, z, item.gx, item.gy, item.reserveRatio);
-      } else if (item.terrain === 'mountain') {
+      if (item.terrain === 'mountain') {
         drawLimestoneMountain(ctx, sx, sy, z, item.gx, item.gy, item.neighborMask ?? 0);
-      } else if (item.terrain === 'quarry') {
-        drawLimestoneQuarry(ctx, sx, sy, z, item.gx, item.gy, item.reserveRatio);
-      } else if (item.terrain === 'gold_deposit') {
-        drawOreDepositOutcrop(ctx, sx, sy, z, item.gx, item.gy, 'gold');
-      } else if (item.terrain === 'coal_deposit') {
-        drawOreDepositOutcrop(ctx, sx, sy, z, item.gx, item.gy, 'coal');
-      } else if (item.terrain === 'iron_deposit') {
-        drawOreDepositOutcrop(ctx, sx, sy, z, item.gx, item.gy, 'iron');
+      } else if (
+        item.terrain === 'forest' ||
+        item.terrain === 'quarry' ||
+        item.terrain === 'gold_deposit' ||
+        item.terrain === 'coal_deposit' ||
+        item.terrain === 'iron_deposit'
+      ) {
+        const stamp = getOrBakePropStamp(item.terrain, item.gx, item.gy, item.reserveRatio);
+        ctx.drawImage(
+          stamp.canvas,
+          sx - stamp.ax * stampScale,
+          sy - stamp.ay * stampScale,
+          stamp.w * stampScale,
+          stamp.h * stampScale,
+        );
       }
     } else if (item.kind === 'wheat_tile') {
       drawFarmWheatStalksTile(
@@ -889,16 +994,14 @@ export function renderIsometricWorld(
           Boolean(item.isFogMemory),
         );
       } else {
-        const unitTerrain = getEffectiveTerrainAt(
+        const unitTerrain = getEffectiveTerrainFromGrid(
           Math.round(item.renderX),
           Math.round(item.renderY),
           mapW,
           mapH,
+          baseTerrainGrid,
           effectiveTerrainOverrides,
-          mapSeed,
-          genConfig,
-          regionId,
-          sectorId,
+          hasTerrainOverrides,
         );
         const bridgeLift = unitTerrain === 'bridge' ? 5.2 * z : 0;
         drawGeorgianUnit(
@@ -971,13 +1074,13 @@ export function renderIsometricWorld(
     drawEffect(ctx, fx, camera, width, height, z);
   }
 
-  // 5.5 Atmospheric Fog of War (dimmed veil over explored fog + fluffy drifting clouds over unexplored map)
-  if (activeFog) {
+  // 5.5 Pure-black Fog of War overlay (offloaded to top WebGL2 GPU shader canvas when available)
+  if (activeFog && !opts.skipFogOverlay) {
     renderFogAndCloudsOverlay(ctx, width, height, camera, activeFog, nowSec);
   }
 
-  // 6. Marquee area selection box
-  if (opts.selectionBox) {
+  // 6. Marquee area selection box (drawn above WebGL2 fog via CSS overlay when skipSelectionBox is set)
+  if (opts.selectionBox && !opts.skipSelectionBox) {
     const { x1, y1, x2, y2 } = opts.selectionBox;
     const rx = Math.min(x1, x2);
     const ry = Math.min(y1, y2);

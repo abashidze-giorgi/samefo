@@ -36,10 +36,13 @@ const hardwareAccelerationAtLaunch = currentSettings.hardwareAcceleration;
 // Configure Chromium GPU acceleration switches strictly before app.whenReady()
 if (hardwareAccelerationAtLaunch) {
   app.commandLine.appendSwitch('force_high_performance_gpu');
-  app.commandLine.appendSwitch('enable-gpu-rasterization');
-  app.commandLine.appendSwitch('enable-zero-copy');
   app.commandLine.appendSwitch('ignore-gpu-blocklist');
-  app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization');
+  app.commandLine.appendSwitch('enable-webgl');
+  app.commandLine.appendSwitch('enable-accelerated-2d-canvas');
+  app.commandLine.appendSwitch('enable-gpu-rasterization');
+  if (process.platform === 'win32') {
+    app.commandLine.appendSwitch('use-angle', 'd3d11');
+  }
   if (currentSettings.targetFps === 0) {
     app.commandLine.appendSwitch('disable-gpu-vsync');
   }

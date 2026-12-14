@@ -23,8 +23,19 @@ const BAKE_HALF_H = BAKE_TILE_H / 2;
 const SCALE_TO_ISO = ISO_TILE_W / BAKE_TILE_W;
 const SKIRT_H_PX = 14;
 const CHUNK_PAD_PX = 4;
-const MAX_CACHED_CHUNKS = 192;
-const MAX_BAKES_PER_FRAME = 6;
+const MAX_CACHED_CHUNKS = 256;
+const MAX_BAKES_PER_FRAME = 1;
+const MAX_BAKE_BUDGET_MS = 4.5;
+
+export interface VisibleTerrainChunkDraw {
+  key: string;
+  sig: string;
+  canvas: HTMLCanvasElement;
+  drawX: number;
+  drawY: number;
+  drawW: number;
+  drawH: number;
+}
 
 interface BakedChunk {
   key: string;
@@ -843,18 +854,18 @@ function bakeTerrainChunk(
 }
 
 /**
- * Draws the visible 16x16 isometric terrain chunks for maps up to 256x256 at 60 FPS.
- * Bakes chunks lazily (capped per frame) with an instant meadow base underneath so
- * panning, zooming, and regenerating 128x128 maps never freeze the browser.
+ * Collects all visible 16x16 baked terrain chunks for either the WebGL2 GPU terrain renderer
+ * or the 2D Canvas fallback, baking at most 1 nearest missing chunk per frame within a strict
+ * 4.5ms time budget and skipping 100%-unexplored chunks under Fog of War.
  */
-export function drawVisibleTerrainChunks(
-  ctx: CanvasRenderingContext2D,
+export function collectVisibleTerrainChunks(
   canvasWidth: number,
   canvasHeight: number,
   camera: CameraState,
   snapshot: WorldSnapshot,
   overrideMap?: Record<string, TerrainType>,
-): void {
+  isChunkExplored?: (cx0: number, cy0: number, cx1: number, cy1: number) => boolean,
+): VisibleTerrainChunkDraw[] {
   const mapW = snapshot.mapWidth;
   const mapH = snapshot.mapHeight;
   const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
@@ -869,23 +880,6 @@ export function drawVisibleTerrainChunks(
     cachedWorldSig = worldSig;
   }
 
-  // Paint instant seamless sunlit meadow diamond underneath (covers unbaked chunks during fast pan/zoom)
-  const pTop = gridToScreen(-0.5, -0.5, camera, canvasWidth, canvasHeight);
-  const pRight = gridToScreen(mapW - 0.5, -0.5, camera, canvasWidth, canvasHeight);
-  const pBottom = gridToScreen(mapW - 0.5, mapH - 0.5, camera, canvasWidth, canvasHeight);
-  const pLeft = gridToScreen(-0.5, mapH - 0.5, camera, canvasWidth, canvasHeight);
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(pTop.sx, pTop.sy);
-  ctx.lineTo(pRight.sx, pRight.sy);
-  ctx.lineTo(pBottom.sx, pBottom.sy);
-  ctx.lineTo(pLeft.sx, pLeft.sy);
-  ctx.closePath();
-  ctx.fillStyle = '#7AA932';
-  ctx.fill();
-  ctx.restore();
-
   // Determine visible grid range from the 4 screen corners
   const padPx = 96;
   const cTL = screenToGrid(-padPx, -padPx, camera, canvasWidth, canvasHeight);
@@ -898,7 +892,7 @@ export function drawVisibleTerrainChunks(
   const minGy = Math.max(0, Math.floor(Math.min(cTL.gy, cTR.gy, cBR.gy, cBL.gy)) - 1);
   const maxGy = Math.min(mapH - 1, Math.ceil(Math.max(cTL.gy, cTR.gy, cBR.gy, cBL.gy)) + 1);
 
-  if (minGx > maxGx || minGy > maxGy) return;
+  if (minGx > maxGx || minGy > maxGy) return [];
 
   const chunkMinX = Math.floor(minGx / CHUNK_TILES);
   const chunkMaxX = Math.floor(maxGx / CHUNK_TILES);
@@ -906,9 +900,17 @@ export function drawVisibleTerrainChunks(
   const chunkMaxY = Math.floor(maxGy / CHUNK_TILES);
 
   const scale = SCALE_TO_ISO * camera.zoom;
-  let bakesThisFrame = 0;
+  const halfViewW = canvasWidth * 0.5;
+  const halfViewH = canvasHeight * 0.5;
 
-  ctx.imageSmoothingEnabled = true;
+  const readyDraws: VisibleTerrainChunkDraw[] = [];
+  const missingCandidates: Array<{
+    cx0: number;
+    cy0: number;
+    key: string;
+    chunkSig: string;
+    distSq: number;
+  }> = [];
 
   for (let cyIdx = chunkMinY; cyIdx <= chunkMaxY; cyIdx++) {
     const cy0 = cyIdx * CHUNK_TILES;
@@ -916,6 +918,11 @@ export function drawVisibleTerrainChunks(
     for (let cxIdx = chunkMinX; cxIdx <= chunkMaxX; cxIdx++) {
       const cx0 = cxIdx * CHUNK_TILES;
       const cx1 = Math.min(mapW, cx0 + CHUNK_TILES);
+
+      // Skip chunks that are 100% unexplored pure black under Fog of War (huge CPU & VRAM savings!)
+      if (isChunkExplored && !isChunkExplored(cx0, cy0, cx1, cy1)) {
+        continue;
+      }
 
       // Quick diamond frustum rejection for this chunk
       const centerPos = gridToScreen(
@@ -938,43 +945,122 @@ export function drawVisibleTerrainChunks(
 
       const key = `${cx0},${cy0}`;
       const chunkSig = computeChunkOverrideSig(cx0, cy0, cx1, cy1, overrides);
-      let chunk = chunkCache.get(key);
+      const chunk = chunkCache.get(key);
 
-      if (!chunk || chunk.sig !== chunkSig) {
-        if (bakesThisFrame < MAX_BAKES_PER_FRAME) {
-          chunk = bakeTerrainChunk(
-            cx0,
-            cy0,
-            mapW,
-            mapH,
-            overrides,
-            mapSeed,
-            genConfig,
-            regionId,
-            sectorId,
-            chunkSig,
-          );
-          bakesThisFrame++;
-          chunkCache.delete(key);
-          chunkCache.set(key, chunk);
-          while (chunkCache.size > MAX_CACHED_CHUNKS) {
-            const oldestKey = chunkCache.keys().next().value;
-            if (!oldestKey) break;
-            chunkCache.delete(oldestKey);
-          }
-        }
-      } else {
+      if (chunk && chunk.sig === chunkSig) {
         // Refresh LRU order
         chunkCache.delete(key);
         chunkCache.set(key, chunk);
+        const anchorScreen = gridToScreen(cx0, cy0, camera, canvasWidth, canvasHeight);
+        readyDraws.push({
+          key,
+          sig: chunk.sig,
+          canvas: chunk.canvas,
+          drawX: anchorScreen.sx - chunk.anchorX * scale,
+          drawY: anchorScreen.sy - chunk.anchorY * scale,
+          drawW: chunk.width * scale,
+          drawH: chunk.height * scale,
+        });
+      } else {
+        const dx = centerPos.sx - halfViewW;
+        const dy = centerPos.sy - halfViewH;
+        missingCandidates.push({
+          cx0,
+          cy0,
+          key,
+          chunkSig,
+          distSq: dx * dx + dy * dy,
+        });
       }
-
-      if (!chunk) continue;
-
-      const anchorScreen = gridToScreen(cx0, cy0, camera, canvasWidth, canvasHeight);
-      const drawX = anchorScreen.sx - chunk.anchorX * scale;
-      const drawY = anchorScreen.sy - chunk.anchorY * scale;
-      ctx.drawImage(chunk.canvas, drawX, drawY, chunk.width * scale, chunk.height * scale);
     }
+  }
+
+  // Bake nearest visible chunk first within strict per-frame budget (zero panning stutter!)
+  if (missingCandidates.length > 0) {
+    missingCandidates.sort((a, b) => a.distSq - b.distSq);
+    const t0 = performance.now();
+    let baked = 0;
+    for (const cand of missingCandidates) {
+      if (baked >= MAX_BAKES_PER_FRAME) break;
+      if (baked > 0 && performance.now() - t0 >= MAX_BAKE_BUDGET_MS) break;
+      const chunk = bakeTerrainChunk(
+        cand.cx0,
+        cand.cy0,
+        mapW,
+        mapH,
+        overrides,
+        mapSeed,
+        genConfig,
+        regionId,
+        sectorId,
+        cand.chunkSig,
+      );
+      baked++;
+      chunkCache.delete(cand.key);
+      chunkCache.set(cand.key, chunk);
+      while (chunkCache.size > MAX_CACHED_CHUNKS) {
+        const oldestKey = chunkCache.keys().next().value;
+        if (!oldestKey) break;
+        chunkCache.delete(oldestKey);
+      }
+      const anchorScreen = gridToScreen(cand.cx0, cand.cy0, camera, canvasWidth, canvasHeight);
+      readyDraws.push({
+        key: cand.key,
+        sig: chunk.sig,
+        canvas: chunk.canvas,
+        drawX: anchorScreen.sx - chunk.anchorX * scale,
+        drawY: anchorScreen.sy - chunk.anchorY * scale,
+        drawW: chunk.width * scale,
+        drawH: chunk.height * scale,
+      });
+    }
+  }
+
+  return readyDraws;
+}
+
+/**
+ * Draws the visible 16x16 isometric terrain chunks on 2D Canvas (used as fallback when WebGL2 is unavailable).
+ */
+export function drawVisibleTerrainChunks(
+  ctx: CanvasRenderingContext2D,
+  canvasWidth: number,
+  canvasHeight: number,
+  camera: CameraState,
+  snapshot: WorldSnapshot,
+  overrideMap?: Record<string, TerrainType>,
+  isChunkExplored?: (cx0: number, cy0: number, cx1: number, cy1: number) => boolean,
+): void {
+  const mapW = snapshot.mapWidth;
+  const mapH = snapshot.mapHeight;
+
+  // Paint instant seamless sunlit meadow diamond underneath (covers unbaked chunks during fast pan/zoom)
+  const pTop = gridToScreen(-0.5, -0.5, camera, canvasWidth, canvasHeight);
+  const pRight = gridToScreen(mapW - 0.5, -0.5, camera, canvasWidth, canvasHeight);
+  const pBottom = gridToScreen(mapW - 0.5, mapH - 0.5, camera, canvasWidth, canvasHeight);
+  const pLeft = gridToScreen(-0.5, mapH - 0.5, camera, canvasWidth, canvasHeight);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(pTop.sx, pTop.sy);
+  ctx.lineTo(pRight.sx, pRight.sy);
+  ctx.lineTo(pBottom.sx, pBottom.sy);
+  ctx.lineTo(pLeft.sx, pLeft.sy);
+  ctx.closePath();
+  ctx.fillStyle = '#7AA932';
+  ctx.fill();
+  ctx.restore();
+
+  const draws = collectVisibleTerrainChunks(
+    canvasWidth,
+    canvasHeight,
+    camera,
+    snapshot,
+    overrideMap,
+    isChunkExplored,
+  );
+  ctx.imageSmoothingEnabled = true;
+  for (const d of draws) {
+    ctx.drawImage(d.canvas, d.drawX, d.drawY, d.drawW, d.drawH);
   }
 }

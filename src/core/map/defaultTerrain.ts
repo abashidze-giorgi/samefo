@@ -223,6 +223,14 @@ interface CachedTerrainGrid {
 const gridCache = new Map<string, CachedTerrainGrid>();
 const MAX_CACHED_GRIDS = 24;
 
+let hotEntry: CachedTerrainGrid | null = null;
+let hotWidth = -1;
+let hotHeight = -1;
+let hotSeed = -1;
+let hotCfgRef: MapGenerationConfig | undefined = undefined;
+let hotRegionId: GlobalRegionId | undefined = undefined;
+let hotSectorId: string | undefined = undefined;
+
 function hashStringDeterministic(str: string): number {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
@@ -291,9 +299,27 @@ function buildOrGetCachedEntry(
 ): CachedTerrainGrid {
   const cfg = genConfig ?? DEFAULT_MAP_GENERATION;
   const effectiveSeed = seed ?? cfg.seed ?? 1011;
+  if (
+    hotEntry !== null &&
+    width === hotWidth &&
+    height === hotHeight &&
+    effectiveSeed === hotSeed &&
+    cfg === hotCfgRef &&
+    regionId === hotRegionId &&
+    sectorId === hotSectorId
+  ) {
+    return hotEntry;
+  }
   const sig = buildGenSignature(width, height, effectiveSeed, cfg, regionId, sectorId);
   const existing = gridCache.get(sig);
   if (existing) {
+    hotEntry = existing;
+    hotWidth = width;
+    hotHeight = height;
+    hotSeed = effectiveSeed;
+    hotCfgRef = cfg;
+    hotRegionId = regionId;
+    hotSectorId = sectorId;
     return existing;
   }
 
@@ -759,6 +785,13 @@ function buildOrGetCachedEntry(
     if (oldestKey) gridCache.delete(oldestKey);
   }
   gridCache.set(sig, entry);
+  hotEntry = entry;
+  hotWidth = width;
+  hotHeight = height;
+  hotSeed = effectiveSeed;
+  hotCfgRef = cfg;
+  hotRegionId = regionId;
+  hotSectorId = sectorId;
   return entry;
 }
 
@@ -824,6 +857,25 @@ export function getBaseTerrainAt(
   const grid = getBaseTerrainGrid(width, height, seed, genConfig, regionId, sectorId);
   const code = grid[y * width + x] ?? 0;
   return CODE_TO_TERRAIN[code] ?? 'plain';
+}
+
+export function getEffectiveTerrainFromGrid(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  baseGrid: Uint8Array,
+  overrides: Record<string, TerrainType>,
+  hasOverrides: boolean,
+): TerrainType {
+  if (x < 0 || y < 0 || x >= width || y >= height) return 'plain';
+  if (hasOverrides) {
+    const raw = overrides[`${x},${y}`];
+    if (raw !== undefined) {
+      return normalizeTerrainType(raw);
+    }
+  }
+  return CODE_TO_TERRAIN[baseGrid[y * width + x] ?? 0] ?? 'plain';
 }
 
 export function getEffectiveTerrainAt(
