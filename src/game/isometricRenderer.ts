@@ -2290,8 +2290,14 @@ function drawAdjarianBuilding(
 
   // 7. Construction / Upgrade / Research / Farm Reseeding / Health Bars
   const barW = Math.max(38, 22 * Math.max(fw, fh)) * z;
+  const isUnstartedWallTile =
+    !ent.completed &&
+    ent.buildProgress <= 0.001 &&
+    (ent.moduleId === 'palisade' || ent.moduleId === 'stone_wall');
   if (!ent.completed) {
-    drawProgressBar(ctx, drawCx, topBarY, barW, ent.buildProgress, '#E5B942');
+    if (!isUnstartedWallTile || isSelected) {
+      drawProgressBar(ctx, drawCx, topBarY, barW, ent.buildProgress, '#E5B942');
+    }
   } else {
     if (ent.hp < ent.maxHp || isSelected) {
       drawHealthBar(ctx, drawCx, topBarY, barW, ent.hp / Math.max(1, ent.maxHp), dipColor);
@@ -3166,11 +3172,15 @@ function drawProceduralFortification(args: {
   const ey = Math.round(ent.y);
   const level = Math.max(1, ent.level || 1);
 
+  // Completed wall/palisade tiles only connect to completed neighbors so the last finished tile keeps its
+  // endpoint bastion/turret until the adjacent segment finishes building (100% completed).
+  // Uncompleted tiles see all neighboring wall/palisade tiles so blueprints and rising segments align cleanly.
   const hasWallNeighbor = (nx: number, ny: number): boolean =>
     allEntities.some((other) => {
       if (other.id === ent.id || other.entityType !== 'building') return false;
       const bp = params.buildings[other.moduleId];
       if (!bp?.isFortification && !bp?.allowAdjacentWall) return false;
+      if (ent.completed && !other.completed) return false;
       const ox = Math.round(other.x);
       const oy = Math.round(other.y);
       return getEntityFootprintCells(ox, oy, bp, other.orientation).some(
@@ -3178,15 +3188,16 @@ function drawProceduralFortification(args: {
       );
     });
 
-  // All 8 grid directions: N, E, S, W + NE, SE, SW, NW (supports horizontal, vertical, diagonals & corners)
+  // All 8 grid directions: N, E, S, W + NE, SE, SW, NW (supports horizontal, vertical, diagonals & corners).
+  // Suppress diagonal shortcuts whenever EITHER adjacent cardinal neighbor is present (prevents triple turrets & diagonal bridges on 90° L-corners).
   const connN = hasWallNeighbor(ex, ey - 1);
   const connE = hasWallNeighbor(ex + 1, ey);
   const connS = hasWallNeighbor(ex, ey + 1);
   const connW = hasWallNeighbor(ex - 1, ey);
-  const connNE = hasWallNeighbor(ex + 1, ey - 1) && !(connN && connE);
-  const connSE = hasWallNeighbor(ex + 1, ey + 1) && !(connS && connE);
-  const connSW = hasWallNeighbor(ex - 1, ey + 1) && !(connS && connW);
-  const connNW = hasWallNeighbor(ex - 1, ey - 1) && !(connN && connW);
+  const connNE = hasWallNeighbor(ex + 1, ey - 1) && !(connN || connE);
+  const connSE = hasWallNeighbor(ex + 1, ey + 1) && !(connS || connE);
+  const connSW = hasWallNeighbor(ex - 1, ey + 1) && !(connS || connW);
+  const connNW = hasWallNeighbor(ex - 1, ey - 1) && !(connN || connW);
 
   const alpha = ent.completed ? 1 : 0.65 + ent.buildProgress * 0.3;
 
@@ -3420,6 +3431,61 @@ function drawProceduralFortification(args: {
     Math.abs(activeDirs[0].dy + activeDirs[1].dy) < 0.01;
   const isCornerOrJunction = activeCount === 0 || activeCount === 1 || activeCount >= 3 || !isStraightPair;
 
+  // Unstarted queued wall/palisade tiles (0% buildProgress): draw a clean subtle isometric blueprint contour
+  // instead of chopped-off partial sprites so the finished end-turret/post stands cleanly beside the planned line.
+  if (!ent.completed && ent.buildProgress <= 0.001) {
+    ctx.save();
+    const hw = 28 * z;
+    const hh = 14 * z;
+    const strokeMain = isStone ? 'rgba(226, 222, 210, 0.72)' : 'rgba(229, 191, 122, 0.72)';
+    const fillSoft = isStone ? 'rgba(214, 210, 198, 0.14)' : 'rgba(217, 179, 116, 0.14)';
+    const lineAccent = isStone ? 'rgba(235, 231, 220, 0.82)' : 'rgba(238, 198, 126, 0.82)';
+
+    // Subtle isometric tile ground contour
+    ctx.fillStyle = fillSoft;
+    ctx.strokeStyle = strokeMain;
+    ctx.lineWidth = Math.max(1, 1.35 * z);
+    ctx.setLineDash([4 * z, 3 * z]);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - hh);
+    ctx.lineTo(cx + hw, cy);
+    ctx.lineTo(cx, cy + hh);
+    ctx.lineTo(cx - hw, cy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Directional blueprint alignment guide along planned wall path
+    ctx.setLineDash([]);
+    ctx.strokeStyle = lineAccent;
+    ctx.lineWidth = Math.max(1.4, (isStone ? 3.2 : 2.4) * z);
+    ctx.lineCap = 'round';
+    for (const d of activeDirs) {
+      const edgePt = gridToScreen(ex + d.dx, ey + d.dy, camera, canvasWidth, canvasHeight);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(edgePt.sx, edgePt.sy);
+      ctx.stroke();
+    }
+
+    // Center stake / foundation peg marker (slightly bolder on planned corners/endpoints)
+    const pegR = (isCornerOrJunction ? (isStone ? 4.4 : 3.6) : 2.4) * z;
+    ctx.fillStyle = lineAccent;
+    ctx.strokeStyle = 'rgba(24, 20, 14, 0.55)';
+    ctx.lineWidth = Math.max(0.8, 1.0 * z);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, pegR, pegR * 0.55, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+    return {
+      flagX: cx,
+      flagY: cy - 16 * z,
+      topBarY: cy - 22 * z,
+    };
+  }
+
   // High-resolution painterly Adjarian wooden palisade sprite compositor (all 8 directions + corner log bastions)
   if (!isStone) {
     const isoSprite = getPalisadePartSprite('iso');
@@ -3503,9 +3569,9 @@ function drawProceduralFortification(args: {
 
       // Progressive bottom-up reveal while villagers are raising the palisade
       if (!ent.completed) {
-        const bottomY = cy + 24 * z;
-        const totalRevealH = logH + 50 * z;
-        const shownH = totalRevealH * Math.max(0.22, ent.buildProgress);
+        const bottomY = cy + 16 * z;
+        const totalRevealH = logH + 26 * z;
+        const shownH = totalRevealH * Math.max(0.12, ent.buildProgress);
         ctx.beginPath();
         ctx.rect(cx - 56 * z, bottomY - shownH, 112 * z, shownH + 8 * z);
         ctx.clip();
@@ -3621,14 +3687,19 @@ function drawProceduralFortification(args: {
       } else if (isStraightPair && connNW && connSE) {
         drawVertSegment('full');
       } else {
-        // Back half-segments (strict back-to-front isometric depth order)
+        // Back & tucking half-segments (all palisade stubs tuck cleanly into the square corner/endpoint log bastion)
         if (connNW) drawVertSegment('nw');
         if (connN) drawIsoSlice(true, drawBastion ? 'left' : 'full');
         if (connW) drawIsoSlice(false, drawBastion ? 'left' : 'full');
         if (connNE) drawHorizSlice(drawBastion ? 'right' : 'full');
         if (connSW) drawHorizSlice(drawBastion ? 'left' : 'full');
+        if (drawBastion) {
+          if (connE) drawIsoSlice(false, 'right');
+          if (connS) drawIsoSlice(true, 'right');
+          if (connSE) drawVertSegment('se');
+        }
 
-        // Sturdy Adjarian corner/junction/endpoint log bastion post
+        // Sturdy Adjarian corner/junction/endpoint square wooden log bastion (slightly taller than palisade)
         if (drawBastion) {
           const postH = logH * 1.24;
           const postAspect = postSprite.width / Math.max(1, postSprite.height);
@@ -3636,16 +3707,16 @@ function drawProceduralFortification(args: {
           ctx.drawImage(
             postSprite.canvas,
             cx - postW / 2,
-            cy + 8.5 * z - postH,
+            cy + 8.8 * z - postH,
             postW,
             postH,
           );
+        } else {
+          // Flush gate join (no extra bastion): draw full palisade curtain in front order
+          if (connE) drawIsoSlice(false, 'full');
+          if (connS) drawIsoSlice(true, 'full');
+          if (connSE) drawVertSegment('full');
         }
-
-        // Front half-segments (rendered in front of corner bastion)
-        if (connE) drawIsoSlice(false, drawBastion ? 'right' : 'full');
-        if (connS) drawIsoSlice(true, drawBastion ? 'right' : 'full');
-        if (connSE) drawVertSegment(drawBastion ? 'se' : 'full');
       }
 
       ctx.restore();
@@ -3667,26 +3738,33 @@ function drawProceduralFortification(args: {
     if (isoSprite && horizSprite && vertSprite && postSprite) {
       const stoneH = (44 + (level - 1) * 3) * z;
 
-      // In stone_wall/iso/sprite.jpg (trimmed 977x858): masonry body spans 0.507 of height, bottom at 0.767 at u=0.50.
-      // Cropping clean interior u=0.30..0.70 removes slanted end caps and yields 1:1 unstretched masonry across 1 tile (35.6*z),
-      // while vertical shearY = -0.0924 locks top & bottom courses to exact 2:1 isometric tile slope (dy/dx = 0.5000).
-      const isoCropStart = 0.30;
-      const isoCropSpan = 0.40;
-      const isoW = 35.6 * z;
-      const isoH = stoneH / 0.507;
+      // In stone_wall/iso/sprite.jpg (trimmed 942x836):
+      // - Masonry body spans 0.6854 of trimmed height; bottom edge sits at vBot = 0.8509 at u = 0.50.
+      // - Bottom edge UV slope dvBot/du = 0.48637 (raw dy/dx = +0.43164, true W->E down-right isometric).
+      // - Cropping u=0.264..0.736 (span 0.472) advances by exactly 3 merlons per 32*z tile step with 1*z overlap each side,
+      //   while dynamic isoShearY locks top & bottom courses to exact 2:1 isometric tile slope (dy/dx = 0.5000) at every level.
+      const isoCropStart = 0.264;
+      const isoCropSpan = 0.472;
+      const isoW = 34.0 * z;
+      const isoH = stoneH / 0.6854;
+      const isoBaseY = cy + 6.0 * z;
       const isoLeft = cx - isoW * 0.5;
-      const isoTop = cy + 5.0 * z - 0.767 * isoH;
+      const isoTop = isoBaseY - 0.8509 * isoH;
+      const isoDrawnSlope = 0.48637 * ((isoCropSpan * isoH) / isoW);
+      const isoShearY = 0.5 - isoDrawnSlope;
 
-      // In stone_wall/horiz/sprite.jpg (trimmed 740x437): clean interior u=0.05..0.95 spans 65.4*z horizontally at 1:1 stone scale.
-      const horizCropStart = 0.05;
-      const horizCropSpan = 0.90;
-      const horizW = 65.4 * z;
-      const horizH = stoneH * 1.04;
-      const horizLeft = cx - horizW / 2;
-      const horizTop = cy + 5.5 * z - horizH;
+      // In stone_wall/horiz/sprite.jpg (trimmed 620x583): pure de-sheared interior of iso sprite.
+      // Full SW->NE span is 64*z center-to-center (+2*z anti-seam overlap = 66*z).
+      const horizCropStart = 0.0;
+      const horizCropSpan = 1.0;
+      const horizW = 66.0 * z;
+      const horizH = stoneH * 1.02;
+      const horizLeft = cx - horizW * 0.5;
+      const horizTop = cy + 6.0 * z - horizH;
 
-      // In stone_wall/vert/sprite.jpg (trimmed 250x1123): front ashlar face + dual crenellated parapet & timber wall-walk.
-      const vertW = 19.6 * z;
+      // In stone_wall/vert/sprite.jpg (trimmed 303x1150): straight 90° vertical N-S wall with twin crenellations & front ashlar end-face.
+      // Front ashlar face occupies bottom ~25% of sprite; cropping the bottom 58% yields 2.5 merlon pairs + full front face at 1:1 scale.
+      const vertW = 24.5 * z;
       const vertFullH = stoneH + 34.0 * z;
 
       // Flush attachment into stone/wood gatehouse flanks without redundant corner bastion
@@ -3726,21 +3804,21 @@ function drawProceduralFortification(args: {
       for (const d of activeDirs) {
         const edgePt = gridToScreen(ex + d.dx, ey + d.dy, camera, canvasWidth, canvasHeight);
         ctx.beginPath();
-        ctx.moveTo(cx + 3.0 * z, cy + 4.2 * z);
-        ctx.lineTo(edgePt.sx + 3.0 * z, edgePt.sy + 4.2 * z);
+        ctx.moveTo(cx + 3.0 * z, cy + 4.5 * z);
+        ctx.lineTo(edgePt.sx + 3.0 * z, edgePt.sy + 4.5 * z);
         ctx.stroke();
       }
       if (drawTurret) {
-        ctx.fillStyle = 'rgba(16, 20, 12, 0.26)';
+        ctx.fillStyle = 'rgba(16, 20, 12, 0.25)';
         ctx.beginPath();
-        ctx.ellipse(cx + 3.5 * z, cy + 6.5 * z, 18.0 * z, 9.0 * z, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx + 3.5 * z, cy + 7.5 * z, 19.0 * z, 9.5 * z, 0, 0, Math.PI * 2);
         ctx.fill();
       }
 
       if (!ent.completed) {
-        const bottomY = cy + 24 * z;
-        const totalRevealH = stoneH + 60 * z;
-        const shownH = totalRevealH * Math.max(0.22, ent.buildProgress);
+        const bottomY = cy + 20 * z;
+        const totalRevealH = stoneH + 36 * z;
+        const shownH = totalRevealH * Math.max(0.12, ent.buildProgress);
         ctx.beginPath();
         ctx.rect(cx - 56 * z, bottomY - shownH, 112 * z, shownH + 8 * z);
         ctx.clip();
@@ -3749,17 +3827,17 @@ function drawProceduralFortification(args: {
       const drawStoneIsoSlice = (mirror: boolean, half: 'full' | 'left' | 'right') => {
         const sw = isoSprite.width;
         const sh = isoSprite.height;
-        const uStart = half === 'right' ? 0.45 : 0;
-        const uSpan = half === 'full' ? 1 : 0.55;
+        const uStart = half === 'right' ? 0.44 : 0;
+        const uSpan = half === 'full' ? 1 : 0.56;
         const srcX = sw * (isoCropStart + isoCropSpan * uStart);
         const srcW = sw * (isoCropSpan * uSpan);
         ctx.save();
-        ctx.translate(cx, cy + 5.0 * z);
+        ctx.translate(cx, isoBaseY);
         if (mirror) {
           ctx.scale(-1, 1);
         }
-        ctx.transform(1, -0.0924, 0, 1, 0, 0);
-        ctx.translate(-cx, -(cy + 5.0 * z));
+        ctx.transform(1, isoShearY, 0, 1, 0, 0);
+        ctx.translate(-cx, -isoBaseY);
         ctx.drawImage(
           isoSprite.canvas,
           srcX,
@@ -3777,8 +3855,8 @@ function drawProceduralFortification(args: {
       const drawStoneHorizSlice = (half: 'full' | 'left' | 'right') => {
         const sw = horizSprite.width;
         const sh = horizSprite.height;
-        const uStart = half === 'right' ? 0.47 : 0;
-        const uSpan = half === 'full' ? 1 : 0.53;
+        const uStart = half === 'right' ? 0.46 : 0;
+        const uSpan = half === 'full' ? 1 : 0.54;
         const sx = sw * (horizCropStart + horizCropSpan * uStart);
         const sWidth = sw * (horizCropSpan * uSpan);
         ctx.drawImage(
@@ -3798,13 +3876,15 @@ function drawProceduralFortification(args: {
         const sw = vertSprite.width;
         const sh = vertSprite.height;
         if (mode === 'full') {
-          const baseY = cy + 21.0 * z;
+          const srcY = sh * 0.42;
+          const srcH = sh * 0.58;
+          const baseY = cy + 22.0 * z;
           ctx.drawImage(
             vertSprite.canvas,
             0,
-            0,
+            srcY,
             sw,
-            sh,
+            srcH,
             cx - vertW / 2,
             baseY - vertFullH,
             vertW,
@@ -3813,14 +3893,16 @@ function drawProceduralFortification(args: {
           return;
         }
         if (mode === 'nw') {
-          const baseY = cy + 6.0 * z;
+          const srcY = sh * 0.48;
+          const srcH = sh * 0.52;
+          const baseY = cy + 6.5 * z;
           const nwH = stoneH + 19.0 * z;
           ctx.drawImage(
             vertSprite.canvas,
             0,
-            0,
+            srcY,
             sw,
-            sh,
+            srcH,
             cx - vertW / 2,
             baseY - nwH,
             vertW,
@@ -3828,10 +3910,10 @@ function drawProceduralFortification(args: {
           );
           return;
         }
-        const srcY = sh * 0.24;
-        const srcH = sh * 0.76;
-        const drawH = stoneH + 17.0 * z;
-        const baseY = cy + 21.0 * z;
+        const srcY = sh * 0.54;
+        const srcH = sh * 0.46;
+        const drawH = stoneH + 17.5 * z;
+        const baseY = cy + 22.0 * z;
         ctx.drawImage(
           vertSprite.canvas,
           0,
@@ -3854,31 +3936,38 @@ function drawProceduralFortification(args: {
       } else if (isStraightPair && connNW && connSE) {
         drawStoneVertSegment('full');
       } else {
-        // Back half-segments (strict back-to-front isometric depth order)
+        // Back & tucking half-segments (all curtain stubs tuck cleanly into projecting corner/endpoint stone bastion)
         if (connNW) drawStoneVertSegment('nw');
         if (connN) drawStoneIsoSlice(true, drawTurret ? 'left' : 'full');
         if (connW) drawStoneIsoSlice(false, drawTurret ? 'left' : 'full');
         if (connNE) drawStoneHorizSlice(drawTurret ? 'right' : 'full');
         if (connSW) drawStoneHorizSlice(drawTurret ? 'left' : 'full');
+        if (drawTurret) {
+          if (connE) drawStoneIsoSlice(false, 'right');
+          if (connS) drawStoneIsoSlice(true, 'right');
+          if (connSE) drawStoneVertSegment('se');
+        }
 
         // Crenellated Adjarian stone corner/junction/endpoint turret matching stone gatehouse towers
+        // In stone_wall/post/sprite.jpg (trimmed 859x1135, aspect 0.7568):
+        // Isometric base center sits at y = 78% of sprite height; bottom apron tip is at y = 100% (+0.22 * postH below cy).
         if (drawTurret) {
-          const postH = stoneH * 1.38;
+          const postH = stoneH * 1.34;
           const postAspect = postSprite.width / Math.max(1, postSprite.height);
           const postW = postH * postAspect;
           ctx.drawImage(
             postSprite.canvas,
             cx - postW / 2,
-            cy + 11.5 * z - postH,
+            cy + postH * 0.22 - postH,
             postW,
             postH,
           );
+        } else {
+          // Flush gate join (no turret): draw full curtain segment in front order
+          if (connE) drawStoneIsoSlice(false, 'full');
+          if (connS) drawStoneIsoSlice(true, 'full');
+          if (connSE) drawStoneVertSegment('full');
         }
-
-        // Front half-segments (rendered in front of corner turret)
-        if (connE) drawStoneIsoSlice(false, drawTurret ? 'right' : 'full');
-        if (connS) drawStoneIsoSlice(true, drawTurret ? 'right' : 'full');
-        if (connSE) drawStoneVertSegment(drawTurret ? 'se' : 'full');
       }
 
       ctx.restore();

@@ -178,11 +178,11 @@ function triggerWallPartLoad(
 export function getPalisadePartSprite(
   part: PalisadeSpritePart,
 ): ProcessedPalisadePart | null {
-  const cacheKey = `palisade|v26|${part}`;
+  const cacheKey = `palisade|v28|${part}`;
   const cached = palisadePartCache.get(cacheKey);
   if (cached) return cached;
   for (const p of PALISADE_SPRITE_PARTS) {
-    triggerWallPartLoad('palisade', p, '26', palisadePartCache);
+    triggerWallPartLoad('palisade', p, '28', palisadePartCache);
   }
   return null;
 }
@@ -194,11 +194,11 @@ export function getPalisadePartSprite(
 export function getStoneWallPartSprite(
   part: StoneWallSpritePart,
 ): ProcessedPalisadePart | null {
-  const cacheKey = `stone_wall|v27|${part}`;
+  const cacheKey = `stone_wall|v28|${part}`;
   const cached = stoneWallPartCache.get(cacheKey);
   if (cached) return cached;
   for (const p of STONE_WALL_SPRITE_PARTS) {
-    triggerWallPartLoad('stone_wall', p, '27', stoneWallPartCache);
+    triggerWallPartLoad('stone_wall', p, '28', stoneWallPartCache);
   }
   return null;
 }
