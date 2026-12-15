@@ -15,9 +15,9 @@ const BASE_SEMVER: string = (() => {
     ) as { version?: string };
     return typeof pkg.version === 'string' && pkg.version.trim()
       ? pkg.version.trim()
-      : '2.1.0';
+      : '2.3.0';
   } catch {
-    return '2.1.0';
+    return '2.3.0';
   }
 })();
 
@@ -419,6 +419,7 @@ export default defineConfig(() => {
   const initialManifest = buildVersionManifest(import.meta.dirname);
   return {
     define: {
+      __APP_BASE_VERSION__: JSON.stringify(initialManifest.baseVersion),
       __APP_BUILD_ID__: JSON.stringify(initialManifest.buildId),
       __APP_BUILD_TIMESTAMP__: JSON.stringify(initialManifest.buildTimestamp),
     },

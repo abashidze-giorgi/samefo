@@ -145,8 +145,8 @@ export async function checkServerBuildVersion(force = false): Promise<void> {
     const remote = typeof data.buildId === 'string' ? data.buildId.trim() : '';
     if (
       remote &&
-      remote !== '2.1.0-unknown' &&
-      APP_BUILD_ID !== '2.1.0-dev' &&
+      !remote.endsWith('-unknown') &&
+      !APP_BUILD_ID.endsWith('-dev') &&
       remote !== APP_BUILD_ID
     ) {
       state = {

@@ -851,7 +851,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
             if (onLinePlanChange) onLinePlanChange(null);
           }
 
-          const activeFog = !editorMode ? fogOfWarRef.current : null;
+          const activeFog = !editorMode && !snapshot.activeRaid ? fogOfWarRef.current : null;
           if (activeFog) {
             activeFog.update(snapshot, currentUid, nowMs);
           }
@@ -949,7 +949,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
         if (mctx) {
           lastMinimapPaintMs = nowMs;
           lastMinimapCamSig = mmCamSig;
-          const activeFog = !editorMode ? fogOfWarRef.current : null;
+          const activeFog = !editorMode && !snapshot.activeRaid ? fogOfWarRef.current : null;
           const mapW = snapshot.mapWidth;
           const mapH = snapshot.mapHeight;
           const mapSeed = snapshot.mapSeed ?? snapshot.parameters.mapGeneration?.seed ?? 1011;
@@ -1156,7 +1156,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
   const pickEntityAtScreen = (sx: number, sy: number): EntityInstance | null => {
     const cam = cameraRef.current;
     const curSnap = liveSnapshotRef?.current ?? snapshot;
-    const activeFog = !editorMode ? fogOfWarRef.current : null;
+    const activeFog = !editorMode && !curSnap.activeRaid ? fogOfWarRef.current : null;
     const entities = Object.values(curSnap.entities).sort(
       (a, b) => b.x + b.y - (a.x + a.y),
     );
@@ -1820,7 +1820,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
 
       {/* Compact coordinate, terrain & depletable reserve readout in bottom-left */}
       {hoverTile && (() => {
-        const activeFog = !editorMode ? fogOfWarRef.current : null;
+        const activeFog = !editorMode && !snapshot.activeRaid ? fogOfWarRef.current : null;
         const fogState = activeFog ? activeFog.getTileState(hoverTile.x, hoverTile.y) : 2;
         if (fogState === 0) {
           return (

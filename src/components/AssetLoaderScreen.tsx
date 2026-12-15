@@ -21,6 +21,7 @@ function sourceLabelKa(source: SyncSource): string {
 }
 
 function storageLabelKa(mode: StorageEngineMode): string {
+  if (mode === 'desktop-disk') return 'მყარი დისკი';
   return mode === 'opfs+cache' ? 'OPFS დისკი' : 'ლოკალური ქეში';
 }
 
@@ -45,14 +46,29 @@ export const AssetLoaderScreen: React.FC<AssetLoaderScreenProps> = ({
   onRetry,
   onContinueOffline,
 }) => {
-  const downloadedStr = formatBytesHuman(progress.downloadedBytes);
-  const totalStr = formatBytesHuman(progress.totalBytes);
+  const isDelta = Boolean(progress.isDeltaUpdate);
+  const displayDownloadedBytes = isDelta
+    ? (progress.deltaDownloadedBytes ?? 0)
+    : progress.downloadedBytes;
+  const displayTotalBytes = isDelta
+    ? (progress.deltaTotalBytes ?? 0)
+    : progress.totalBytes;
+  const displayCompletedFiles = isDelta
+    ? (progress.deltaCompletedFiles ?? 0)
+    : progress.completedFiles;
+  const displayTotalFiles = isDelta
+    ? (progress.deltaTotalFiles ?? 0)
+    : progress.totalFiles;
+
+  const downloadedStr = formatBytesHuman(displayDownloadedBytes);
+  const totalStr = formatBytesHuman(displayTotalBytes);
   const clampedPct = Math.max(
     0,
     Math.min(100, Math.round(progress.progressPercent)),
   );
   const speedText = formatSpeedKa(progress.bytesPerSec);
   const etaText = formatEtaKa(progress.etaSeconds);
+  const unchangedCount = progress.unchangedFiles ?? progress.resumedFiles ?? 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1B241E] text-[#F2E9D8] p-4 sm:p-6 select-none">
@@ -83,7 +99,9 @@ export const AssetLoaderScreen: React.FC<AssetLoaderScreenProps> = ({
               ფეოდალები
             </h2>
             <p className="text-xs text-[#B8AA92]">
-              ლოკალური დისკის რესურსების სინქრონიზაცია
+              {isDelta
+                ? 'მხოლოდ ახალი და განახლებული რესურსების ჩამოტვირთვა'
+                : 'ლოკალური დისკის რესურსების სინქრონიზაცია'}
             </p>
           </div>
         </div>
@@ -106,7 +124,7 @@ export const AssetLoaderScreen: React.FC<AssetLoaderScreenProps> = ({
                 {progress.insufficientSpace &&
                   progress.requiredBytes != null &&
                   progress.availableBytes != null && (
-                    <div className="pt-1 font-numeric text-[11px] text-[#C89B3C]">
+                    <div className="pt-1 font-numeric tabular-nums text-[11px] text-[#C89B3C]">
                       საჭიროა: {formatBytesHuman(progress.requiredBytes)} · თავისუფალია:{' '}
                       {formatBytesHuman(progress.availableBytes)}
                     </div>
@@ -140,7 +158,7 @@ export const AssetLoaderScreen: React.FC<AssetLoaderScreenProps> = ({
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-3 text-xs">
               <span className="text-[#F2E9D8] truncate">{progress.statusText}</span>
-              <span className="font-numeric text-[#C89B3C] font-semibold shrink-0">
+              <span className="font-numeric tabular-nums text-[#C89B3C] font-semibold shrink-0">
                 {clampedPct}%
               </span>
             </div>
@@ -152,26 +170,26 @@ export const AssetLoaderScreen: React.FC<AssetLoaderScreenProps> = ({
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#B8AA92] font-numeric">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#B8AA92] font-numeric tabular-nums">
               <span>
-                {progress.totalBytes > 0
+                {displayTotalBytes > 0
                   ? `${downloadedStr} / ${totalStr}`
                   : 'მანიფესტის წაკითხვა...'}
               </span>
               <span>
-                {progress.totalFiles > 0
-                  ? `${progress.completedFiles} / ${progress.totalFiles} ფაილი`
+                {displayTotalFiles > 0
+                  ? `${displayCompletedFiles} / ${displayTotalFiles} ფაილი`
                   : '—'}
               </span>
             </div>
 
-            {(speedText || etaText || (progress.resumedFiles ?? 0) > 0) && (
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#B8AA92] font-numeric">
+            {(speedText || etaText || unchangedCount > 0) && (
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#B8AA92] font-numeric tabular-nums">
                 <span>
                   {speedText
                     ? `${speedText}${etaText ? ` · დარჩა ${etaText}` : ''}`
-                    : (progress.resumedFiles ?? 0) > 0
-                      ? `გაგრძელება დისკიდან (${progress.resumedFiles} ფაილი მზადაა)`
+                    : unchangedCount > 0
+                      ? `უცვლელი გამოტოვებულია: ${unchangedCount} ფაილი`
                       : ''}
                 </span>
                 <span className="text-[#C89B3C]/90">
@@ -184,8 +202,16 @@ export const AssetLoaderScreen: React.FC<AssetLoaderScreenProps> = ({
               <span>წყარო: {sourceLabelKa(progress.activeSource)}</span>
               <span aria-hidden="true">·</span>
               <span>{storageLabelKa(progress.storageMode)}</span>
+              {isDelta && unchangedCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-numeric tabular-nums">
+                    უცვლელი: {unchangedCount}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
-              <span className="font-numeric">v{progress.version}</span>
+              <span className="font-numeric tabular-nums">v{progress.version}</span>
             </div>
           </div>
         )}

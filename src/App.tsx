@@ -183,6 +183,7 @@ import { checkServerBuildVersion } from './game/appUpdater.ts';
 import {
   checkAndDownloadAssets,
   clearLocalAssetCache,
+  formatBytesHuman,
   getLocalCacheStats,
   loadCachedGameParameters,
   requestPersistentStorage,
@@ -255,18 +256,19 @@ export default function App() {
     await refreshCacheStats();
   }, [refreshCacheStats]);
 
-  const runAssetSync = useCallback(async (forceCheck = false) => {
+  const toastCallbackRef = useRef<
+    (text: string, tone?: 'info' | 'error') => void
+  >(() => {});
+
+  const runAssetSync = useCallback(async (userTriggered = false) => {
     setSyncingAssets(true);
     try {
-      if (forceCheck) {
+      if (userTriggered) {
         void checkServerBuildVersion(true);
       }
-      const finalState = await checkAndDownloadAssets(
-        (prog) => {
-          setSyncProgress(prog);
-        },
-        { forceCheck },
-      );
+      const finalState = await checkAndDownloadAssets((prog) => {
+        setSyncProgress(prog);
+      });
 
       await refreshCacheStats();
 
@@ -281,6 +283,15 @@ export default function App() {
       }
 
       if (finalState.isComplete && !finalState.hasError) {
+        if (userTriggered) {
+          if (finalState.wasUpToDate) {
+            toastCallbackRef.current('ყველა რესურსი უახლესია — ჩამოსატვირთი არაფერია.');
+          } else if (finalState.isDeltaUpdate) {
+            toastCallbackRef.current(
+              `განახლდა ${finalState.deltaTotalFiles ?? 0} ფაილი (${formatBytesHuman(finalState.deltaTotalBytes ?? 0)})`,
+            );
+          }
+        }
         const delayMs = finalState.wasUpToDate ? 120 : 380;
         window.setTimeout(() => setSyncProgress(null), delayMs);
       }
@@ -462,6 +473,7 @@ export default function App() {
     setToast({ text, tone });
     if (tone === 'error') tacticalAudio.play('error');
   }, []);
+  toastCallbackRef.current = showToast;
 
   useEffect(() => {
     if (!toast) return;

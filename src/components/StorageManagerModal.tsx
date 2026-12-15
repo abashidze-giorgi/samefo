@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { AudioSettingsContent } from './SoundMixerPanel.tsx';
+import { APP_BASE_VERSION } from '../core/buildInfo.ts';
 import {
   formatBytesHuman,
   type LocalCacheStats,
@@ -756,7 +757,7 @@ export const StorageManagerModal: React.FC<StorageManagerModalProps> = ({
                         დესკტოპის ავტო-განახლება (GitHub)
                       </span>
                       <span className="font-numeric text-[#B8AA92]">
-                        v{desktopUpdate?.currentVersion ?? systemInfo?.appVersion ?? '2.1.0'}
+                        v{desktopUpdate?.currentVersion ?? systemInfo?.appVersion ?? APP_BASE_VERSION}
                       </span>
                     </div>
 

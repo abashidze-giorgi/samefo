@@ -25,8 +25,26 @@ import {
 } from './opfsStorage.ts';
 import { getDesktopBridge } from '../desktop/desktopBridge.ts';
 import type { DesktopDiskStats } from '../desktop/types.ts';
+import {
+  computeAssetDeltaPlan,
+  type AssetCategory,
+  type AssetDeltaPlan,
+  type AssetIntegrityProbe,
+  type ManifestAssetEntry,
+  type StoredFileMeta,
+} from './assetDeltaPlanner.ts';
 
-export { formatBytesHuman, requestPersistentStorage, type StorageQuotaInfo };
+export {
+  computeAssetDeltaPlan,
+  formatBytesHuman,
+  requestPersistentStorage,
+  type AssetCategory,
+  type AssetDeltaPlan,
+  type AssetIntegrityProbe,
+  type ManifestAssetEntry,
+  type StorageQuotaInfo,
+  type StoredFileMeta,
+};
 
 export const ASSET_CACHE_NAME = 'feodalebi-assets-v1';
 const IDB_NAME = 'feodalebi-local-store';
@@ -60,7 +78,6 @@ export function toGitHubRawAssetUrl(
 // Files larger than 25 MB (or any video) stream directly into OPFS without duplicating into Cache Storage.
 const LARGE_OPFS_ONLY_BYTES = 25 * 1024 * 1024;
 
-export type AssetCategory = 'image' | 'audio' | 'video' | 'config' | 'map';
 export type SyncSource = 'cache' | 'server' | 'github' | 'hybrid';
 export type StorageEngineMode = 'desktop-disk' | 'opfs+cache' | 'cache';
 
@@ -68,15 +85,6 @@ export type CategoryStorageBreakdown = Record<
   AssetCategory,
   { count: number; bytes: number }
 >;
-
-export interface ManifestAssetEntry {
-  id: string;
-  category: AssetCategory;
-  url: string;
-  githubPath: string;
-  size: number;
-  hash: string;
-}
 
 export interface VersionManifest {
   version: string;
@@ -96,6 +104,12 @@ export interface SyncProgress {
   totalBytes: number;
   completedFiles: number;
   totalFiles: number;
+  deltaDownloadedBytes?: number;
+  deltaTotalBytes?: number;
+  deltaCompletedFiles?: number;
+  deltaTotalFiles?: number;
+  unchangedFiles?: number;
+  isDeltaUpdate?: boolean;
   currentCategory: 'manifest' | AssetCategory | 'done';
   activeSource: SyncSource;
   storageMode: StorageEngineMode;
@@ -125,17 +139,6 @@ export interface LocalCacheStats {
   storageMode: StorageEngineMode;
   quota: StorageQuotaInfo;
   categories: CategoryStorageBreakdown;
-}
-
-interface StoredFileMeta {
-  hash: string;
-  size: number;
-  cachedAt: number;
-  source: 'server' | 'github';
-  category: AssetCategory;
-  opfsPath?: string;
-  storedInOpfs?: boolean;
-  storedInCache?: boolean;
 }
 
 interface StoredManifestMeta {
@@ -659,7 +662,6 @@ export async function clearLocalAssetCache(): Promise<void> {
 
 export async function checkAndDownloadAssets(
   onProgress: (progress: SyncProgress) => void,
-  options?: { forceCheck?: boolean },
 ): Promise<SyncProgress> {
   const desktop = getDesktopBridge();
   if (!desktop) {
@@ -797,43 +799,110 @@ export async function checkAndDownloadAssets(
       ? await caches.open(ASSET_CACHE_NAME).catch(() => null)
       : null;
 
-  // Determine which assets are already intact on disk (Resumable SHA-256 delta check)
-  const toDownload: ManifestAssetEntry[] = [];
-  const nextFiles: Record<string, StoredFileMeta> = {};
-  let baselineBytes = 0;
-  let completedFiles = 0;
+  // Probe local integrity & build immutable SHA-256 delta plan (Law 15)
+  const probesByUrl: Record<string, AssetIntegrityProbe> = {};
+  const probeQueue = [...assets];
+  const probeWorkers = Math.min(16, probeQueue.length);
 
-  for (const asset of assets) {
-    const prev = previousFiles[asset.url];
-    const opfsPath = getOpfsRelativePath(asset.category, asset.url);
-    const opfsOnly = isOpfsOnlyAsset(asset, opfsSupported);
-    let intact = false;
+  await Promise.all(
+    Array.from({ length: probeWorkers }, async () => {
+      while (probeQueue.length > 0) {
+        const asset = probeQueue.shift();
+        if (!asset) break;
 
-    if (!options?.forceCheck && prev && prev.hash === asset.hash) {
-      if (desktop) {
-        intact = await desktop.hasAsset(opfsPath).catch(() => false);
-      } else if (opfsOnly) {
-        intact = await hasOpfsFile(opfsPath);
-      } else {
-        const hasCache = cache
-          ? Boolean(await cache.match(asset.url).catch(() => undefined))
-          : false;
-        const hasOpfs = opfsSupported ? await hasOpfsFile(opfsPath) : true;
-        intact = (cache ? hasCache : true) && hasOpfs;
+        const prev = previousFiles[asset.url];
+        const opfsPath = getOpfsRelativePath(asset.category, asset.url);
+        const opfsOnly = isOpfsOnlyAsset(asset, opfsSupported);
+        const hashMatches = Boolean(prev && prev.hash && prev.hash === asset.hash);
+
+        if (!hashMatches) {
+          probesByUrl[asset.url] = {
+            existsInPrimaryStore: false,
+            existsInCacheStore: false,
+            needsOpfsOnly: desktop ? true : opfsOnly,
+          };
+          continue;
+        }
+
+        if (desktop) {
+          const hasDisk = await desktop.hasAsset(opfsPath).catch(() => false);
+          probesByUrl[asset.url] = {
+            existsInPrimaryStore: hasDisk,
+            existsInCacheStore: false,
+            needsOpfsOnly: true,
+          };
+        } else {
+          const [hasOpfs, hasCache] = await Promise.all([
+            opfsSupported ? hasOpfsFile(opfsPath) : Promise.resolve(false),
+            !opfsOnly && cache
+              ? cache
+                  .match(asset.url)
+                  .then((m) => Boolean(m))
+                  .catch(() => false)
+              : Promise.resolve(false),
+          ]);
+          probesByUrl[asset.url] = {
+            existsInPrimaryStore: opfsSupported ? hasOpfs : hasCache,
+            existsInCacheStore: cache ? hasCache : true,
+            needsOpfsOnly: opfsOnly || !cache,
+          };
+        }
       }
-    }
+    }),
+  );
 
-    if (intact && prev) {
-      nextFiles[asset.url] = {
-        ...prev,
-        opfsPath: desktop || opfsSupported ? opfsPath : prev.opfsPath,
-        storedInOpfs: opfsSupported,
-        storedInCache: !desktop && !opfsOnly && Boolean(cache),
-      };
-      baselineBytes += asset.size;
-      completedFiles += 1;
-    } else {
-      toDownload.push(asset);
+  const deltaPlan = computeAssetDeltaPlan(assets, previousFiles, probesByUrl);
+  const toDownload: ManifestAssetEntry[] = [...deltaPlan.toDownload];
+  const nextFiles: Record<string, StoredFileMeta> = {};
+
+  for (const [url, prev] of Object.entries(deltaPlan.unchangedFiles)) {
+    const assetMatch = assets.find((a) => a.url === url);
+    const opfsPath = getOpfsRelativePath(prev.category, url);
+    const opfsOnly = assetMatch ? isOpfsOnlyAsset(assetMatch, opfsSupported) : false;
+    nextFiles[url] = {
+      ...prev,
+      opfsPath: desktop || opfsSupported ? opfsPath : prev.opfsPath,
+      storedInOpfs: opfsSupported,
+      storedInCache: !desktop && !opfsOnly && Boolean(cache),
+    };
+  }
+
+  let baselineBytes = deltaPlan.unchangedBytes;
+  let completedFiles = deltaPlan.unchangedCount;
+
+  // Local self-healing: if OPFS has the matching-hash file but Cache Storage evicted it,
+  // copy locally from OPFS into Cache Storage with 0 network bytes downloaded.
+  if (!desktop && cache && deltaPlan.toHealCacheFromOpfs.length > 0) {
+    for (const { asset, prev } of deltaPlan.toHealCacheFromOpfs) {
+      const opfsPath = getOpfsRelativePath(asset.category, asset.url);
+      let healed = false;
+      try {
+        const opfsFile = await getOpfsFile(opfsPath);
+        if (opfsFile && opfsFile.size > 0) {
+          const contentType = guessContentType(asset.url, opfsFile.type || '');
+          const responseToStore = new Response(opfsFile, {
+            status: 200,
+            statusText: 'OK',
+            headers: {
+              'Content-Type': contentType,
+              'Content-Length': String(opfsFile.size),
+              'X-Feodalebi-Hash': asset.hash,
+              'X-Feodalebi-Source': prev.source || 'opfs-heal',
+            },
+          });
+          await cache.put(asset.url, responseToStore);
+          healed = true;
+        }
+      } catch {
+        healed = false;
+      }
+
+      if (!healed) {
+        delete nextFiles[asset.url];
+        baselineBytes = Math.max(0, baselineBytes - Math.max(0, asset.size || 0));
+        completedFiles = Math.max(0, completedFiles - 1);
+        toDownload.push(asset);
+      }
     }
   }
 
@@ -880,6 +949,12 @@ export async function checkAndDownloadAssets(
       totalBytes,
       completedFiles: totalFiles,
       totalFiles,
+      deltaDownloadedBytes: 0,
+      deltaTotalBytes: 0,
+      deltaCompletedFiles: 0,
+      deltaTotalFiles: 0,
+      unchangedFiles: totalFiles,
+      isDeltaUpdate: false,
       currentCategory: 'done',
       activeSource: 'cache',
       storageMode,
@@ -893,11 +968,13 @@ export async function checkAndDownloadAssets(
     return upToDateState;
   }
 
-  // Pre-flight disk quota verification before downloading potentially large packs
+  // Pre-flight disk quota verification strictly for delta download bytes
+  const deltaTotalFiles = toDownload.length;
   const requiredDownloadBytes = toDownload.reduce(
     (sum, item) => sum + Math.max(0, item.size || 0),
     0,
   );
+  const isDeltaUpdate = resumedFiles > 0;
   // Require ~5% headroom (or dual-store factor for non-video assets when both OPFS+Cache are used)
   const estimatedDiskNeed = toDownload.reduce((sum, item) => {
     const sz = Math.max(0, item.size || 0);
@@ -913,11 +990,19 @@ export async function checkAndDownloadAssets(
   ) {
     const lowSpaceState: SyncProgress = {
       statusText: 'მოწყობილობის დისკზე საკმარისი ადგილი არ არის.',
-      progressPercent: Math.round((baselineBytes / Math.max(1, totalBytes)) * 100),
+      progressPercent: isDeltaUpdate
+        ? 0
+        : Math.round((baselineBytes / Math.max(1, totalBytes)) * 100),
       downloadedBytes: baselineBytes,
       totalBytes,
       completedFiles,
       totalFiles,
+      deltaDownloadedBytes: 0,
+      deltaTotalBytes: requiredDownloadBytes,
+      deltaCompletedFiles: 0,
+      deltaTotalFiles,
+      unchangedFiles: resumedFiles,
+      isDeltaUpdate,
       currentCategory: 'manifest',
       activeSource: manifestSource,
       storageMode,
@@ -941,12 +1026,13 @@ export async function checkAndDownloadAssets(
   let usedGithub = manifestSource === 'github';
   let failedCount = 0;
   let liveSessionBytes = 0;
+  let deltaCompletedFiles = 0;
   let lastProgressEmitMs = 0;
 
   // Sliding window for accurate live download speed (MB/s) & ETA
   const speedWindow: Array<{ t: number; bytes: number }> = [];
   const computeSpeedAndEta = (
-    currentDownloaded: number,
+    currentDeltaDownloaded: number,
   ): { bytesPerSec: number; etaSeconds: number | null } => {
     const now = performance.now();
     const cutoff = now - 3000;
@@ -959,7 +1045,7 @@ export async function checkAndDownloadAssets(
     const sumBytes = speedWindow.reduce((s, item) => s + item.bytes, 0);
     const elapsedMs = Math.max(250, now - speedWindow[0].t);
     const bytesPerSec = Math.round((sumBytes / elapsedMs) * 1000);
-    const remaining = Math.max(0, totalBytes - currentDownloaded);
+    const remaining = Math.max(0, requiredDownloadBytes - currentDeltaDownloaded);
     const etaSeconds =
       bytesPerSec > 0 ? Math.max(1, Math.ceil(remaining / bytesPerSec)) : null;
     return { bytesPerSec, etaSeconds };
@@ -976,18 +1062,27 @@ export async function checkAndDownloadAssets(
     if (!force && now - lastProgressEmitMs < 110) return;
     lastProgressEmitMs = now;
 
+    const deltaDownloaded = Math.min(requiredDownloadBytes, liveSessionBytes);
     const currentDownloaded = Math.min(
       totalBytes,
       baselineBytes + liveSessionBytes,
     );
-    const { bytesPerSec, etaSeconds } = computeSpeedAndEta(currentDownloaded);
-    const pct = Math.min(
-      99,
-      Math.max(
-        5,
-        Math.round((currentDownloaded / Math.max(1, totalBytes)) * 100),
-      ),
-    );
+    const { bytesPerSec, etaSeconds } = computeSpeedAndEta(deltaDownloaded);
+    const pct = isDeltaUpdate
+      ? Math.min(
+          99,
+          Math.max(
+            2,
+            Math.round((deltaDownloaded / Math.max(1, requiredDownloadBytes)) * 100),
+          ),
+        )
+      : Math.min(
+          99,
+          Math.max(
+            5,
+            Math.round((currentDownloaded / Math.max(1, totalBytes)) * 100),
+          ),
+        );
 
     onProgress({
       statusText: categoryLabelKa(category),
@@ -996,6 +1091,12 @@ export async function checkAndDownloadAssets(
       totalBytes,
       completedFiles,
       totalFiles,
+      deltaDownloadedBytes: deltaDownloaded,
+      deltaTotalBytes: requiredDownloadBytes,
+      deltaCompletedFiles,
+      deltaTotalFiles,
+      unchangedFiles: resumedFiles,
+      isDeltaUpdate,
       currentCategory: category,
       activeSource: resolveActiveSource(),
       storageMode,
@@ -1192,6 +1293,7 @@ export async function checkAndDownloadAssets(
         }
       } finally {
         completedFiles += 1;
+        deltaCompletedFiles += 1;
         emitProgress(asset.category, true);
       }
     }
@@ -1282,6 +1384,12 @@ export async function checkAndDownloadAssets(
       totalBytes,
       completedFiles: 0,
       totalFiles,
+      deltaDownloadedBytes: 0,
+      deltaTotalBytes: requiredDownloadBytes,
+      deltaCompletedFiles: 0,
+      deltaTotalFiles,
+      unchangedFiles: resumedFiles,
+      isDeltaUpdate,
       currentCategory: 'manifest',
       activeSource: resolveActiveSource(),
       storageMode,
@@ -1302,16 +1410,24 @@ export async function checkAndDownloadAssets(
     statusText:
       failedCount > 0
         ? `სინქრონიზაცია დასრულდა (${failedCount} ფაილი გადაიდო)`
-        : desktop
-          ? 'ყველა რესურსი შენახულია კომპიუტერის მყარ დისკზე'
-          : opfsSupported
-            ? 'ყველა რესურსი შენახულია ლოკალურ OPFS დისკზე'
-            : 'ყველა რესურსი შენახულია მოწყობილობაზე',
+        : isDeltaUpdate
+          ? `განახლდა ${deltaTotalFiles} ფაილი`
+          : desktop
+            ? 'ყველა რესურსი შენახულია კომპიუტერის მყარ დისკზე'
+            : opfsSupported
+              ? 'ყველა რესურსი შენახულია ლოკალურ OPFS დისკზე'
+              : 'ყველა რესურსი შენახულია მოწყობილობაზე',
     progressPercent: 100,
     downloadedBytes: totalBytes,
     totalBytes,
     completedFiles: totalFiles,
     totalFiles,
+    deltaDownloadedBytes: requiredDownloadBytes,
+    deltaTotalBytes: requiredDownloadBytes,
+    deltaCompletedFiles: deltaTotalFiles,
+    deltaTotalFiles,
+    unchangedFiles: resumedFiles,
+    isDeltaUpdate,
     currentCategory: 'done',
     activeSource: resolveActiveSource(),
     storageMode,

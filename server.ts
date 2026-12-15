@@ -49,6 +49,18 @@ import {
 } from './src/desktop/releaseInfo.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
+const SERVER_BASE_SEMVER: string = (() => {
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'),
+    ) as { version?: string };
+    return typeof pkg.version === 'string' && pkg.version.trim()
+      ? pkg.version.trim()
+      : '2.3.0';
+  } catch {
+    return '2.3.0';
+  }
+})();
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
@@ -134,8 +146,8 @@ app.get('/api/version', (_req, res) => {
         buildTimestamp?: number;
       };
       res.json({
-        buildId: parsed.buildId ?? parsed.version ?? '2.1.0-unknown',
-        version: parsed.version ?? '2.1.0-unknown',
+        buildId: parsed.buildId ?? parsed.version ?? `${SERVER_BASE_SEMVER}-unknown`,
+        version: parsed.version ?? `${SERVER_BASE_SEMVER}-unknown`,
         buildTimestamp: parsed.buildTimestamp ?? 0,
       });
       return;
@@ -144,8 +156,8 @@ app.get('/api/version', (_req, res) => {
     }
   }
   res.json({
-    buildId: '2.1.0-unknown',
-    version: '2.1.0-unknown',
+    buildId: `${SERVER_BASE_SEMVER}-unknown`,
+    version: `${SERVER_BASE_SEMVER}-unknown`,
     buildTimestamp: 0,
   });
 });
@@ -284,8 +296,14 @@ app.post('/api/decisions/evaluate', async (req, res) => {
 
     res.json(evaluation);
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : 'სავაზირეო შეფასების შეცდომა.';
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    let message = rawMsg;
+    const lower = rawMsg.toLowerCase();
+    if (lower.includes('rate exceeded') || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('429')) {
+      message = 'სავაზირეო შეფასების ლიმიტი (Rate exceeded / Quota) ამოწურულია. გთხოვთ სცადოთ რამდენიმე წუთში.';
+    } else if (message.includes('GEMINI_API_KEY')) {
+      message = 'GEMINI_API_KEY არ არის კონფიგურირებული სერვერზე.';
+    }
     const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
     console.error('Decisions API error:', error);
     res.status(status).json({ error: message });
