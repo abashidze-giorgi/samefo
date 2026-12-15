@@ -204,6 +204,7 @@ function buildInitialEmptySnapshot(params: GameParameters): WorldSnapshot {
     players: {},
     entities: {},
     recentEffects: [],
+    projectiles: [],
     parameters: params,
   };
 }
@@ -431,6 +432,7 @@ export default function App() {
   >(new Map());
   const saveRequestSeqRef = useRef<number>(0);
   const seenEffectIdsRef = useRef<Set<string>>(new Set());
+  const seenProjectileIdsRef = useRef<Set<string>>(new Set());
   const saveGuardBlockedRef = useRef<boolean>(false);
   const recoveryCandidatesBySectorRef = useRef<Map<string, VaultBackupEntry[]>>(
     new Map(),
@@ -501,9 +503,6 @@ export default function App() {
           case 'melee':
             tacticalAudio.playCue('sword_clash');
             break;
-          case 'arrow':
-            tacticalAudio.playCue('arrow_loose');
-            break;
           case 'build':
           case 'repair':
             tacticalAudio.playCue('hammer_strike');
@@ -529,6 +528,27 @@ export default function App() {
       seenEffectIdsRef.current = activeIds;
     }
   }, [snapshot.recentEffects, screen]);
+
+  // Play bow/crossbow loose audio when a new ballistic projectile launches
+  useEffect(() => {
+    const projectiles = snapshot.projectiles;
+    if (!projectiles || projectiles.length === 0) return;
+    const seen = seenProjectileIdsRef.current;
+    if (screen === 'world') {
+      for (const p of projectiles) {
+        if (seen.has(p.id)) continue;
+        seen.add(p.id);
+        tacticalAudio.playCue('arrow_loose');
+      }
+    } else {
+      for (const p of projectiles) {
+        seen.add(p.id);
+      }
+    }
+    if (seen.size > 400) {
+      seenProjectileIdsRef.current = new Set(projectiles.map((p) => p.id));
+    }
+  }, [snapshot.projectiles, screen]);
 
   const sendCommand = useCallback((cmd: ClientCommand) => {
     const ws = wsRef.current;
@@ -1527,7 +1547,8 @@ export default function App() {
             const incoming = msg.snapshot;
             const incomingParams = incoming.parameters;
             const resolvedParams = incomingParams
-              ? incomingParams.version >= 19 &&
+              ? incomingParams.version >= 25 &&
+                incomingParams.unitUpgradeConfig &&
                 incomingParams.buildings?.house &&
                 incomingParams.buildings?.market &&
                 incomingParams.buildings?.artillery_foundry &&
@@ -1550,6 +1571,7 @@ export default function App() {
             const mergedSnap: WorldSnapshot = {
               ...incoming,
               parameters: resolvedParams ?? prevSnap.parameters,
+              projectiles: incoming.projectiles ?? [],
               terrainOverrides:
                 incoming.terrainOverrides !== undefined
                   ? incoming.terrainOverrides
@@ -4900,6 +4922,15 @@ export default function App() {
                       type: 'command:research_tech',
                       buildingEntityId,
                       techId,
+                    });
+                    tacticalAudio.play('save');
+                  }}
+                  onResearchUnitUpgrade={(buildingEntityId, unitModuleId, stat) => {
+                    sendCommand({
+                      type: 'command:research_unit_upgrade',
+                      buildingEntityId,
+                      unitModuleId,
+                      stat,
                     });
                     tacticalAudio.play('save');
                   }}

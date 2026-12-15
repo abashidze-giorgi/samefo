@@ -25,6 +25,9 @@ import {
   type UnitBranch,
   type UnitCombatStance,
   type UnitParam,
+  type UnitStatUpgradesMap,
+  type UnitUpgradeConfig,
+  type UnitUpgradeStat,
   type UpgradeEffectKind,
   type UpgradeLevelEffect,
 } from './types.ts';
@@ -53,6 +56,132 @@ export function getDefaultUnitStance(
 
 export function getDefaultParameters(): GameParameters {
   return JSON.parse(JSON.stringify(rawParameters)) as GameParameters;
+}
+
+export const DEFAULT_UNIT_UPGRADE_CONFIG: Required<UnitUpgradeConfig> = {
+  maxLevel: 12,
+  bonusPerLevelPercent: 10,
+  researchTimeSec: 15,
+  baseGoldCost: 50,
+  baseSecondaryCost: 50,
+  costMultiplier: 1.75,
+  levelAmounts: [50, 90, 155, 270, 475, 830, 1450, 2540, 4450, 7800, 13600, 23800],
+};
+
+export function getUnitUpgradeConfig(
+  paramsOrConfig?: GameParameters | UnitUpgradeConfig | null,
+): Required<UnitUpgradeConfig> {
+  const raw =
+    paramsOrConfig && 'unitUpgradeConfig' in paramsOrConfig
+      ? paramsOrConfig.unitUpgradeConfig
+      : paramsOrConfig && 'maxLevel' in paramsOrConfig
+        ? paramsOrConfig
+        : undefined;
+  const maxLevel = clampInt(raw?.maxLevel, 1, 20, DEFAULT_UNIT_UPGRADE_CONFIG.maxLevel);
+  const bonusPerLevelPercent = clampNumber(
+    raw?.bonusPerLevelPercent,
+    1,
+    100,
+    DEFAULT_UNIT_UPGRADE_CONFIG.bonusPerLevelPercent,
+  );
+  const researchTimeSec = clampInt(
+    raw?.researchTimeSec,
+    2,
+    300,
+    DEFAULT_UNIT_UPGRADE_CONFIG.researchTimeSec,
+  );
+  const baseGoldCost = clampInt(
+    raw?.baseGoldCost,
+    1,
+    50000,
+    DEFAULT_UNIT_UPGRADE_CONFIG.baseGoldCost,
+  );
+  const baseSecondaryCost = clampInt(
+    raw?.baseSecondaryCost,
+    1,
+    50000,
+    DEFAULT_UNIT_UPGRADE_CONFIG.baseSecondaryCost,
+  );
+  const costMultiplier = clampNumber(
+    raw?.costMultiplier,
+    1,
+    10,
+    DEFAULT_UNIT_UPGRADE_CONFIG.costMultiplier,
+  );
+  const levelAmounts =
+    Array.isArray(raw?.levelAmounts) && raw.levelAmounts.length >= maxLevel
+      ? raw.levelAmounts
+          .slice(0, maxLevel)
+          .map((n, idx) =>
+            clampInt(n, 1, 500000, DEFAULT_UNIT_UPGRADE_CONFIG.levelAmounts[idx] ?? 50),
+          )
+      : [...DEFAULT_UNIT_UPGRADE_CONFIG.levelAmounts];
+  return {
+    maxLevel,
+    bonusPerLevelPercent,
+    researchTimeSec,
+    baseGoldCost,
+    baseSecondaryCost,
+    costMultiplier,
+    levelAmounts,
+  };
+}
+
+export function isUnitEligibleForStatUpgrades(uParams: UnitParam | undefined | null): boolean {
+  return Boolean(
+    uParams &&
+      uParams.branch !== 'civilian' &&
+      uParams.branch !== 'artillery' &&
+      !uParams.canBuild,
+  );
+}
+
+export function getUnitStatUpgradeLevel(
+  unitUpgrades: UnitStatUpgradesMap | undefined | null,
+  unitModuleId: string,
+  stat: UnitUpgradeStat,
+  maxLevel = DEFAULT_UNIT_UPGRADE_CONFIG.maxLevel,
+): number {
+  const raw = unitUpgrades?.[unitModuleId]?.[stat];
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  return Math.max(0, Math.min(maxLevel, Math.floor(raw)));
+}
+
+export function getUnitUpgradeMultiplier(
+  level: number,
+  bonusPerLevelPercent = DEFAULT_UNIT_UPGRADE_CONFIG.bonusPerLevelPercent,
+): number {
+  const safeLevel = Math.max(0, Math.min(20, Math.floor(level)));
+  if (safeLevel <= 0) return 1;
+  return Math.pow(1 + bonusPerLevelPercent / 100, safeLevel);
+}
+
+export function getUnitUpgradeCost(
+  paramsOrConfig: GameParameters | UnitUpgradeConfig | null | undefined,
+  stat: UnitUpgradeStat,
+  targetLevel: number,
+): ResourceBundle {
+  const cfg = getUnitUpgradeConfig(paramsOrConfig);
+  const lv = Math.max(1, Math.min(cfg.maxLevel, Math.floor(targetLevel)));
+  const usesDefaultAmounts =
+    cfg.baseGoldCost === DEFAULT_UNIT_UPGRADE_CONFIG.baseGoldCost &&
+    cfg.baseSecondaryCost === DEFAULT_UNIT_UPGRADE_CONFIG.baseSecondaryCost &&
+    Math.abs(cfg.costMultiplier - DEFAULT_UNIT_UPGRADE_CONFIG.costMultiplier) < 0.001 &&
+    cfg.levelAmounts.length >= lv;
+  const goldAmount = usesDefaultAmounts
+    ? cfg.levelAmounts[lv - 1]
+    : Math.max(1, Math.round(cfg.baseGoldCost * Math.pow(cfg.costMultiplier, lv - 1)));
+  const secondaryAmount = usesDefaultAmounts
+    ? cfg.levelAmounts[lv - 1]
+    : Math.max(1, Math.round(cfg.baseSecondaryCost * Math.pow(cfg.costMultiplier, lv - 1)));
+  const cost = createEmptyResources();
+  cost.gold = goldAmount;
+  if (stat === 'attack') {
+    cost.iron = secondaryAmount;
+  } else {
+    cost.coal = secondaryAmount;
+  }
+  return cost;
 }
 
 export function createEmptyResources(): ResourceBundle {
@@ -1403,13 +1532,22 @@ export function getUnitEffectiveRange(
   uParams: UnitParam | undefined,
   researchedTechs: string[] | undefined,
   params: GameParameters,
+  terrain?: TerrainType,
 ): number {
   if (!uParams) return 1;
   let range = uParams.attackRange;
   if (uParams.branch === 'ranged') {
     range += getTechBonusTotal(researchedTechs, 'ranged_range_flat', params);
+    if (terrain === 'hill') {
+      range += Math.max(0, Number(uParams.highGroundRangeBonus ?? 0));
+    }
   }
   return Math.max(0.5, Number(range.toFixed(2)));
+}
+
+export function getUnitMinAttackRange(uParams: UnitParam | undefined): number {
+  if (!uParams || uParams.branch !== 'ranged') return 0;
+  return Math.max(0, Number(uParams.minAttackRange ?? 0));
 }
 
 export function getUnitEffectiveReloadSec(
@@ -1569,6 +1707,8 @@ export function sanitizeParameters(
   const isLegacyPreV21 = incomingVersion < 21;
   const isLegacyPreV22 = incomingVersion < 22;
   const isLegacyPreV23 = incomingVersion < 23;
+  const isLegacyPreV24 = incomingVersion < 24;
+  const isLegacyPreV25 = incomingVersion < 25;
   const legacyDim128 =
     isLegacyPreV17 &&
     candidate.general?.mapWidth === 128 &&
@@ -1783,6 +1923,7 @@ export function sanitizeParameters(
     },
     resources: { ...base.resources },
     terrain: { ...base.terrain },
+    unitUpgradeConfig: getUnitUpgradeConfig(candidate.unitUpgradeConfig ?? base.unitUpgradeConfig),
     roadConstruction: {
       road_dirt: {
         ...DEFAULT_ROAD_CONSTRUCTION.road_dirt,
@@ -2145,6 +2286,22 @@ export function sanitizeParameters(
           incomingB.attackCooldownSec !== undefined
             ? clampNumber(incomingB.attackCooldownSec, 0.2, 30, base.buildings[bKey].attackCooldownSec ?? 1.5)
             : base.buildings[bKey].attackCooldownSec,
+        projectileStyle:
+          incomingB.projectileStyle === 'arc' || incomingB.projectileStyle === 'flat'
+            ? incomingB.projectileStyle
+            : base.buildings[bKey].projectileStyle,
+        projectileSpeed:
+          incomingB.projectileSpeed !== undefined
+            ? clampNumber(incomingB.projectileSpeed, 3, 40, base.buildings[bKey].projectileSpeed ?? 12)
+            : base.buildings[bKey].projectileSpeed,
+        projectileAccuracy:
+          incomingB.projectileAccuracy !== undefined
+            ? clampNumber(incomingB.projectileAccuracy, 0.2, 1, base.buildings[bKey].projectileAccuracy ?? 0.92)
+            : base.buildings[bKey].projectileAccuracy,
+        projectileArcHeight:
+          incomingB.projectileArcHeight !== undefined
+            ? clampNumber(incomingB.projectileArcHeight, 0.05, 4, base.buildings[bKey].projectileArcHeight ?? 1.5)
+            : base.buildings[bKey].projectileArcHeight,
         requiredTerrain:
           isLegacyPreV7
             ? base.buildings[bKey].requiredTerrain ?? null
@@ -2279,11 +2436,38 @@ export function sanitizeParameters(
                 base.units[uKey].buildingDamageMultiplier ?? 1,
               )
             : base.units[uKey].buildingDamageMultiplier,
+        minAttackRange:
+          incomingU.minAttackRange !== undefined
+            ? clampNumber(incomingU.minAttackRange, 0, 5, base.units[uKey].minAttackRange ?? 0)
+            : base.units[uKey].minAttackRange,
+        highGroundRangeBonus:
+          incomingU.highGroundRangeBonus !== undefined
+            ? clampNumber(incomingU.highGroundRangeBonus, 0, 5, base.units[uKey].highGroundRangeBonus ?? 0)
+            : base.units[uKey].highGroundRangeBonus,
+        projectileStyle:
+          incomingU.projectileStyle === 'arc' || incomingU.projectileStyle === 'flat'
+            ? incomingU.projectileStyle
+            : base.units[uKey].projectileStyle,
+        projectileSpeed:
+          incomingU.projectileSpeed !== undefined
+            ? clampNumber(incomingU.projectileSpeed, 3, 40, base.units[uKey].projectileSpeed ?? 10)
+            : base.units[uKey].projectileSpeed,
+        projectileAccuracy:
+          incomingU.projectileAccuracy !== undefined
+            ? clampNumber(incomingU.projectileAccuracy, 0.2, 1, base.units[uKey].projectileAccuracy ?? 0.85)
+            : base.units[uKey].projectileAccuracy,
+        projectileArcHeight:
+          incomingU.projectileArcHeight !== undefined
+            ? clampNumber(incomingU.projectileArcHeight, 0.05, 4, base.units[uKey].projectileArcHeight ?? 1.2)
+            : base.units[uKey].projectileArcHeight,
         cost: {
           ...base.units[uKey].cost,
           ...(incomingU.cost ?? {}),
         },
       };
+      if (isLegacyPreV24 && (uKey === 'archer' || uKey === 'crossbowman' || uKey === 'kipchak_horse_archer')) {
+        merged.units[uKey].description = base.units[uKey].description;
+      }
       if (isLegacyPreV6 && uKey === 'worker') {
         merged.units[uKey].name = base.units[uKey].name;
         merged.units[uKey].description = base.units[uKey].description;
@@ -2370,6 +2554,44 @@ export function sanitizeParameters(
   // Seed new v16 Academy technology (Stone Bridges) into existing pre-v16 configs
   if (incomingVersion < 16 && !merged.technologies.tech_stone_bridges && base.technologies.tech_stone_bridges) {
     merged.technologies.tech_stone_bridges = { ...base.technologies.tech_stone_bridges };
+  }
+
+  // v25: Relocate military barracks/arsenal technologies into smithy & academy and refresh descriptions
+  if (isLegacyPreV25) {
+    const v25Relocations: Record<string, { buildingModuleId: string; requiredBuildingLevel: number }> = {
+      tech_infantry_drill: { buildingModuleId: 'academy', requiredBuildingLevel: 1 },
+      tech_heavy_shields: { buildingModuleId: 'smithy', requiredBuildingLevel: 2 },
+      tech_fletching: { buildingModuleId: 'smithy', requiredBuildingLevel: 1 },
+      tech_extended_bow_range: { buildingModuleId: 'academy', requiredBuildingLevel: 2 },
+      tech_stirrups: { buildingModuleId: 'academy', requiredBuildingLevel: 1 },
+      tech_horse_barding: { buildingModuleId: 'smithy', requiredBuildingLevel: 3 },
+      tech_bronze_ordnance: { buildingModuleId: 'smithy', requiredBuildingLevel: 2 },
+      tech_grapeshot_canister: { buildingModuleId: 'smithy', requiredBuildingLevel: 3 },
+    };
+    for (const [tKey, targetLoc] of Object.entries(v25Relocations)) {
+      if (merged.technologies[tKey]) {
+        merged.technologies[tKey].buildingModuleId = targetLoc.buildingModuleId;
+        merged.technologies[tKey].requiredBuildingLevel = targetLoc.requiredBuildingLevel;
+      } else if (base.technologies[tKey]) {
+        merged.technologies[tKey] = {
+          ...base.technologies[tKey],
+          cost: { ...base.technologies[tKey].cost },
+          requirements: [...(base.technologies[tKey].requirements ?? [])],
+        };
+      }
+    }
+    for (const bKey of [
+      'smithy',
+      'academy',
+      'infantry_barracks',
+      'archer_barracks',
+      'cavalry_barracks',
+      'artillery_foundry',
+    ]) {
+      if (merged.buildings[bKey] && base.buildings[bKey]) {
+        merged.buildings[bKey].description = base.buildings[bKey].description;
+      }
+    }
   }
 
   // Ensure no technology remains assigned to the pure-exchange Market building

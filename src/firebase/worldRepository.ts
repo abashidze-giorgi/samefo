@@ -1078,6 +1078,9 @@ export function extractSavedEstateFromSnapshot(
       coal: 100,
     },
     researchedTechs: ownerPlayer?.researchedTechs ?? [],
+    ...(ownerPlayer?.unitUpgrades && Object.keys(ownerPlayer.unitUpgrades).length > 0
+      ? { unitUpgrades: ownerPlayer.unitUpgrades }
+      : {}),
     spawnX: ownerPlayer?.spawnX ?? Math.floor(snapshot.mapWidth / 2),
     spawnY: ownerPlayer?.spawnY ?? Math.floor(snapshot.mapHeight / 2),
     entities,
@@ -1750,6 +1753,9 @@ function serializeEstateCompactPayload(estate: SavedEstateSnapshot): {
   if (estate.researchedTechs && estate.researchedTechs.length > 0) {
     compactObj.researchedTechs = estate.researchedTechs;
   }
+  if (estate.unitUpgrades && Object.keys(estate.unitUpgrades).length > 0) {
+    compactObj.unitUpgrades = estate.unitUpgrades;
+  }
   const cleanCam = sanitizeSavedCamera(estate.lastCamera);
   if (cleanCam) {
     compactObj.lastCamera = {
@@ -1875,6 +1881,9 @@ function parseEstateFromFirestoreData(
     researchedTechs: Array.isArray(parsed.researchedTechs)
       ? parsed.researchedTechs
       : [],
+    ...(parsed.unitUpgrades && typeof parsed.unitUpgrades === 'object'
+      ? { unitUpgrades: parsed.unitUpgrades }
+      : {}),
     spawnX: Number(parsed.spawnX ?? Math.floor(mapW / 2)),
     spawnY: Number(parsed.spawnY ?? Math.floor(mapH / 2)),
     ...(sanitizeSavedCamera(parsed.lastCamera)

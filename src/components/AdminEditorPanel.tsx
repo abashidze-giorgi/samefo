@@ -4259,6 +4259,86 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                           })
                         }
                       />
+                      {selectedUnit.branch === 'ranged' && (
+                        <>
+                          <NumberField
+                            label="მინ. მანძილი (მკვდარი ზონა)"
+                            value={selectedUnit.minAttackRange ?? 1.35}
+                            step={0.05}
+                            min={0}
+                            max={5}
+                            onChange={(v) =>
+                              updateDraft((d) => {
+                                d.units[selectedUnitId].minAttackRange = v;
+                              })
+                            }
+                          />
+                          <NumberField
+                            label="გორაკის მანძილის ბონუსი (+)"
+                            value={selectedUnit.highGroundRangeBonus ?? 0.8}
+                            step={0.1}
+                            min={0}
+                            max={5}
+                            onChange={(v) =>
+                              updateDraft((d) => {
+                                d.units[selectedUnitId].highGroundRangeBonus = v;
+                              })
+                            }
+                          />
+                          <NumberField
+                            label="ისრის სიჩქარე (უჯრა/წმ)"
+                            value={selectedUnit.projectileSpeed ?? 10}
+                            step={0.5}
+                            min={3}
+                            max={40}
+                            onChange={(v) =>
+                              updateDraft((d) => {
+                                d.units[selectedUnitId].projectileSpeed = v;
+                              })
+                            }
+                          />
+                          <NumberField
+                            label="სროლის სიზუსტე (0.2–1)"
+                            value={selectedUnit.projectileAccuracy ?? 0.85}
+                            step={0.02}
+                            min={0.2}
+                            max={1}
+                            onChange={(v) =>
+                              updateDraft((d) => {
+                                d.units[selectedUnitId].projectileAccuracy = v;
+                              })
+                            }
+                          />
+                          <NumberField
+                            label="რკალის სიმაღლე"
+                            value={selectedUnit.projectileArcHeight ?? 1.35}
+                            step={0.05}
+                            min={0.05}
+                            max={4}
+                            onChange={(v) =>
+                              updateDraft((d) => {
+                                d.units[selectedUnitId].projectileArcHeight = v;
+                              })
+                            }
+                          />
+                          <label className="flex flex-col gap-1 text-[11px] text-[#C8B99B]">
+                            <span>ტრაექტორიის სტილი</span>
+                            <select
+                              value={selectedUnit.projectileStyle ?? 'arc'}
+                              onChange={(e) => {
+                                const style = e.target.value === 'flat' ? 'flat' : 'arc';
+                                updateDraft((d) => {
+                                  d.units[selectedUnitId].projectileStyle = style;
+                                });
+                              }}
+                              className="px-2 py-1.5 bg-[#120F0C] border border-[#5A4228] text-[#F4E9D2] text-xs"
+                            >
+                              <option value="arc">პარაბოლური რკალი (გალავანზე გადატარება)</option>
+                              <option value="flat">სწორი გამჭოლი (კედელი ბლოკავს)</option>
+                            </select>
+                          </label>
+                        </>
+                      )}
                       <NumberField
                         label="წვრთნის დრო (წმ)"
                         value={selectedUnit.trainTimeSec}

@@ -6,6 +6,7 @@ import {
   MineOreVisual,
   RoadBuildOrder,
   TerrainType,
+  WorldProjectile,
   WorldSnapshot,
 } from '../core/types.ts';
 import {
@@ -14,6 +15,8 @@ import {
   getDiplomaticColor,
   getEntityFootprintCells,
   getGateEntranceRoadCells,
+  getUnitEffectiveRange,
+  getUnitMinAttackRange,
   hasTightBuildingWallBounds,
   resolveDiplomaticRelation,
 } from '../core/parameters.ts';
@@ -1035,6 +1038,7 @@ export function renderIsometricWorld(
           width,
           height,
           item.motion,
+          unitTerrain,
         );
       }
     }
@@ -1088,6 +1092,24 @@ export function renderIsometricWorld(
       continue;
     }
     drawEffect(ctx, fx, camera, width, height, z);
+  }
+
+  // 5.2 Smoothly interpolated ballistic arrows & bolts in mid-flight
+  if (snapshot.projectiles && snapshot.projectiles.length > 0) {
+    syncProjectileRenderClock(snapshot.tick);
+    for (const proj of snapshot.projectiles) {
+      const midX = proj.fromX + (proj.toX - proj.fromX) * proj.progress;
+      const midY = proj.fromY + (proj.toY - proj.fromY) * proj.progress;
+      if (
+        activeFog &&
+        !activeFog.isTileVisible(midX, midY) &&
+        !activeFog.isTileVisible(proj.fromX, proj.fromY) &&
+        !activeFog.isTileVisible(proj.toX, proj.toY)
+      ) {
+        continue;
+      }
+      drawWorldProjectile(ctx, proj, snapshot, camera, width, height, z);
+    }
   }
 
   // 5.5 Pure-black Fog of War overlay (offloaded to top WebGL2 GPU shader canvas when available)
@@ -2877,6 +2899,7 @@ function drawGeorgianUnit(
   canvasWidth: number,
   canvasHeight: number,
   providedMotion?: UnitMotionSample,
+  unitTerrain?: TerrainType,
 ): void {
   const isCavalry =
     ent.moduleId === 'cavalry' ||
@@ -2946,8 +2969,55 @@ function drawGeorgianUnit(
   const unitScale = Math.max(0.5, params.general.unitVisualScale ?? 1.0);
   const s = z * unitScale;
 
-  // 1. Selection ring + optional patrol A<->B indicator ONLY when unit is explicitly selected
+  // 1. Selection ring + tactical range/dead-zone rings + optional patrol A<->B indicator ONLY when unit is explicitly selected
   if (isSelected) {
+    const uParam = params.units[ent.moduleId];
+    if (uParam && uParam.branch === 'ranged') {
+      const ownerTechs = snapshot.players[ent.ownerUid]?.researchedTechs;
+      const effRange = getUnitEffectiveRange(uParam, ownerTechs, params, unitTerrain);
+      const minRange = getUnitMinAttackRange(uParam);
+      const halfW = (ISO_TILE_W * z) / 2;
+      const halfH = (ISO_TILE_H * z) / 2;
+      ctx.save();
+      // Outer effective firing perimeter (includes high-ground hill bonus when standing on hill)
+      ctx.strokeStyle =
+        unitTerrain === 'hill' ? 'rgba(134, 239, 172, 0.34)' : 'rgba(245, 211, 108, 0.28)';
+      ctx.lineWidth = Math.max(1.0, 1.25 * z);
+      ctx.setLineDash([5 * z, 4 * z]);
+      ctx.beginPath();
+      ctx.ellipse(
+        cx,
+        cy + 1.8 * s,
+        effRange * Math.SQRT2 * halfW,
+        effRange * Math.SQRT2 * halfH,
+        0,
+        0,
+        Math.PI * 2,
+      );
+      ctx.stroke();
+
+      // Inner close-range dead-zone circle where arrow firing is strictly blocked
+      if (minRange > 0) {
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.45)';
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.06)';
+        ctx.lineWidth = Math.max(1.0, 1.15 * z);
+        ctx.setLineDash([3 * z, 3 * z]);
+        ctx.beginPath();
+        ctx.ellipse(
+          cx,
+          cy + 1.8 * s,
+          minRange * Math.SQRT2 * halfW,
+          minRange * Math.SQRT2 * halfH,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     if (ent.stance === 'patrol' && ent.patrolRoute) {
       const pA = gridToScreen(
         ent.patrolRoute.fromX,
@@ -3331,6 +3401,138 @@ function drawProgressBar(
   );
 }
 
+let lastProjSyncTick = -1;
+let lastProjSyncMs = 0;
+
+function syncProjectileRenderClock(tick: number): void {
+  if (tick !== lastProjSyncTick) {
+    lastProjSyncTick = tick;
+    lastProjSyncMs = performance.now();
+  }
+}
+
+function drawWorldProjectile(
+  ctx: CanvasRenderingContext2D,
+  proj: WorldProjectile,
+  snapshot: WorldSnapshot,
+  camera: CameraState,
+  width: number,
+  height: number,
+  z: number,
+): void {
+  const from = gridToScreen(proj.fromX, proj.fromY, camera, width, height);
+  const to = gridToScreen(proj.toX, proj.toY, camera, width, height);
+  const elapsedSec = snapshot.paused
+    ? 0
+    : Math.max(0, (performance.now() - lastProjSyncMs) / 1000) * Math.max(0.5, snapshot.speed || 1);
+  const t = Math.max(
+    0,
+    Math.min(1, proj.progress + elapsedSec / Math.max(0.05, proj.durationSec)),
+  );
+
+  const launchLift = 11 * z;
+  const endLift = 5 * z;
+  const arcScale = 32 * z;
+
+  const evalPos = (u: number): { sx: number; sy: number; gx: number; gy: number; lift: number } => {
+    const gx = from.sx + (to.sx - from.sx) * u;
+    const gy = from.sy + (to.sy - from.sy) * u;
+    const parabolicLift = proj.arcHeight * arcScale * 4 * u * (1 - u);
+    const bodyHeight = launchLift * (1 - u) + endLift * u;
+    return {
+      sx: gx,
+      sy: gy - bodyHeight - parabolicLift,
+      gx,
+      gy,
+      lift: bodyHeight + parabolicLift,
+    };
+  };
+
+  const cur = evalPos(t);
+  const ahead = evalPos(Math.min(1, t + 0.035));
+  const behind = evalPos(Math.max(0, t - 0.045));
+  let angle = Math.atan2(ahead.sy - cur.sy, ahead.sx - cur.sx);
+  if (Math.abs(ahead.sy - cur.sy) + Math.abs(ahead.sx - cur.sx) < 0.001) {
+    angle = Math.atan2(to.sy - from.sy, to.sx - from.sx);
+  }
+
+  ctx.save();
+  // Ground shadow directly below flying projectile
+  const shadowScale = Math.max(0.45, 1 - cur.lift / (90 * z));
+  ctx.fillStyle = `rgba(15, 23, 42, ${(0.28 * shadowScale).toFixed(2)})`;
+  ctx.beginPath();
+  ctx.ellipse(
+    cur.gx,
+    cur.gy,
+    Math.max(2.0, 4.2 * z * shadowScale),
+    Math.max(1.0, 1.8 * z * shadowScale),
+    Math.atan2(to.sy - from.sy, to.sx - from.sx),
+    0,
+    Math.PI * 2,
+  );
+  ctx.fill();
+
+  // Subtle air streak trail
+  ctx.strokeStyle =
+    proj.kind === 'bolt' ? 'rgba(226, 232, 240, 0.48)' : 'rgba(254, 240, 138, 0.36)';
+  ctx.lineWidth = Math.max(1.0, (proj.kind === 'bolt' ? 1.8 : 1.3) * z);
+  ctx.beginPath();
+  ctx.moveTo(behind.sx, behind.sy);
+  ctx.lineTo(cur.sx, cur.sy);
+  ctx.stroke();
+
+  // Oriented arrow or crossbow bolt body
+  ctx.translate(cur.sx, cur.sy);
+  ctx.rotate(angle);
+  if (proj.kind === 'bolt') {
+    const halfLen = Math.max(4.5, 6.2 * z);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = Math.max(1.6, 2.2 * z);
+    ctx.beginPath();
+    ctx.moveTo(-halfLen, 0);
+    ctx.lineTo(halfLen * 0.65, 0);
+    ctx.stroke();
+
+    // Heavy steel bolt tip
+    ctx.fillStyle = '#E2E8F0';
+    ctx.beginPath();
+    ctx.moveTo(halfLen * 1.15, 0);
+    ctx.lineTo(halfLen * 0.35, -2.1 * z);
+    ctx.lineTo(halfLen * 0.35, 2.1 * z);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    const halfLen = Math.max(5.5, 8.0 * z);
+    // Wooden arrow shaft
+    ctx.strokeStyle = '#D99B52';
+    ctx.lineWidth = Math.max(1.2, 1.5 * z);
+    ctx.beginPath();
+    ctx.moveTo(-halfLen, 0);
+    ctx.lineTo(halfLen * 0.72, 0);
+    ctx.stroke();
+
+    // Feather fletching
+    ctx.strokeStyle = '#F8FAFC';
+    ctx.lineWidth = Math.max(1.0, 1.2 * z);
+    ctx.beginPath();
+    ctx.moveTo(-halfLen, 0);
+    ctx.lineTo(-halfLen - 2.2 * z, -1.8 * z);
+    ctx.moveTo(-halfLen, 0);
+    ctx.lineTo(-halfLen - 2.2 * z, 1.8 * z);
+    ctx.stroke();
+
+    // Steel arrowhead
+    ctx.fillStyle = '#F8FAFC';
+    ctx.beginPath();
+    ctx.moveTo(halfLen * 1.1, 0);
+    ctx.lineTo(halfLen * 0.55, -1.7 * z);
+    ctx.lineTo(halfLen * 0.55, 1.7 * z);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawEffect(
   ctx: CanvasRenderingContext2D,
   fx: CombatEffect,
@@ -3343,13 +3545,68 @@ function drawEffect(
   const to = gridToScreen(fx.toX, fx.toY, camera, width, height);
 
   if (fx.kind === 'arrow') {
+    const ageMs = Math.max(0, Date.now() - fx.createdAt);
+    const fade = Math.max(0, 1 - ageMs / 380);
+    if (fade <= 0) return;
+    const hitAngle = Math.atan2(to.sy - from.sy, to.sx - from.sx);
     ctx.save();
-    ctx.strokeStyle = '#FEF08A';
-    ctx.lineWidth = 1.8;
+    ctx.globalAlpha = fade;
+    ctx.translate(to.sx, to.sy - 10 * z);
+    // Crisp impact spark ring
+    ctx.strokeStyle = '#FDE047';
+    ctx.lineWidth = Math.max(1.1, 1.5 * z);
     ctx.beginPath();
-    ctx.moveTo(from.sx, from.sy - 12 * z);
-    ctx.lineTo(to.sx, to.sy - 11 * z);
+    ctx.arc(0, 0, (3.2 + (1 - fade) * 5) * z, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Short arrow stub flash on target
+    ctx.rotate(hitAngle);
+    ctx.strokeStyle = '#FEF08A';
+    ctx.lineWidth = Math.max(1.2, 1.6 * z);
+    ctx.beginPath();
+    ctx.moveTo(-9 * z, 0);
+    ctx.lineTo(1.5 * z, 0);
+    ctx.stroke();
+    ctx.restore();
+  } else if (fx.kind === 'arrow_miss') {
+    const ageMs = Math.max(0, Date.now() - fx.createdAt);
+    const fade = Math.max(0, 1 - Math.max(0, ageMs - 500) / 1100);
+    if (fade <= 0) return;
+    const dirAngle = Math.atan2(to.sy - from.sy, to.sx - from.sx);
+    ctx.save();
+    // Initial small turf dust ring
+    if (ageMs < 320) {
+      const dustT = ageMs / 320;
+      ctx.strokeStyle = `rgba(214, 201, 180, ${(0.55 * (1 - dustT)).toFixed(2)})`;
+      ctx.lineWidth = Math.max(1, 1.2 * z);
+      ctx.beginPath();
+      ctx.ellipse(
+        to.sx,
+        to.sy,
+        (3 + dustT * 6) * z,
+        (1.6 + dustT * 3) * z,
+        0,
+        0,
+        Math.PI * 2,
+      );
+      ctx.stroke();
+    }
+    // Tilted arrow embedded into the ground
+    ctx.globalAlpha = fade;
+    const tailDx = -Math.cos(dirAngle) * 7.5 * z;
+    const tailDy = -Math.sin(dirAngle) * 3.8 * z - 5.8 * z;
+    ctx.strokeStyle = '#C98A46';
+    ctx.lineWidth = Math.max(1.1, 1.4 * z);
+    ctx.beginPath();
+    ctx.moveTo(to.sx, to.sy);
+    ctx.lineTo(to.sx + tailDx, to.sy + tailDy);
+    ctx.stroke();
+
+    // White feather tip sticking up
+    ctx.fillStyle = '#E2E8F0';
+    ctx.beginPath();
+    ctx.arc(to.sx + tailDx, to.sy + tailDy, Math.max(1.0, 1.3 * z), 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   } else if (fx.kind === 'cannonball') {
     const progress = Math.max(0, Math.min(1, (Date.now() - fx.createdAt) / 550));

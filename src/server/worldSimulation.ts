@@ -9,6 +9,7 @@ import {
   type GlobalRegionId,
   type PermanentMapElement,
   type PlayerState,
+  type ProjectileStyle,
   RESOURCE_IDS,
   type ResourceBundle,
   type ResourceId,
@@ -16,7 +17,10 @@ import {
   type SavedEstateSnapshot,
   type TerrainType,
   type UnitCombatStance,
+  type UnitStatUpgradesMap,
+  type UnitUpgradeStat,
   type WorkerGender,
+  type WorldProjectile,
   type WorldSnapshot,
 } from '../core/types.ts';
 import {
@@ -49,8 +53,13 @@ import {
   getUnitEffectiveMaxHp,
   getUnitEffectiveRange,
   getUnitEffectiveReloadSec,
+  getUnitMinAttackRange,
+  getUnitStatUpgradeLevel,
+  getUnitUpgradeConfig,
+  getUnitUpgradeCost,
   hasNonZeroResources,
   hasTightBuildingWallBounds,
+  isUnitEligibleForStatUpgrades,
   MARKET_TRADE_QUANTITIES,
   resolveAutoGateOrientation,
   resolveDiplomaticRelation,
@@ -106,7 +115,11 @@ import { calculateAttack } from '../core/actions/attack.action.ts';
 import { calculateDefense } from '../core/actions/defense.action.ts';
 import { calculateProduction } from '../core/actions/production.action.ts';
 import { calculateGather } from '../core/actions/gather.action.ts';
-import { checkLimitsAndUnlocks } from '../core/actions/limits.action.ts';
+import {
+  checkLimitsAndUnlocks,
+  getEffectivePopulationCap,
+  getUsedPopulationCount,
+} from '../core/actions/limits.action.ts';
 
 registerAllModules();
 
@@ -141,6 +154,32 @@ export class WorldSimulationEngine {
   private players: Record<string, PlayerState> = {};
   private entities: Record<string, EntityInstance> = {};
   private recentEffects: CombatEffect[] = [];
+  private activeProjectiles: Array<{
+    id: string;
+    kind: 'arrow' | 'bolt';
+    style: ProjectileStyle;
+    shooterId: string;
+    ownerUid: string;
+    shooterFaction: EntityInstance['faction'];
+    shooterModuleId: string;
+    shooterIsBuilding: boolean;
+    targetId: string;
+    shooterTerrain: TerrainType;
+    attackerTechs: string[];
+    attackerUnitUpgrades?: UnitStatUpgradesMap;
+    attackerIsBankrupt: boolean;
+    towerBaseDamage?: number;
+    fromX: number;
+    fromY: number;
+    toX: number;
+    toY: number;
+    progress: number;
+    durationSec: number;
+    arcHeight: number;
+    startedAtMs: number;
+  }> = [];
+  private prevUnitPos = new Map<string, { x: number; y: number }>();
+  private unitVelocities = new Map<string, { vx: number; vy: number }>();
   private activeRaid: ActiveRaidInfo | null = null;
   private bootstrapped = false;
   private hydratedFromSave = false;
@@ -350,9 +389,26 @@ export class WorldSimulationEngine {
       players: this.players,
       entities: this.entities,
       recentEffects: this.recentEffects,
+      projectiles: this.getProjectileSnapshots(),
       activeRaid: this.activeRaid,
       parameters: this.parameters,
     };
+  }
+
+  private getProjectileSnapshots(): WorldProjectile[] {
+    return this.activeProjectiles.map((p) => ({
+      id: p.id,
+      kind: p.kind,
+      style: p.style,
+      fromX: Number(p.fromX.toFixed(3)),
+      fromY: Number(p.fromY.toFixed(3)),
+      toX: Number(p.toX.toFixed(3)),
+      toY: Number(p.toY.toFixed(3)),
+      progress: Number(p.progress.toFixed(4)),
+      durationSec: Number(p.durationSec.toFixed(3)),
+      arcHeight: Number(p.arcHeight.toFixed(2)),
+      startedAtMs: p.startedAtMs,
+    }));
   }
 
   public isAdminCredentials(email: string, emailVerified: boolean): boolean {
@@ -442,6 +498,7 @@ export class WorldSimulationEngine {
       resources: sanitizedResources,
       marketRates: createDefaultMarketRates(),
       researchedTechs: Array.isArray(saved.researchedTechs) ? [...saved.researchedTechs] : [],
+      unitUpgrades: saved.unitUpgrades ? JSON.parse(JSON.stringify(saved.unitUpgrades)) : {},
       alliedUids: [],
       spawnX: Number.isFinite(saved.spawnX) ? saved.spawnX : spawn.x,
       spawnY: Number.isFinite(saved.spawnY) ? saved.spawnY : spawn.y,
@@ -866,6 +923,7 @@ export class WorldSimulationEngine {
       resources: createStartingResources(this.parameters),
       marketRates: createDefaultMarketRates(),
       researchedTechs: [],
+      unitUpgrades: {},
       alliedUids: [],
       spawnX: spawn.x,
       spawnY: spawn.y,
@@ -925,6 +983,7 @@ export class WorldSimulationEngine {
         resources: createStartingResources(this.parameters),
         marketRates: createDefaultMarketRates(),
         researchedTechs: [],
+        unitUpgrades: {},
         alliedUids: [],
         spawnX: entry.x,
         spawnY: entry.y,
@@ -2324,6 +2383,7 @@ export class WorldSimulationEngine {
     player.resources = createStartingResources(this.parameters);
     player.marketRates = createDefaultMarketRates();
     player.researchedTechs = [];
+    player.unitUpgrades = {};
     this.spawnInitialWorkersForPlayer(player);
     return {
       ok: true,
@@ -4131,7 +4191,7 @@ export class WorldSimulationEngine {
           }
         }
 
-        // Mutual exclusion: block if building is upgrading, researching, reseeding, or training a different unit type
+        // Mutual exclusion: block if building is upgrading, researching, or reseeding (mixed unit queue IS allowed)
         if (building.upgrading) {
           return {
             ok: false,
@@ -4150,16 +4210,10 @@ export class WorldSimulationEngine {
             error: 'შენობა დაკავებულია: მიმდინარეობს ფერმის დათესვა.',
           };
         }
-        if (
-          building.trainingQueue.length > 0 &&
-          building.trainingQueue[0].unitModuleId !== cmd.unitModuleId
-        ) {
-          const activeUnitId = building.trainingQueue[0].unitModuleId;
-          const activeUnitName =
-            this.parameters.units[activeUnitId]?.name ?? activeUnitId;
+        if (building.trainingQueue.length >= 30) {
           return {
             ok: false,
-            error: `შენობა დაკავებულია: მიმდინარეობს ${activeUnitName}-ის წვრთნა.`,
+            error: 'წვრთნის რიგი სავსეა (მაქს. 30 იუნიტი).',
           };
         }
 
@@ -4184,6 +4238,10 @@ export class WorldSimulationEngine {
         );
 
         for (let i = 0; i < requestedCount; i++) {
+          if (building.trainingQueue.length >= 30) {
+            lastFailReason = 'წვრთნის რიგი სავსეა (მაქს. 30 იუნიტი).';
+            break;
+          }
           const limitCheck = checkLimitsAndUnlocks({
             ownerUid: senderUid,
             moduleId: cmd.unitModuleId,
@@ -4421,6 +4479,115 @@ export class WorldSimulationEngine {
         };
       }
 
+      case 'command:research_unit_upgrade': {
+        const building = this.entities[cmd.buildingEntityId];
+        if (
+          !building ||
+          building.entityType !== 'building' ||
+          building.ownerUid !== senderUid ||
+          !building.completed
+        ) {
+          return { ok: false, error: 'დასრულებული საკუთარი შენობა ვერ მოიძებნა.' };
+        }
+        const bParams = this.parameters.buildings[building.moduleId];
+        if (!bParams || !bParams.trainsUnits.includes(cmd.unitModuleId)) {
+          return { ok: false, error: 'ეს შენობა ამ იუნიტს არ აწარმოებს.' };
+        }
+        const uParams = this.parameters.units[cmd.unitModuleId];
+        if (!uParams || !isUnitEligibleForStatUpgrades(uParams)) {
+          return { ok: false, error: 'ამ იუნიტს 1–12 დონის საბრძოლო განვითარება არ აქვს.' };
+        }
+        const stat: UnitUpgradeStat = cmd.stat === 'defense' ? 'defense' : 'attack';
+        const reqLvl = uParams.requiredBuildingLevel || 1;
+        if ((building.level || 1) < reqLvl) {
+          return {
+            ok: false,
+            error: `ამ იუნიტისთვის საჭიროა შენობის დონე ${reqLvl}.`,
+          };
+        }
+        if (uParams.requirements && uParams.requirements.length > 0) {
+          const prereq = checkPrerequisites({
+            rules: uParams.requirements,
+            ownerUid: senderUid,
+            allEntities: this.entities,
+            researchedTechs: player.researchedTechs,
+            params: this.parameters,
+          });
+          if (!prereq.ok) {
+            return {
+              ok: false,
+              error: `განვითარებისთვის საჭიროა: ${prereq.missingLabels.join(', ')}.`,
+            };
+          }
+        }
+
+        if (building.researching) {
+          return { ok: false, error: 'ამ შენობაში უკვე მიმდინარეობს კვლევა.' };
+        }
+        if (building.upgrading) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს შენობის განვითარება.',
+          };
+        }
+        if (building.trainingQueue.length > 0) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს იუნიტის წვრთნა.',
+          };
+        }
+        if (building.reseeding) {
+          return {
+            ok: false,
+            error: 'შენობა დაკავებულია: მიმდინარეობს ფერმის დათესვა.',
+          };
+        }
+
+        const cfg = getUnitUpgradeConfig(this.parameters);
+        const curLevel = getUnitStatUpgradeLevel(
+          player.unitUpgrades,
+          cmd.unitModuleId,
+          stat,
+          cfg.maxLevel,
+        );
+        if (curLevel >= cfg.maxLevel) {
+          return { ok: false, error: `უკვე მაქსიმალურ დონეზეა (${cfg.maxLevel}/${cfg.maxLevel}).` };
+        }
+        const targetLevel = curLevel + 1;
+        const alreadyElsewhere = Object.values(this.entities).some(
+          (e) =>
+            e.ownerUid === senderUid &&
+            e.entityType === 'building' &&
+            e.researching?.unitUpgrade?.unitModuleId === cmd.unitModuleId &&
+            e.researching?.unitUpgrade?.stat === stat,
+        );
+        if (alreadyElsewhere) {
+          return { ok: false, error: 'ამ იუნიტის შესაბამისი გაძლიერება უკვე იკვლევა სხვა ყაზარმაში.' };
+        }
+
+        const cost = getUnitUpgradeCost(this.parameters, stat, targetLevel);
+        if (!canAfford(player.resources, cost)) {
+          return { ok: false, error: 'არასაკმარისი რესურსები განვითარებისთვის.' };
+        }
+        player.resources = subtractResources(player.resources, cost);
+        const techId = `unit_upg:${cmd.unitModuleId}:${stat}:${targetLevel}`;
+        building.researching = {
+          techId,
+          remainingSec: cfg.researchTimeSec,
+          totalSec: cfg.researchTimeSec,
+          unitUpgrade: {
+            unitModuleId: cmd.unitModuleId,
+            stat,
+            targetLevel,
+          },
+        };
+        const statLabel = stat === 'attack' ? 'შეტევა' : 'დაცვა';
+        return {
+          ok: true,
+          notice: `დაიწყო კვლევა: ${uParams.name} — ${statLabel} Lv ${targetLevel}/${cfg.maxLevel}`,
+        };
+      }
+
       case 'command:cancel_building_action': {
         const building = this.entities[cmd.buildingEntityId];
         if (
@@ -4458,8 +4625,27 @@ export class WorldSimulationEngine {
             if (cmd.techId && building.researching.techId !== cmd.techId) {
               return { ok: false, error: 'ეს გამოგონება არ იკვლევა.' };
             }
-            const tech = this.parameters.technologies?.[building.researching.techId];
+            const activeUnitUpg = building.researching.unitUpgrade;
+            const tech = !activeUnitUpg
+              ? this.parameters.technologies?.[building.researching.techId]
+              : undefined;
             building.researching = null;
+            if (activeUnitUpg) {
+              const refundCost = getUnitUpgradeCost(
+                this.parameters,
+                activeUnitUpg.stat,
+                activeUnitUpg.targetLevel,
+              );
+              player.resources = addResources(player.resources, refundCost);
+              const uName =
+                this.parameters.units[activeUnitUpg.unitModuleId]?.name ??
+                activeUnitUpg.unitModuleId;
+              const statLabel = activeUnitUpg.stat === 'attack' ? 'შეტევა' : 'დაცვა';
+              return {
+                ok: true,
+                notice: `კვლევა გაუქმდა: ${uName} — ${statLabel} Lv ${activeUnitUpg.targetLevel} (რესურსები დაბრუნდა).`,
+              };
+            }
             if (tech) {
               player.resources = addResources(player.resources, tech.cost);
             }
@@ -4891,7 +5077,9 @@ export class WorldSimulationEngine {
 
   public step(realDtSec: number): boolean {
     const now = Date.now();
-    this.recentEffects = this.recentEffects.filter((e) => now - e.createdAt < 750);
+    this.recentEffects = this.recentEffects.filter(
+      (e) => now - e.createdAt < (e.kind === 'arrow_miss' ? 1600 : 750),
+    );
 
     if (this.paused) {
       return false;
@@ -5168,46 +5356,57 @@ export class WorldSimulationEngine {
         }
       }
 
-      // 1b. Technology Research timer
+      // 1b. Technology & Per-Unit Stat Upgrade Research timer
       if (ent.researching && ownerPlayer) {
         ent.researching.remainingSec -= dt;
         if (ent.researching.remainingSec <= 0) {
+          const unitUpg = ent.researching.unitUpgrade;
           const finishedTechId = ent.researching.techId;
           ent.researching = null;
-          if (!ownerPlayer.researchedTechs.includes(finishedTechId)) {
-            ownerPlayer.researchedTechs.push(finishedTechId);
-          }
-          const tech = this.parameters.technologies?.[finishedTechId];
-          if (tech?.effectKind === 'building_hp_percent') {
-            for (const ownedEnt of Object.values(this.entities)) {
-              if (
-                ownedEnt.entityType === 'building' &&
-                ownedEnt.ownerUid === ent.ownerUid
-              ) {
-                const nextMax = this.computeBuildingMaxHp(
-                  ownedEnt.moduleId,
-                  ownedEnt.level || 1,
-                  ownedEnt.ownerUid,
-                );
-                const gain = Math.max(0, nextMax - ownedEnt.maxHp);
-                ownedEnt.maxHp = nextMax;
-                ownedEnt.hp = Math.min(nextMax, ownedEnt.hp + gain);
-              }
+          if (unitUpg) {
+            const cfg = getUnitUpgradeConfig(this.parameters);
+            if (!ownerPlayer.unitUpgrades) {
+              ownerPlayer.unitUpgrades = {};
             }
-          }
-          if (tech?.effectKind === 'cavalry_hp_percent') {
-            for (const ownedEnt of Object.values(this.entities)) {
-              if (
-                ownedEnt.entityType === 'unit' &&
-                ownedEnt.ownerUid === ent.ownerUid &&
-                ownedEnt.hp > 0
-              ) {
-                const uParam = this.parameters.units[ownedEnt.moduleId];
-                if (uParam && (uParam.branch === 'cavalry' || uParam.isMounted)) {
-                  const nextMax = getUnitEffectiveMaxHp(
-                    uParam,
-                    ownerPlayer.researchedTechs,
-                    this.parameters,
+            const prev = ownerPlayer.unitUpgrades[unitUpg.unitModuleId] ?? {
+              attack: 0,
+              defense: 0,
+            };
+            const nextVal = Math.min(
+              cfg.maxLevel,
+              Math.max(prev[unitUpg.stat] ?? 0, unitUpg.targetLevel),
+            );
+            ownerPlayer.unitUpgrades[unitUpg.unitModuleId] = {
+              attack: unitUpg.stat === 'attack' ? nextVal : prev.attack ?? 0,
+              defense: unitUpg.stat === 'defense' ? nextVal : prev.defense ?? 0,
+            };
+            const uName =
+              this.parameters.units[unitUpg.unitModuleId]?.name ?? unitUpg.unitModuleId;
+            const statLabel = unitUpg.stat === 'attack' ? 'შეტევა' : 'დაცვა';
+            this.pushEffect({
+              fromX: ent.x,
+              fromY: ent.y,
+              toX: ent.x,
+              toY: ent.y,
+              damage: 0,
+              kind: 'upgrade',
+              label: `✓ ${uName}: ${statLabel} Lv ${nextVal} (+${cfg.bonusPerLevelPercent}%)`,
+            });
+          } else {
+            if (!ownerPlayer.researchedTechs.includes(finishedTechId)) {
+              ownerPlayer.researchedTechs.push(finishedTechId);
+            }
+            const tech = this.parameters.technologies?.[finishedTechId];
+            if (tech?.effectKind === 'building_hp_percent') {
+              for (const ownedEnt of Object.values(this.entities)) {
+                if (
+                  ownedEnt.entityType === 'building' &&
+                  ownedEnt.ownerUid === ent.ownerUid
+                ) {
+                  const nextMax = this.computeBuildingMaxHp(
+                    ownedEnt.moduleId,
+                    ownedEnt.level || 1,
+                    ownedEnt.ownerUid,
                   );
                   const gain = Math.max(0, nextMax - ownedEnt.maxHp);
                   ownedEnt.maxHp = nextMax;
@@ -5215,16 +5414,37 @@ export class WorldSimulationEngine {
                 }
               }
             }
+            if (tech?.effectKind === 'cavalry_hp_percent') {
+              for (const ownedEnt of Object.values(this.entities)) {
+                if (
+                  ownedEnt.entityType === 'unit' &&
+                  ownedEnt.ownerUid === ent.ownerUid &&
+                  ownedEnt.hp > 0
+                ) {
+                  const uParam = this.parameters.units[ownedEnt.moduleId];
+                  if (uParam && (uParam.branch === 'cavalry' || uParam.isMounted)) {
+                    const nextMax = getUnitEffectiveMaxHp(
+                      uParam,
+                      ownerPlayer.researchedTechs,
+                      this.parameters,
+                    );
+                    const gain = Math.max(0, nextMax - ownedEnt.maxHp);
+                    ownedEnt.maxHp = nextMax;
+                    ownedEnt.hp = Math.min(nextMax, ownedEnt.hp + gain);
+                  }
+                }
+              }
+            }
+            this.pushEffect({
+              fromX: ent.x,
+              fromY: ent.y,
+              toX: ent.x,
+              toY: ent.y,
+              damage: 0,
+              kind: 'upgrade',
+              label: `✓ ${tech?.name ?? finishedTechId}`,
+            });
           }
-          this.pushEffect({
-            fromX: ent.x,
-            fromY: ent.y,
-            toX: ent.x,
-            toY: ent.y,
-            damage: 0,
-            kind: 'upgrade',
-            label: `✓ ${tech?.name ?? finishedTechId}`,
-          });
         }
       }
 
@@ -5308,21 +5528,47 @@ export class WorldSimulationEngine {
         }
       }
 
-      // 1d. Completed building: unit training queue (spawn cleanly at doorway + apply Rally Point)
+      // 1d. Completed building: unit training queue (pauses at 0s if popCap is full; spawns cleanly when free)
       if (ent.trainingQueue.length > 0 && ownerPlayer) {
         const front = ent.trainingQueue[0];
-        front.remainingSec -= dt;
+        if (front.remainingSec > 0) {
+          front.remainingSec -= dt;
+        }
         if (front.remainingSec <= 0) {
-          const leftoverSec = Math.max(0, -front.remainingSec);
-          ent.trainingQueue.shift();
-          if (ent.trainingQueue.length > 0 && leftoverSec > 0) {
-            ent.trainingQueue[0].remainingSec = Math.max(
-              0.001,
-              ent.trainingQueue[0].remainingSec - leftoverSec,
-            );
-          }
-          const uParams = this.parameters.units[front.unitModuleId];
-          if (uParams) {
+          const usedPop = getUsedPopulationCount(ent.ownerUid, this.entities);
+          const popCap = getEffectivePopulationCap(
+            ent.ownerUid,
+            this.entities,
+            this.parameters,
+          );
+          const explicitUnitCap = this.parameters.limits.maxUnitCounts[front.unitModuleId];
+          const activeSameType =
+            explicitUnitCap !== undefined
+              ? Object.values(this.entities).filter(
+                  (u) =>
+                    u.ownerUid === ent.ownerUid &&
+                    u.entityType === 'unit' &&
+                    !u.isPermanentEditorElement &&
+                    u.moduleId === front.unitModuleId,
+                ).length
+              : 0;
+          const isCapped =
+            usedPop >= popCap ||
+            (explicitUnitCap !== undefined && activeSameType >= explicitUnitCap);
+
+          if (isCapped) {
+            front.remainingSec = 0;
+          } else {
+            const leftoverSec = Math.max(0, -front.remainingSec);
+            ent.trainingQueue.shift();
+            if (ent.trainingQueue.length > 0 && leftoverSec > 0) {
+              ent.trainingQueue[0].remainingSec = Math.max(
+                0.001,
+                ent.trainingQueue[0].remainingSec - leftoverSec,
+              );
+            }
+            const uParams = this.parameters.units[front.unitModuleId];
+            if (uParams) {
             const door = this.getBuildingDoorPoint(ent);
             const spawnPos = this.findFreeSpawnNear(door.x, door.y, front.unitModuleId);
             const newId = genId('unt');
@@ -5395,11 +5641,12 @@ export class WorldSimulationEngine {
             }
 
             this.entities[newId] = spawnedUnit;
+            }
           }
         }
       }
 
-      // 1e. Defensive Watchtower / Fortification auto-attack (Lv2 Stone Tower fires cannonballs!)
+      // 1e. Defensive Watchtower / Fortification auto-attack (Lv1 ballistic arrows, Lv2 cannonballs)
       if (
         (bParams?.attackDamage ?? 0) > 0 &&
         (bParams?.attackRange ?? 0) > 0 &&
@@ -5416,24 +5663,28 @@ export class WorldSimulationEngine {
               'tower_range_flat',
               this.parameters.modifiers,
             );
-          const towerTarget = this.pickRandomHostileInRange(ent, allEntities, towerRange);
+          const isCannonTower =
+            getBuildingLevelEffectTotal(
+              bParams,
+              bLevel,
+              'tower_cannonballs',
+              this.parameters.modifiers,
+            ) > 0;
+          const towerTerrain = this.terrainAt(Math.round(ent.x), Math.round(ent.y));
+          const towerStyle: ProjectileStyle = bParams.projectileStyle ?? 'arc';
+          const towerTarget = this.pickRandomHostileInRange(
+            ent,
+            allEntities,
+            towerRange,
+            undefined,
+            isCannonTower
+              ? undefined
+              : {
+                  requireLineOfFire: towerStyle,
+                  shooterTerrain: towerTerrain,
+                },
+          );
           if (towerTarget) {
-            const targetTerrain = this.terrainAt(
-              Math.round(towerTarget.x),
-              Math.round(towerTarget.y),
-            );
-            const defRes = calculateDefense({
-              entity: towerTarget,
-              terrain: targetTerrain,
-              researchedTechs: this.players[towerTarget.ownerUid]?.researchedTechs ?? [],
-              params: this.parameters,
-            });
-            const rawPct =
-              defRes.value * this.parameters.modifiers.defenseMitigationPercentPerPoint;
-            const cappedPct = Math.min(
-              this.parameters.modifiers.maxDefenseMitigationPercent,
-              Math.max(0, rawPct),
-            );
             const rawDamage =
               (bParams.attackDamage ?? 22) +
               getBuildingLevelEffectTotal(
@@ -5442,33 +5693,62 @@ export class WorldSimulationEngine {
                 'tower_attack_flat',
                 this.parameters.modifiers,
               );
-            const isCannonTower =
-              getBuildingLevelEffectTotal(
-                bParams,
-                bLevel,
-                'tower_cannonballs',
-                this.parameters.modifiers,
-              ) > 0;
-            const damage = Math.round(
-              Math.max(
-                this.parameters.modifiers.minimumDamage,
-                rawDamage * (1 - cappedPct / 100),
-              ),
-            );
-            towerTarget.hp = Math.max(0, towerTarget.hp - damage);
-            towerTarget.lastAttackerId = ent.id;
-            towerTarget.lastAttackedAtTick = this.tick;
             ent.attackCooldown = Math.max(0.3, bParams.attackCooldownSec ?? 1.5);
-            this.pushEffect({
-              fromX: ent.x,
-              fromY: ent.y,
-              toX: towerTarget.x,
-              toY: towerTarget.y,
-              damage,
-              kind: isCannonTower ? 'cannonball' : 'arrow',
-            });
-            if (towerTarget.hp <= 0 && !deadIds.includes(towerTarget.id)) {
-              deadIds.push(towerTarget.id);
+
+            if (isCannonTower) {
+              const targetTerrain = this.terrainAt(
+                Math.round(towerTarget.x),
+                Math.round(towerTarget.y),
+              );
+              const defRes = calculateDefense({
+                entity: towerTarget,
+                terrain: targetTerrain,
+                researchedTechs: this.players[towerTarget.ownerUid]?.researchedTechs ?? [],
+                unitUpgrades: this.players[towerTarget.ownerUid]?.unitUpgrades,
+                params: this.parameters,
+              });
+              const rawPct =
+                defRes.value * this.parameters.modifiers.defenseMitigationPercentPerPoint;
+              const cappedPct = Math.min(
+                this.parameters.modifiers.maxDefenseMitigationPercent,
+                Math.max(0, rawPct),
+              );
+              const damage = Math.round(
+                Math.max(
+                  this.parameters.modifiers.minimumDamage,
+                  rawDamage * (1 - cappedPct / 100),
+                ),
+              );
+              towerTarget.hp = Math.max(0, towerTarget.hp - damage);
+              towerTarget.lastAttackerId = ent.id;
+              towerTarget.lastAttackedAtTick = this.tick;
+              this.pushEffect({
+                fromX: ent.x,
+                fromY: ent.y,
+                toX: towerTarget.x,
+                toY: towerTarget.y,
+                damage,
+                kind: 'cannonball',
+              });
+              if (towerTarget.hp <= 0 && !deadIds.includes(towerTarget.id)) {
+                deadIds.push(towerTarget.id);
+              }
+            } else {
+              this.spawnBallisticProjectile({
+                shooter: ent,
+                shooterIsBuilding: true,
+                shooterTerrain: towerTerrain,
+                target: towerTarget,
+                style: towerStyle,
+                speed: Math.max(4, bParams.projectileSpeed ?? 12.0),
+                accuracy: clamp(bParams.projectileAccuracy ?? 0.92, 0.25, 0.99),
+                arcHeight: Math.max(0.05, bParams.projectileArcHeight ?? 1.5),
+                effRange: towerRange,
+                attackerTechs: this.players[ent.ownerUid]?.researchedTechs ?? [],
+                attackerIsBankrupt: false,
+                isShooterMoving: false,
+                towerBaseDamage: rawDamage,
+              });
             }
           }
         }
@@ -5613,7 +5893,19 @@ export class WorldSimulationEngine {
       const stance: UnitCombatStance = unit.stance;
       const unitTerrain = this.terrainAt(Math.round(unit.x), Math.round(unit.y));
       const unitOwnerTechs = this.players[unit.ownerUid]?.researchedTechs ?? [];
-      const effectiveRange = getUnitEffectiveRange(uParams, unitOwnerTechs, this.parameters);
+      const effectiveRange = getUnitEffectiveRange(
+        uParams,
+        unitOwnerTechs,
+        this.parameters,
+        unitTerrain,
+      );
+      const minRange = getUnitMinAttackRange(uParams);
+      const isRangedArrowShooter =
+        uParams.branch !== 'artillery' &&
+        (uParams.branch === 'ranged' || uParams.attackRange > 2);
+      const shotStyle: ProjectileStyle | null = isRangedArrowShooter
+        ? (uParams.projectileStyle ?? (uParams.id === 'crossbowman' ? 'flat' : 'arc'))
+        : null;
       const aggroRange = Math.max(
         this.parameters.general.defaultAggroRange ?? 6.5,
         effectiveRange + 1.5,
@@ -5643,12 +5935,24 @@ export class WorldSimulationEngine {
 
       // 2a. Skirmish / Kiting Stance (4. თავის არიდების რეჟიმი — სროლა უკან დახევისას)
       // When a ranged unit is in skirmish mode and an enemy gets closer than half its attack range,
-      // fire an immediate parting shot if off cooldown, then move in the opposite direction away from the enemy!
+      // fire a parting shot ONLY if enemy is outside the close-range dead-zone and LoS is clear, then retreat!
       if (!hasCivilianJob && stance === 'skirmish' && effectiveRange >= 2.0) {
         const retreatThreshold = effectiveRange * retreatRatio;
         const closestThreat = this.findNearestHostileUnit(unit, allEntities, retreatThreshold);
         if (closestThreat) {
-          if (unit.attackCooldown <= 0) {
+          const canPartingShot =
+            unit.attackCooldown <= 0 &&
+            closestThreat.dist >= minRange &&
+            (!shotStyle ||
+              this.hasLineOfFire(
+                unit.x,
+                unit.y,
+                closestThreat.enemy,
+                shotStyle,
+                unitTerrain,
+                unit.id,
+              ));
+          if (canPartingShot) {
             const killed = this.fireUnitAttack(unit, closestThreat.enemy, unitTerrain, deadIds);
             if (!killed && !unit.hasExplicitAttackOrder) {
               unit.targetEntityId = closestThreat.enemy.id;
@@ -5695,22 +5999,36 @@ export class WorldSimulationEngine {
           stance === 'patrol' ||
           this.hasHostileWithinRadius(unit, allEntities, effectiveRange + 0.35));
 
+      const targetOpts = isRangedArrowShooter
+        ? {
+            minDist: minRange,
+            requireLineOfFire: shotStyle,
+            shooterTerrain: unitTerrain,
+          }
+        : undefined;
+
       if (canAutoAcquire) {
         let picked: EntityInstance | null = null;
         if (stance === 'stand_ground') {
-          // 1. დარაჯის რეჟიმი: only attack enemies inside immediate attack range (random if multiple)
-          picked = this.pickRandomHostileInRange(unit, allEntities, effectiveRange);
+          // 1. დარაჯის რეჟიმი: only attack eligible enemies inside immediate attack range
+          picked = this.pickRandomHostileInRange(unit, allEntities, effectiveRange, undefined, targetOpts);
         } else if (stance === 'pursuit' || stance === 'skirmish' || stance === 'patrol') {
-          // 2. ადევნების / 4. თავის არიდების / 6. პატრულირების რეჟიმი: pick random enemy in aggroRange
-          picked = this.pickRandomHostileInRange(unit, allEntities, aggroRange);
+          // 2. ადევნების / 4. თავის არიდების / 6. პატრულირების რეჟიმი: pick eligible enemy in aggroRange
+          picked = this.pickRandomHostileInRange(unit, allEntities, aggroRange, undefined, targetOpts);
         } else if (stance === 'defend_area') {
-          // 5. პოზიციის დაცვის რეჟიმი: pick random enemy in aggroRange within leash of stanceAnchor
+          // 5. პოზიციის დაცვის რეჟიმი: pick eligible enemy in aggroRange within leash of stanceAnchor
           const anchor = unit.stanceAnchor ?? { x: unit.x, y: unit.y };
-          picked = this.pickRandomHostileInRange(unit, allEntities, aggroRange, {
-            x: anchor.x,
-            y: anchor.y,
-            maxLeash: leashRange,
-          });
+          picked = this.pickRandomHostileInRange(
+            unit,
+            allEntities,
+            aggroRange,
+            {
+              x: anchor.x,
+              y: anchor.y,
+              maxLeash: leashRange,
+            },
+            targetOpts,
+          );
         } else if (stance === 'self_defense') {
           // 3. დაცვის რეჟიმი: only retaliate if attacked first
           picked = this.findRetaliationTarget(unit, allEntities, aggroRange);
@@ -5730,20 +6048,30 @@ export class WorldSimulationEngine {
           unit.hasExplicitAttackOrder = false;
         } else {
           let dist = this.getPerimeterDistance(unit.x, unit.y, target);
+          let hasLoF =
+            !shotStyle ||
+            this.hasLineOfFire(unit.x, unit.y, target, shotStyle, unitTerrain, unit.id);
+          let inDeadZone = isRangedArrowShooter && minRange > 0 && dist < minRange;
 
           // Enforce stance constraints on non-explicit targets
           if (!unit.hasExplicitAttackOrder) {
-            if (stance === 'stand_ground' && dist > effectiveRange + 0.08) {
-              // Switch to another random enemy inside attack range if available, else hold position
+            if (stance === 'stand_ground' && (dist > effectiveRange + 0.08 || inDeadZone || !hasLoF)) {
+              // Switch to another eligible enemy inside [minRange, effectiveRange] with clear LoS, else hold position
               const altInReach = this.pickRandomHostileInRange(
                 unit,
                 allEntities,
                 effectiveRange,
+                undefined,
+                targetOpts,
               );
               if (altInReach) {
                 unit.targetEntityId = altInReach.id;
                 target = altInReach;
                 dist = this.getPerimeterDistance(unit.x, unit.y, target);
+                hasLoF =
+                  !shotStyle ||
+                  this.hasLineOfFire(unit.x, unit.y, target, shotStyle, unitTerrain, unit.id);
+                inDeadZone = isRangedArrowShooter && minRange > 0 && dist < minRange;
               } else {
                 unit.targetEntityId = null;
                 target = null;
@@ -5761,11 +6089,45 @@ export class WorldSimulationEngine {
                 unit.targetX = anchor.x;
                 unit.targetY = anchor.y;
               }
+            } else if (isRangedArrowShooter && (inDeadZone || !hasLoF)) {
+              const altVisible = this.pickRandomHostileInRange(
+                unit,
+                allEntities,
+                effectiveRange,
+                undefined,
+                targetOpts,
+              );
+              if (altVisible) {
+                unit.targetEntityId = altVisible.id;
+                target = altVisible;
+                dist = this.getPerimeterDistance(unit.x, unit.y, target);
+                hasLoF =
+                  !shotStyle ||
+                  this.hasLineOfFire(unit.x, unit.y, target, shotStyle, unitTerrain, unit.id);
+                inDeadZone = isRangedArrowShooter && minRange > 0 && dist < minRange;
+              }
             }
           }
 
           if (target) {
-            if (dist <= effectiveRange) {
+            if (inDeadZone) {
+              // Close-range firing is strictly blocked inside dead-zone (< minAttackRange)!
+              if (stance === 'skirmish') {
+                let rdx = unit.x - target.x;
+                let rdy = unit.y - target.y;
+                let rlen = Math.hypot(rdx, rdy);
+                if (rlen < 0.01) {
+                  rdx = 1;
+                  rdy = 0;
+                  rlen = 1;
+                }
+                const maxW = this.parameters.general.mapWidth - 1;
+                const maxH = this.parameters.general.mapHeight - 1;
+                const retreatX = clamp(unit.x + (rdx / rlen) * 1.8, 0.25, maxW - 0.25);
+                const retreatY = clamp(unit.y + (rdy / rlen) * 1.8, 0.25, maxH - 0.25);
+                this.moveUnitToward(unit, retreatX, retreatY, unitTerrain, dt);
+              }
+            } else if (dist <= effectiveRange && hasLoF) {
               if (unit.attackCooldown <= 0) {
                 const killed = this.fireUnitAttack(unit, target, unitTerrain, deadIds);
                 if (killed) {
@@ -5774,7 +6136,7 @@ export class WorldSimulationEngine {
                 }
               }
             } else if (stance !== 'stand_ground') {
-              // In stand_ground (დარაჯის რეჟიმი), unit holds its ground and never runs after distant targets
+              // Out of range OR blocked by mountain/building/wall -> reposition around obstacle
               this.moveUnitToward(unit, target.x, target.y, unitTerrain, dt);
             }
             continue;
@@ -6527,11 +6889,21 @@ export class WorldSimulationEngine {
 
       // E. Free movement, Patrol route loop, or Defend Area return to anchor
       if (unit.targetX != null && unit.targetY != null) {
-        // Kipchak Horse Archer: Parthian Shot — fire while riding without stopping!
+        // Kipchak Horse Archer: Parthian Shot — fire while riding without stopping (respecting dead-zone & LoS)!
         if (uParams.fireWhileMoving && unit.attackCooldown <= 0) {
-          const ridingTarget = this.pickRandomHostileInRange(unit, allEntities, effectiveRange);
+          const ridingTarget = this.pickRandomHostileInRange(
+            unit,
+            allEntities,
+            effectiveRange,
+            undefined,
+            {
+              minDist: minRange,
+              requireLineOfFire: shotStyle,
+              shooterTerrain: unitTerrain,
+            },
+          );
           if (ridingTarget) {
-            this.fireUnitAttack(unit, ridingTarget, unitTerrain, deadIds);
+            this.fireUnitAttack(unit, ridingTarget, unitTerrain, deadIds, true);
           }
         }
         const arrived = this.moveUnitToward(
@@ -6608,6 +6980,9 @@ export class WorldSimulationEngine {
       }
     }
 
+    // 2.9 Step flying ballistic arrows/bolts before pruning dead entities
+    this.stepBallisticProjectiles(dt, deadIds);
+
     let buildingDied = false;
     for (const id of deadIds) {
       const deadEnt = this.entities[id];
@@ -6615,6 +6990,8 @@ export class WorldSimulationEngine {
         this.releaseWorkerSowAssignment(deadEnt, false);
         this.patrolStallState.delete(id);
         this.unitPathCache.delete(id);
+        this.prevUnitPos.delete(id);
+        this.unitVelocities.delete(id);
       } else if (deadEnt?.entityType === 'building') {
         buildingDied = true;
       }
@@ -6629,6 +7006,21 @@ export class WorldSimulationEngine {
 
     // 3. Strict Unit-to-Unit Personal Space Separation (prevents two units from ever sharing one coordinate!)
     this.resolveUnitSeparations();
+
+    // Track per-unit velocity vector for predictive ballistic aiming on the next tick
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'unit' || ent.hp <= 0) continue;
+      const prev = this.prevUnitPos.get(ent.id);
+      if (prev && dt > 0.001 && Math.hypot(ent.x - prev.x, ent.y - prev.y) <= 0.9) {
+        this.unitVelocities.set(ent.id, {
+          vx: clamp((ent.x - prev.x) / dt, -4.5, 4.5),
+          vy: clamp((ent.y - prev.y) / dt, -4.5, 4.5),
+        });
+      } else {
+        this.unitVelocities.set(ent.id, { vx: 0, vy: 0 });
+      }
+      this.prevUnitPos.set(ent.id, { x: ent.x, y: ent.y });
+    }
 
     return true;
   }
@@ -6736,13 +7128,19 @@ export class WorldSimulationEngine {
   }
 
   /**
-   * Picks a random hostile target within `maxDist` (prioritizing hostile units over buildings).
+   * Picks a random hostile target within `maxDist` (prioritizing hostile units over buildings),
+   * optionally enforcing close-range dead-zone (`minDist`) and line-of-fire (`requireLineOfFire`).
    */
   private pickRandomHostileInRange(
     unit: EntityInstance,
     allEntities: EntityInstance[],
     maxDist: number,
     anchorFilter?: { x: number; y: number; maxLeash: number },
+    opts?: {
+      minDist?: number;
+      requireLineOfFire?: ProjectileStyle | null;
+      shooterTerrain?: TerrainType;
+    },
   ): EntityInstance | null {
     const hostileUnits: EntityInstance[] = [];
     const hostileBuildings: EntityInstance[] = [];
@@ -6751,9 +7149,23 @@ export class WorldSimulationEngine {
       if (!this.isHostileToUnit(unit, other)) continue;
       const d = this.getPerimeterDistance(unit.x, unit.y, other);
       if (d > maxDist) continue;
+      if (opts?.minDist && d < opts.minDist) continue;
       if (anchorFilter) {
         const dAnchor = this.getPerimeterDistance(anchorFilter.x, anchorFilter.y, other);
         if (dAnchor > anchorFilter.maxLeash) continue;
+      }
+      if (
+        opts?.requireLineOfFire &&
+        !this.hasLineOfFire(
+          unit.x,
+          unit.y,
+          other,
+          opts.requireLineOfFire,
+          opts.shooterTerrain ?? 'plain',
+          unit.id,
+        )
+      ) {
+        continue;
       }
       if (other.entityType === 'unit') {
         hostileUnits.push(other);
@@ -6812,11 +7224,396 @@ export class WorldSimulationEngine {
     return nearbyAttackers[Math.floor(Math.random() * nearbyAttackers.length)];
   }
 
+  private isHostileByAffiliation(
+    shooterOwnerUid: string,
+    shooterFaction: EntityInstance['faction'],
+    other: EntityInstance,
+  ): boolean {
+    if (other.hp <= 0) return false;
+    if (other.entityType === 'unit' && other.dropoffInsideBuildingId) return false;
+    if (shooterFaction === 'neutral' || other.faction === 'neutral') return false;
+    if (shooterFaction === 'enemy') {
+      return other.faction === 'player' || other.faction === 'ally';
+    }
+    return resolveDiplomaticRelation(other, shooterOwnerUid, this.players) === 'enemy';
+  }
+
+  private getProjectileAimPoint(
+    fromX: number,
+    fromY: number,
+    target: EntityInstance,
+  ): { x: number; y: number } {
+    if (target.entityType !== 'building') {
+      return { x: target.x, y: target.y };
+    }
+    const b = this.getBuildingBounds(target);
+    return {
+      x: clamp(fromX, b.minX, b.maxX),
+      y: clamp(fromY, b.minY, b.maxY),
+    };
+  }
+
+  /**
+   * Checks whether a projectile segment from (x0, y0) to (x1, y1) is blocked.
+   * - Mountains and solid non-fortification buildings block BOTH 'arc' and 'flat' shots.
+   * - Walls/palisades/closed gates block 'flat' bolts unless shooting through an open archway,
+   *   while 'arc' arrows loft over walls/palisades.
+   */
+  private findProjectileSegmentObstacle(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    style: ProjectileStyle,
+    _shooterTerrain: TerrainType,
+    shooterId: string,
+    targetId: string,
+  ): { x: number; y: number } | null {
+    const segLen = Math.hypot(x1 - x0, y1 - y0);
+    if (segLen < 0.05) return null;
+    const steps = Math.max(2, Math.ceil(segLen / 0.24));
+    const buildings = Object.values(this.entities).filter(
+      (e) =>
+        e.entityType === 'building' &&
+        e.hp > 0 &&
+        e.completed &&
+        e.id !== shooterId &&
+        e.id !== targetId &&
+        e.moduleId !== 'farm',
+    );
+
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const px = x0 + (x1 - x0) * t;
+      const py = y0 + (y1 - y0) * t;
+
+      const ter = this.terrainAt(Math.round(px), Math.round(py));
+      if (ter === 'mountain') {
+        return { x: px, y: py };
+      }
+
+      for (const bEnt of buildings) {
+        if (!this.isInsideBuilding(px, py, bEnt, -0.04)) continue;
+        const bp = this.parameters.buildings[bEnt.moduleId];
+        const isWallOrGate = Boolean(bp?.isFortification && bEnt.moduleId !== 'watchtower');
+        if (isWallOrGate) {
+          if (
+            bp?.isGate &&
+            bEnt.gateOpen === true &&
+            this.isPointInGateArchway(px, py, bEnt, 0.34, 0.58)
+          ) {
+            continue;
+          }
+          if (style === 'arc') {
+            continue;
+          }
+        }
+        return { x: px, y: py };
+      }
+    }
+    return null;
+  }
+
+  private hasLineOfFire(
+    fromX: number,
+    fromY: number,
+    target: EntityInstance,
+    style: ProjectileStyle,
+    shooterTerrain: TerrainType,
+    shooterId: string,
+  ): boolean {
+    const aimPt = this.getProjectileAimPoint(fromX, fromY, target);
+    return (
+      this.findProjectileSegmentObstacle(
+        fromX,
+        fromY,
+        aimPt.x,
+        aimPt.y,
+        style,
+        shooterTerrain,
+        shooterId,
+        target.id,
+      ) === null
+    );
+  }
+
+  private spawnBallisticProjectile(args: {
+    shooter: EntityInstance;
+    shooterIsBuilding: boolean;
+    shooterTerrain: TerrainType;
+    target: EntityInstance;
+    style: ProjectileStyle;
+    speed: number;
+    accuracy: number;
+    arcHeight: number;
+    effRange: number;
+    attackerTechs: string[];
+    attackerUnitUpgrades?: UnitStatUpgradesMap;
+    attackerIsBankrupt: boolean;
+    isShooterMoving: boolean;
+    towerBaseDamage?: number;
+  }): void {
+    const {
+      shooter,
+      shooterIsBuilding,
+      shooterTerrain,
+      target,
+      style,
+      speed,
+      accuracy,
+      arcHeight,
+      effRange,
+      attackerTechs,
+      attackerUnitUpgrades,
+      attackerIsBankrupt,
+      isShooterMoving,
+      towerBaseDamage,
+    } = args;
+
+    const baseTargetPt = this.getProjectileAimPoint(shooter.x, shooter.y, target);
+    const d0 = Math.hypot(baseTargetPt.x - shooter.x, baseTargetPt.y - shooter.y);
+    const estT = clamp(d0 / Math.max(4, speed), 0.08, 1.35);
+
+    let leadX = baseTargetPt.x;
+    let leadY = baseTargetPt.y;
+    if (target.entityType === 'unit') {
+      const vel = this.unitVelocities.get(target.id);
+      if (vel) {
+        let offX = vel.vx * estT * 0.78;
+        let offY = vel.vy * estT * 0.78;
+        const offLen = Math.hypot(offX, offY);
+        if (offLen > 1.6) {
+          offX = (offX / offLen) * 1.6;
+          offY = (offY / offLen) * 1.6;
+        }
+        leadX += offX;
+        leadY += offY;
+      }
+    }
+
+    const distRatio = clamp(d0 / Math.max(1, effRange), 0, 1.25);
+    const movingPenalty = isShooterMoving ? 0.08 : 0;
+    const finalAcc = clamp(accuracy - distRatio * 0.08 - movingPenalty, 0.42, 0.98);
+    const spreadBase = target.entityType === 'building' ? 0.16 : 0.9 + distRatio * 1.35;
+    const maxSpread = (1 - finalAcc) * spreadBase;
+    if (maxSpread > 0.01) {
+      const angle = Math.random() * Math.PI * 2;
+      const rad = Math.sqrt(Math.random()) * maxSpread;
+      leadX += Math.cos(angle) * rad;
+      leadY += Math.sin(angle) * rad;
+    }
+
+    const maxW = this.parameters.general.mapWidth - 1;
+    const maxH = this.parameters.general.mapHeight - 1;
+    leadX = clamp(leadX, 0.1, maxW - 0.1);
+    leadY = clamp(leadY, 0.1, maxH - 0.1);
+
+    const flightDist = Math.max(0.25, Math.hypot(leadX - shooter.x, leadY - shooter.y));
+    const durationSec = clamp(flightDist / Math.max(4, speed), 0.08, 1.35);
+
+    this.activeProjectiles.push({
+      id: genId('proj'),
+      kind: style === 'flat' ? 'bolt' : 'arrow',
+      style,
+      shooterId: shooter.id,
+      ownerUid: shooter.ownerUid,
+      shooterFaction: shooter.faction,
+      shooterModuleId: shooter.moduleId,
+      shooterIsBuilding,
+      targetId: target.id,
+      shooterTerrain,
+      attackerTechs: [...attackerTechs],
+      attackerUnitUpgrades: attackerUnitUpgrades
+        ? JSON.parse(JSON.stringify(attackerUnitUpgrades))
+        : undefined,
+      attackerIsBankrupt,
+      towerBaseDamage,
+      fromX: shooter.x,
+      fromY: shooter.y,
+      toX: leadX,
+      toY: leadY,
+      progress: 0,
+      durationSec,
+      arcHeight: style === 'flat' ? Math.min(0.22, arcHeight) : arcHeight,
+      startedAtMs: Date.now(),
+    });
+    if (this.activeProjectiles.length > 140) {
+      this.activeProjectiles = this.activeProjectiles.slice(-140);
+    }
+  }
+
+  private stepBallisticProjectiles(dt: number, deadIds: string[]): void {
+    if (this.activeProjectiles.length === 0) return;
+    const surviving: typeof this.activeProjectiles = [];
+    const allEntities = Object.values(this.entities);
+
+    for (const proj of this.activeProjectiles) {
+      const prevT = proj.progress;
+      const nextT = Math.min(1, proj.progress + dt / Math.max(0.05, proj.durationSec));
+      const x0 = proj.fromX + (proj.toX - proj.fromX) * prevT;
+      const y0 = proj.fromY + (proj.toY - proj.fromY) * prevT;
+      const x1 = proj.fromX + (proj.toX - proj.fromX) * nextT;
+      const y1 = proj.fromY + (proj.toY - proj.fromY) * nextT;
+
+      const blockedAt = this.findProjectileSegmentObstacle(
+        x0,
+        y0,
+        x1,
+        y1,
+        proj.style,
+        proj.shooterTerrain,
+        proj.shooterId,
+        proj.targetId,
+      );
+      if (blockedAt) {
+        this.pushEffect({
+          fromX: proj.fromX,
+          fromY: proj.fromY,
+          toX: blockedAt.x,
+          toY: blockedAt.y,
+          damage: 0,
+          kind: 'arrow_miss',
+        });
+        continue;
+      }
+
+      if (nextT < 1) {
+        proj.progress = nextT;
+        surviving.push(proj);
+        continue;
+      }
+
+      // Projectile reached landing point: check intended target first, else stray hostile hit (never friendly!)
+      let hitTarget: EntityInstance | null = null;
+      const intended = this.entities[proj.targetId];
+      if (
+        intended &&
+        intended.hp > 0 &&
+        this.isHostileByAffiliation(proj.ownerUid, proj.shooterFaction, intended)
+      ) {
+        if (intended.entityType === 'building') {
+          if (this.getPerimeterDistance(proj.toX, proj.toY, intended) <= 0.55) {
+            hitTarget = intended;
+          }
+        } else {
+          const tParams = this.parameters.units[intended.moduleId];
+          const hitRadius = tParams?.isMounted ? 0.48 : 0.40;
+          if (Math.hypot(intended.x - proj.toX, intended.y - proj.toY) <= hitRadius) {
+            hitTarget = intended;
+          }
+        }
+      }
+
+      if (!hitTarget) {
+        let bestDist = 0.40;
+        for (const cand of allEntities) {
+          if (cand.entityType !== 'unit' || cand.hp <= 0) continue;
+          if (!this.isHostileByAffiliation(proj.ownerUid, proj.shooterFaction, cand)) continue;
+          const d = Math.hypot(cand.x - proj.toX, cand.y - proj.toY);
+          const candR = this.parameters.units[cand.moduleId]?.isMounted ? 0.45 : 0.36;
+          if (d <= candR && d < bestDist) {
+            bestDist = d;
+            hitTarget = cand;
+          }
+        }
+      }
+
+      if (!hitTarget) {
+        this.pushEffect({
+          fromX: proj.fromX,
+          fromY: proj.fromY,
+          toX: proj.toX,
+          toY: proj.toY,
+          damage: 0,
+          kind: 'arrow_miss',
+        });
+        continue;
+      }
+
+      const targetTerrain = this.terrainAt(Math.round(hitTarget.x), Math.round(hitTarget.y));
+      let damage = 1;
+      if (proj.shooterIsBuilding) {
+        const defRes = calculateDefense({
+          entity: hitTarget,
+          terrain: targetTerrain,
+          researchedTechs: this.players[hitTarget.ownerUid]?.researchedTechs ?? [],
+          unitUpgrades: this.players[hitTarget.ownerUid]?.unitUpgrades,
+          params: this.parameters,
+        });
+        const rawPct =
+          defRes.value * this.parameters.modifiers.defenseMitigationPercentPerPoint;
+        const cappedPct = Math.min(
+          this.parameters.modifiers.maxDefenseMitigationPercent,
+          Math.max(0, rawPct),
+        );
+        damage = Math.round(
+          Math.max(
+            this.parameters.modifiers.minimumDamage,
+            (proj.towerBaseDamage ?? 22) * (1 - cappedPct / 100),
+          ),
+        );
+      } else {
+        const attackerSnapshot: EntityInstance = this.entities[proj.shooterId] ?? {
+          id: proj.shooterId,
+          entityType: 'unit',
+          moduleId: proj.shooterModuleId,
+          ownerUid: proj.ownerUid,
+          ownerName: '',
+          faction: proj.shooterFaction,
+          color: '#FFFFFF',
+          x: proj.fromX,
+          y: proj.fromY,
+          level: 1,
+          hp: 1,
+          maxHp: 1,
+          completed: true,
+          buildProgress: 1,
+          attackCooldown: 0,
+          productionTimer: 0,
+          gatherTimer: 0,
+          trainingQueue: [],
+        };
+        const atkResult = calculateAttack({
+          attacker: attackerSnapshot,
+          defender: hitTarget,
+          attackerTerrain: proj.shooterTerrain,
+          defenderTerrain: targetTerrain,
+          attackerResearchedTechs: proj.attackerTechs,
+          defenderResearchedTechs: this.players[hitTarget.ownerUid]?.researchedTechs ?? [],
+          attackerUnitUpgrades:
+            proj.attackerUnitUpgrades ?? this.players[proj.ownerUid]?.unitUpgrades,
+          defenderUnitUpgrades: this.players[hitTarget.ownerUid]?.unitUpgrades,
+          attackerIsBankrupt: proj.attackerIsBankrupt,
+          params: this.parameters,
+        });
+        damage = Math.round(atkResult.value);
+      }
+
+      hitTarget.hp = Math.max(0, hitTarget.hp - damage);
+      hitTarget.lastAttackerId = proj.shooterId;
+      hitTarget.lastAttackedAtTick = this.tick;
+      this.pushEffect({
+        fromX: proj.fromX,
+        fromY: proj.fromY,
+        toX: hitTarget.x,
+        toY: hitTarget.y,
+        damage,
+        kind: 'arrow',
+      });
+      if (hitTarget.hp <= 0 && !deadIds.includes(hitTarget.id)) {
+        deadIds.push(hitTarget.id);
+      }
+    }
+
+    this.activeProjectiles = surviving;
+  }
+
   private fireUnitAttack(
     unit: EntityInstance,
     target: EntityInstance,
     unitTerrain: TerrainType,
     deadIds: string[],
+    isShooterMoving = false,
   ): boolean {
     const uParams = this.parameters.units[unit.moduleId];
     if (!uParams) return false;
@@ -6842,6 +7639,50 @@ export class WorldSimulationEngine {
       unit.outOfAmmo = false;
     }
 
+    const isArtillery = uParams.branch === 'artillery';
+    const isBallisticArrow =
+      !isArtillery && (uParams.branch === 'ranged' || uParams.attackRange > 2);
+
+    if (isBallisticArrow) {
+      const minRange = getUnitMinAttackRange(uParams);
+      const dist = this.getPerimeterDistance(unit.x, unit.y, target);
+      if (minRange > 0 && dist < minRange) {
+        return false;
+      }
+      const style: ProjectileStyle =
+        uParams.projectileStyle ?? (uParams.id === 'crossbowman' ? 'flat' : 'arc');
+      if (!this.hasLineOfFire(unit.x, unit.y, target, style, unitTerrain, unit.id)) {
+        return false;
+      }
+      const effRange = getUnitEffectiveRange(
+        uParams,
+        attackerTechs,
+        this.parameters,
+        unitTerrain,
+      );
+      unit.attackCooldown = getUnitEffectiveReloadSec(uParams, attackerTechs, this.parameters);
+      this.spawnBallisticProjectile({
+        shooter: unit,
+        shooterIsBuilding: false,
+        shooterTerrain: unitTerrain,
+        target,
+        style,
+        speed: Math.max(4, uParams.projectileSpeed ?? (style === 'flat' ? 16.5 : 9.5)),
+        accuracy: clamp(
+          uParams.projectileAccuracy ?? (style === 'flat' ? 0.94 : 0.85),
+          0.25,
+          0.99,
+        ),
+        arcHeight: Math.max(0.05, uParams.projectileArcHeight ?? (style === 'flat' ? 0.14 : 1.35)),
+        effRange,
+        attackerTechs,
+        attackerUnitUpgrades: attackerPlayer?.unitUpgrades,
+        attackerIsBankrupt: Boolean(attackerPlayer?.isBankrupt),
+        isShooterMoving,
+      });
+      return false;
+    }
+
     const targetTerrain = this.terrainAt(Math.round(target.x), Math.round(target.y));
     const atkResult = calculateAttack({
       attacker: unit,
@@ -6850,6 +7691,8 @@ export class WorldSimulationEngine {
       defenderTerrain: targetTerrain,
       attackerResearchedTechs: attackerTechs,
       defenderResearchedTechs: this.players[target.ownerUid]?.researchedTechs ?? [],
+      attackerUnitUpgrades: attackerPlayer?.unitUpgrades,
+      defenderUnitUpgrades: this.players[target.ownerUid]?.unitUpgrades,
       attackerIsBankrupt: Boolean(attackerPlayer?.isBankrupt),
       params: this.parameters,
     });
@@ -6859,14 +7702,13 @@ export class WorldSimulationEngine {
     target.lastAttackedAtTick = this.tick;
     unit.attackCooldown = getUnitEffectiveReloadSec(uParams, attackerTechs, this.parameters);
 
-    const isArtillery = uParams.branch === 'artillery';
     this.pushEffect({
       fromX: unit.x,
       fromY: unit.y,
       toX: target.x,
       toY: target.y,
       damage,
-      kind: isArtillery ? 'cannonball' : uParams.attackRange > 2 ? 'arrow' : 'melee',
+      kind: isArtillery ? 'cannonball' : 'melee',
     });
 
     let splashRadius = uParams.splashRadius ?? 0;
@@ -6898,6 +7740,8 @@ export class WorldSimulationEngine {
             defenderTerrain: otherTerrain,
             attackerResearchedTechs: attackerTechs,
             defenderResearchedTechs: this.players[other.ownerUid]?.researchedTechs ?? [],
+            attackerUnitUpgrades: attackerPlayer?.unitUpgrades,
+            defenderUnitUpgrades: this.players[other.ownerUid]?.unitUpgrades,
             attackerIsBankrupt: Boolean(attackerPlayer?.isBankrupt),
             params: this.parameters,
           });
@@ -8216,8 +9060,8 @@ export class WorldSimulationEngine {
       id: genId('fx'),
       createdAt: Date.now(),
     });
-    if (this.recentEffects.length > 24) {
-      this.recentEffects = this.recentEffects.slice(-24);
+    if (this.recentEffects.length > 40) {
+      this.recentEffects = this.recentEffects.slice(-40);
     }
   }
 }

@@ -3,8 +3,16 @@ import type {
   EntityInstance,
   GameParameters,
   TerrainType,
+  UnitStatUpgradesMap,
 } from '../types.ts';
-import { getBuildingLevelEffectTotal, getTechBonusTotal } from '../parameters.ts';
+import {
+  getBuildingLevelEffectTotal,
+  getTechBonusTotal,
+  getUnitStatUpgradeLevel,
+  getUnitUpgradeConfig,
+  getUnitUpgradeMultiplier,
+  isUnitEligibleForStatUpgrades,
+} from '../parameters.ts';
 import { EntityRegistry } from '../registry/entityRegistry.ts';
 import { ActionPipeline, type CalculatorModule } from './actionPipeline.ts';
 
@@ -12,6 +20,7 @@ export interface DefenseContext {
   entity: EntityInstance;
   terrain: TerrainType;
   researchedTechs?: string[];
+  unitUpgrades?: UnitStatUpgradesMap;
   /** @deprecated Passive Smithy stacks disabled in v4; bonuses come from researched technologies. */
   smithyCount?: number;
   params: GameParameters;
@@ -49,6 +58,42 @@ export const baseDefenseCalculator: CalculatorModule<DefenseContext, number> = {
     const uMod = EntityRegistry.getUnit(ctx.entity.moduleId);
     const base = uMod?.getParams(ctx.params)?.baseDefense ?? 0;
     return { value: base, delta: base, reason: 'იუნიტის აბჯარი' };
+  },
+};
+
+export const unitUpgradeDefenseBonusCalculator: CalculatorModule<
+  DefenseContext,
+  number
+> = {
+  id: 'defense_unit_upgrade_bonus',
+  label: 'იუნიტის დაცვის განვითარება (Lv 1–12)',
+  order: 18,
+  compute: (ctx, current) => {
+    if (ctx.entity.entityType !== 'unit' || current <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const uParams = EntityRegistry.getUnit(ctx.entity.moduleId)?.getParams(ctx.params);
+    if (!isUnitEligibleForStatUpgrades(uParams)) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const cfg = getUnitUpgradeConfig(ctx.params);
+    const level = getUnitStatUpgradeLevel(
+      ctx.unitUpgrades,
+      ctx.entity.moduleId,
+      'defense',
+      cfg.maxLevel,
+    );
+    if (level <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const mult = getUnitUpgradeMultiplier(level, cfg.bonusPerLevelPercent);
+    const after = current * mult;
+    return {
+      value: after,
+      delta: after - current,
+      reason: `დაცვის განვითარება (Lv ${level}/${cfg.maxLevel}, ×${mult.toFixed(2)})`,
+      skipIfZero: true,
+    };
   },
 };
 
@@ -107,6 +152,7 @@ export const terrainDefenseBonusCalculator: CalculatorModule<
 
 export function registerDefenseCalculators(): void {
   defensePipeline.register(baseDefenseCalculator);
+  defensePipeline.register(unitUpgradeDefenseBonusCalculator);
   defensePipeline.register(researchedTechDefenseBonusCalculator);
   defensePipeline.register(terrainDefenseBonusCalculator);
 }

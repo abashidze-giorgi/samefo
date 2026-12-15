@@ -17,6 +17,8 @@ export interface LimitCheckContext {
   allEntities: Record<string, EntityInstance>;
   params: GameParameters;
   researchedTechs?: string[];
+  enforcePopCap?: boolean;
+  includeTrainingQueue?: boolean;
 }
 
 /**
@@ -56,7 +58,7 @@ export function getEffectivePopulationCap(
 }
 
 /**
- * Counts current units + units currently queued for training.
+ * Counts only currently spawned units on the map (queued units do not reserve population until trained & spawned).
  */
 export function getUsedPopulationCount(
   ownerUid: string,
@@ -67,8 +69,6 @@ export function getUsedPopulationCount(
     if (ent.ownerUid !== ownerUid) continue;
     if (ent.entityType === 'unit' && !ent.isPermanentEditorElement) {
       count += 1;
-    } else if (ent.entityType === 'building') {
-      count += ent.trainingQueue.length;
     }
   }
   return count;
@@ -155,22 +155,23 @@ export function checkLimitsAndUnlocks(ctx: LimitCheckContext): LimitCheckResult 
     };
   }
 
-  // Unit limits (including units currently in training queues + dynamic House population cap)
-  const queuedSameType = ownedBuildings.reduce(
-    (sum, b) =>
-      sum + b.trainingQueue.filter((q) => q.unitModuleId === ctx.moduleId).length,
-    0,
-  );
-  const queuedTotal = ownedBuildings.reduce(
-    (sum, b) => sum + b.trainingQueue.length,
-    0,
-  );
+  // Unit limits: training queues do NOT consume population until the unit spawns onto the map
+  const includeQueue = Boolean(ctx.includeTrainingQueue);
+  const queuedSameType = includeQueue
+    ? ownedBuildings.reduce(
+        (sum, b) =>
+          sum + b.trainingQueue.filter((q) => q.unitModuleId === ctx.moduleId).length,
+        0,
+      )
+    : 0;
+  const queuedTotal = includeQueue
+    ? ownedBuildings.reduce((sum, b) => sum + b.trainingQueue.length, 0)
+    : 0;
 
   const currentCount =
     ownedUnits.filter((u) => u.moduleId === ctx.moduleId).length + queuedSameType;
-  const maxCount =
-    ctx.params.limits.maxUnitCounts[ctx.moduleId] ??
-    ctx.params.limits.maxTotalUnitsPerPlayer;
+  const explicitUnitCap = ctx.params.limits.maxUnitCounts[ctx.moduleId];
+  const maxCount = explicitUnitCap ?? ctx.params.limits.maxTotalUnitsPerPlayer;
   const totalCount = ownedUnits.length + queuedTotal;
   const effectivePopCap = getEffectivePopulationCap(
     ctx.ownerUid,
@@ -178,7 +179,8 @@ export function checkLimitsAndUnlocks(ctx: LimitCheckContext): LimitCheckResult 
     ctx.params,
   );
 
-  if (currentCount >= maxCount) {
+  // Only block queuing if an explicit finite per-unit cap is lower than total unit limit
+  if (explicitUnitCap !== undefined && currentCount >= maxCount) {
     return {
       allowed: false,
       reason: `ამ იუნიტის ლიმიტი ამოწურულია (${currentCount}/${maxCount})`,
@@ -190,7 +192,7 @@ export function checkLimitsAndUnlocks(ctx: LimitCheckContext): LimitCheckResult 
     };
   }
 
-  if (totalCount >= effectivePopCap) {
+  if (ctx.enforcePopCap && totalCount >= effectivePopCap) {
     const hardMax = ctx.params.limits.maxTotalUnitsPerPlayer;
     const hint =
       effectivePopCap < hardMax ? ' — ააშენეთ სახლი (მოსახლეობის ლიმიტი)!' : '';

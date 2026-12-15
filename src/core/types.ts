@@ -525,6 +525,10 @@ export interface BuildingParam {
   attackDamage?: number;
   attackRange?: number;
   attackCooldownSec?: number;
+  projectileStyle?: ProjectileStyle;
+  projectileSpeed?: number;
+  projectileAccuracy?: number;
+  projectileArcHeight?: number;
   maxHp: number;
   baseDefense: number;
   buildTimeSec: number;
@@ -534,6 +538,8 @@ export interface BuildingParam {
   extractsResources?: ResourceId[];
   trainsUnits: string[];
 }
+
+export type ProjectileStyle = 'arc' | 'flat';
 
 export interface UnitParam {
   id: string;
@@ -547,6 +553,8 @@ export interface UnitParam {
   baseDefense: number;
   baseSpeed: number;
   attackRange: number;
+  minAttackRange?: number;
+  highGroundRangeBonus?: number;
   attackCooldownSec: number;
   trainTimeSec: number;
   canBuild: boolean;
@@ -558,6 +566,10 @@ export interface UnitParam {
   highGroundDamageMult?: number;
   armorPiercing?: number;
   fireWhileMoving?: boolean;
+  projectileStyle?: ProjectileStyle;
+  projectileSpeed?: number;
+  projectileAccuracy?: number;
+  projectileArcHeight?: number;
   capturableWhenUnguarded?: boolean;
   isHeavyArtillery?: boolean;
   isMounted?: boolean;
@@ -584,6 +596,25 @@ export interface ModifiersParam {
   bankruptcyAttackPenalty?: number;
   marketBaseFeePercent?: number;
   marketPriceShiftPer100?: number;
+}
+
+export type UnitUpgradeStat = 'attack' | 'defense';
+
+export interface UnitStatUpgradeLevels {
+  attack: number;
+  defense: number;
+}
+
+export type UnitStatUpgradesMap = Record<string, UnitStatUpgradeLevels>;
+
+export interface UnitUpgradeConfig {
+  maxLevel: number;
+  bonusPerLevelPercent: number;
+  researchTimeSec: number;
+  baseGoldCost: number;
+  baseSecondaryCost: number;
+  costMultiplier: number;
+  levelAmounts?: number[];
 }
 
 export interface GameParameters {
@@ -633,6 +664,7 @@ export interface GameParameters {
   units: Record<string, UnitParam>;
   technologies: Record<string, TechnologyParam>;
   modifiers: ModifiersParam;
+  unitUpgradeConfig?: UnitUpgradeConfig;
   factions: {
     playerHouseColors: string[];
     ownColor: string;
@@ -671,6 +703,11 @@ export interface EntityInstance {
     techId: string;
     remainingSec: number;
     totalSec: number;
+    unitUpgrade?: {
+      unitModuleId: string;
+      stat: UnitUpgradeStat;
+      targetLevel: number;
+    };
   } | null;
   // Depletable farm state
   farmFoodRemaining?: number;
@@ -758,6 +795,7 @@ export interface PlayerState {
   isBankrupt?: boolean;
   marketRates?: Record<ResourceId, number>;
   researchedTechs: string[];
+  unitUpgrades?: UnitStatUpgradesMap;
   alliedUids?: string[];
   spawnX: number;
   spawnY: number;
@@ -774,6 +812,7 @@ export interface CombatEffect {
   kind:
     | 'melee'
     | 'arrow'
+    | 'arrow_miss'
     | 'cannonball'
     | 'build'
     | 'gather'
@@ -782,6 +821,20 @@ export interface CombatEffect {
     | 'upgrade';
   label?: string;
   createdAt: number;
+}
+
+export interface WorldProjectile {
+  id: string;
+  kind: 'arrow' | 'bolt';
+  style: ProjectileStyle;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  progress: number;
+  durationSec: number;
+  arcHeight: number;
+  startedAtMs: number;
 }
 
 export interface ActiveRaidInfo {
@@ -809,6 +862,7 @@ export interface WorldSnapshot {
   players: Record<string, PlayerState>;
   entities: Record<string, EntityInstance>;
   recentEffects: CombatEffect[];
+  projectiles?: WorldProjectile[];
   activeRaid?: ActiveRaidInfo | null;
   parameters: GameParameters;
 }
@@ -857,6 +911,7 @@ export interface SavedEstateSnapshot {
   roadBuilds?: RoadBuildOrder[];
   resources: ResourceBundle;
   researchedTechs: string[];
+  unitUpgrades?: UnitStatUpgradesMap;
   spawnX: number;
   spawnY: number;
   lastCamera?: SavedCameraState;
@@ -1078,6 +1133,12 @@ export type ClientCommand =
       type: 'command:research_tech';
       buildingEntityId: string;
       techId: string;
+    }
+  | {
+      type: 'command:research_unit_upgrade';
+      buildingEntityId: string;
+      unitModuleId: string;
+      stat: UnitUpgradeStat;
     }
   | {
       type: 'command:cancel_building_action';

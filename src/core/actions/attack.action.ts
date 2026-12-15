@@ -3,8 +3,15 @@ import type {
   EntityInstance,
   GameParameters,
   TerrainType,
+  UnitStatUpgradesMap,
 } from '../types.ts';
-import { getTechBonusTotal } from '../parameters.ts';
+import {
+  getTechBonusTotal,
+  getUnitStatUpgradeLevel,
+  getUnitUpgradeConfig,
+  getUnitUpgradeMultiplier,
+  isUnitEligibleForStatUpgrades,
+} from '../parameters.ts';
 import { EntityRegistry } from '../registry/entityRegistry.ts';
 import { ActionPipeline, type CalculatorModule } from './actionPipeline.ts';
 import { calculateDefense } from './defense.action.ts';
@@ -16,6 +23,8 @@ export interface AttackContext {
   defenderTerrain?: TerrainType;
   attackerResearchedTechs?: string[];
   defenderResearchedTechs?: string[];
+  attackerUnitUpgrades?: UnitStatUpgradesMap;
+  defenderUnitUpgrades?: UnitStatUpgradesMap;
   attackerIsBankrupt?: boolean;
   /** @deprecated Passive Smithy stacks disabled in v4; bonuses come from researched technologies. */
   attackerSmithyCount?: number;
@@ -65,6 +74,42 @@ export const vsCavalryBonusCalculator: CalculatorModule<AttackContext, number> =
       value: current + bonus,
       delta: bonus,
       reason: `შუბის დარტყმა კავალერიაზე (+${bonus})`,
+      skipIfZero: true,
+    };
+  },
+};
+
+export const unitUpgradeAttackBonusCalculator: CalculatorModule<
+  AttackContext,
+  number
+> = {
+  id: 'attack_unit_upgrade_bonus',
+  label: 'იუნიტის შეტევის განვითარება (Lv 1–12)',
+  order: 18,
+  compute: (ctx, current) => {
+    if (ctx.attacker.entityType !== 'unit' || current <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const uParams = EntityRegistry.getUnit(ctx.attacker.moduleId)?.getParams(ctx.params);
+    if (!isUnitEligibleForStatUpgrades(uParams)) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const cfg = getUnitUpgradeConfig(ctx.params);
+    const level = getUnitStatUpgradeLevel(
+      ctx.attackerUnitUpgrades,
+      ctx.attacker.moduleId,
+      'attack',
+      cfg.maxLevel,
+    );
+    if (level <= 0) {
+      return { value: current, delta: 0, skipIfZero: true };
+    }
+    const mult = getUnitUpgradeMultiplier(level, cfg.bonusPerLevelPercent);
+    const after = current * mult;
+    return {
+      value: after,
+      delta: after - current,
+      reason: `შეტევის განვითარება (Lv ${level}/${cfg.maxLevel}, ×${mult.toFixed(2)})`,
       skipIfZero: true,
     };
   },
@@ -210,6 +255,7 @@ export const defenseMitigationCalculator: CalculatorModule<AttackContext, number
       entity: ctx.defender,
       terrain: ctx.defenderTerrain ?? 'plain',
       researchedTechs: ctx.defenderResearchedTechs ?? [],
+      unitUpgrades: ctx.defenderUnitUpgrades,
       params: ctx.params,
     });
     let effectiveDef = defRes.value;
@@ -253,6 +299,7 @@ export const defenseMitigationCalculator: CalculatorModule<AttackContext, number
 export function registerAttackCalculators(): void {
   attackPipeline.register(baseAttackCalculator);
   attackPipeline.register(vsCavalryBonusCalculator);
+  attackPipeline.register(unitUpgradeAttackBonusCalculator);
   attackPipeline.register(researchedTechAttackBonusCalculator);
   attackPipeline.register(terrainAttackBonusCalculator);
   attackPipeline.register(siegeBuildingMultiplierCalculator);

@@ -11,8 +11,13 @@ import {
   type ResourceBundle,
   type SavedEstateSnapshot,
   type TerrainType,
+  type UnitStatUpgradesMap,
   type WorldSnapshot,
 } from '../core/types.ts';
+import {
+  DEFAULT_UNIT_UPGRADE_CONFIG,
+  isUnitEligibleForStatUpgrades,
+} from '../core/parameters.ts';
 import { DEFAULT_SECTOR_ID, getSectorById } from '../core/map/georgiaGlobalMap.ts';
 import { resolveHierarchyContextForSector } from '../core/map/georgiaHierarchy.ts';
 
@@ -104,6 +109,30 @@ function normalizeTrainingQueue(
     }));
 }
 
+function normalizeUnitUpgradesForSave(
+  raw: unknown,
+  maxLevel = 20,
+): UnitStatUpgradesMap {
+  const out: UnitStatUpgradesMap = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [unitId, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!unitId || typeof unitId !== 'string' || !val || typeof val !== 'object') continue;
+    const obj = val as Record<string, unknown>;
+    const attack = Math.max(
+      0,
+      Math.min(maxLevel, Math.floor(Number(obj.attack ?? 0) || 0)),
+    );
+    const defense = Math.max(
+      0,
+      Math.min(maxLevel, Math.floor(Number(obj.defense ?? 0) || 0)),
+    );
+    if (attack > 0 || defense > 0) {
+      out[unitId] = { attack, defense };
+    }
+  }
+  return out;
+}
+
 function normalizeEntityForSave(ent: EntityInstance): EntityInstance {
   const roundedHp = Math.max(0, Math.round(Number(ent.hp ?? 0) || 0));
   const roundedMaxHp = Math.max(1, Math.round(Number(ent.maxHp ?? roundedHp) || 1));
@@ -161,6 +190,22 @@ function normalizeEntityForSave(ent: EntityInstance): EntityInstance {
             techId: ent.researching.techId,
             remainingSec: Math.max(0, round2(ent.researching.remainingSec, 0)),
             totalSec: Math.max(0.5, round2(ent.researching.totalSec, 1)),
+            ...(ent.researching.unitUpgrade &&
+            typeof ent.researching.unitUpgrade.unitModuleId === 'string' &&
+            (ent.researching.unitUpgrade.stat === 'attack' ||
+              ent.researching.unitUpgrade.stat === 'defense') &&
+            Number.isFinite(ent.researching.unitUpgrade.targetLevel)
+              ? {
+                  unitUpgrade: {
+                    unitModuleId: ent.researching.unitUpgrade.unitModuleId,
+                    stat: ent.researching.unitUpgrade.stat,
+                    targetLevel: Math.max(
+                      1,
+                      Math.min(20, Math.round(ent.researching.unitUpgrade.targetLevel)),
+                    ),
+                  },
+                }
+              : {}),
           },
         }
       : {}),
@@ -364,6 +409,10 @@ function canonicalizeEstatePayloadForHmac(
     })
     .sort((a, b) => a.id.localeCompare(b.id));
 
+  const unitUpgradeEntries = Object.entries(normalizeUnitUpgradesForSave(estate.unitUpgrades))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([unitId, lvls]) => [unitId, lvls.attack, lvls.defense] as const);
+
   return JSON.stringify({
     v: proofMeta.v,
     nonceTick: Math.round(proofMeta.nonceTick),
@@ -379,6 +428,7 @@ function canonicalizeEstatePayloadForHmac(
     spawnY: round2(estate.spawnY, 0),
     resources: orderedResources,
     researchedTechs: techs,
+    ...(unitUpgradeEntries.length > 0 ? { unitUpgrades: unitUpgradeEntries } : {}),
     terrainOverrides: terrainEntries,
     tileReserves: reserveEntries,
     entities: canonicalEntities,
@@ -450,6 +500,9 @@ export function buildSignedSavedEstateFromSnapshot(
     researchedTechs: Array.isArray(ownerPlayer?.researchedTechs)
       ? Array.from(new Set(ownerPlayer.researchedTechs)).sort()
       : [],
+    ...(Object.keys(normalizeUnitUpgradesForSave(ownerPlayer?.unitUpgrades)).length > 0
+      ? { unitUpgrades: normalizeUnitUpgradesForSave(ownerPlayer?.unitUpgrades) }
+      : {}),
     spawnX: round2(ownerPlayer?.spawnX ?? Math.floor(snapshot.mapWidth / 2), 0),
     spawnY: round2(ownerPlayer?.spawnY ?? Math.floor(snapshot.mapHeight / 2), 0),
     entities,
@@ -618,7 +671,7 @@ export function verifySignedEstateSnapshot(
 const VALID_TERRAIN_SET = new Set<string>(TERRAIN_TYPES);
 const MAX_RECOVERED_RESOURCE_PER_KIND = 500_000;
 const MAX_RECOVERED_ENTITIES = 800;
-const MAX_RECOVERED_TRAINING_QUEUE = 20;
+const MAX_RECOVERED_TRAINING_QUEUE = 35;
 
 export function sanitizeRecoveredOwnerEstate(
   saved: SavedEstateSnapshot,
@@ -645,6 +698,17 @@ export function sanitizeRecoveredOwnerEstate(
         ),
       ).sort()
     : [];
+
+  const maxUpgradeLv =
+    parameters.unitUpgradeConfig?.maxLevel ?? DEFAULT_UNIT_UPGRADE_CONFIG.maxLevel;
+  const rawSafeUpgrades = normalizeUnitUpgradesForSave(saved.unitUpgrades, maxUpgradeLv);
+  const safeUnitUpgrades: UnitStatUpgradesMap = {};
+  for (const [unitId, lvls] of Object.entries(rawSafeUpgrades)) {
+    const uParam = parameters.units[unitId];
+    if (uParam && isUnitEligibleForStatUpgrades(uParam)) {
+      safeUnitUpgrades[unitId] = lvls;
+    }
+  }
 
   const safeOverrides: Record<string, TerrainType> = {};
   if (saved.terrainOverrides && typeof saved.terrainOverrides === 'object') {
@@ -819,6 +883,7 @@ export function sanitizeRecoveredOwnerEstate(
     spawnY: Math.max(1, Math.min(mapH - 2, round2(saved.spawnY, fallbackSpawnY))),
     resources: safeResources,
     researchedTechs: safeTechs,
+    ...(Object.keys(safeUnitUpgrades).length > 0 ? { unitUpgrades: safeUnitUpgrades } : {}),
     terrainOverrides: safeOverrides,
     tileReserves: safeReserves,
     bridges: safeBridges,

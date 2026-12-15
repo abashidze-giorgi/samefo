@@ -1,5 +1,5 @@
 export const RAW_GAME_PARAMETERS = {
-  "version": 23,
+  "version": 25,
   "general": {
     "gameTitle": "ფეოდალები / შუასაუკუნეების საქართველო RTS",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
@@ -1258,7 +1258,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "smithy",
       "name": "სამჭედლო",
       "shortName": "სამჭედლო",
-      "description": "ხსნის ყაზარმებს, სასწავლებელს და ფილაქნის გზას. აქ იკვლევს ფოლადის წრთობას, ღრმა შახტებს, ჯაჭვის პერანგსა და ბულატის ფოლადს.",
+      "description": "ხსნის ყაზარმებს, სასწავლებელს და ფილაქნის გზას. აქ იკვლევს იარაღის, ჯავშნის, ფარების, ისრისპირების, ცხენის ჯავშნის და არტილერიის გამოგონებებს.",
       "requiresBuildings": [
         "samamasakhliso",
         "farm",
@@ -1358,7 +1358,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "infantry_barracks",
       "name": "სპას ყაზარმა",
       "shortName": "სპას ყაზარმა",
-      "description": "წვრთნის ფარ-ხმლიან მოლაშქრეებს (Lv1), მეშუბეებს (Lv2) და სამეფო მონასპა ქვეითებს (Lv3).",
+      "description": "წვრთნის ფარ-ხმლიან მოლაშქრეებს (Lv1), მეშუბეებს (Lv2) და სამეფო მონასპა ქვეითებს (Lv3), ასევე აძლიერებს თითოეული ქვეითის შეტევასა და დაცვას (Lv 1–12).",
       "requiresBuildings": [
         "smithy"
       ],
@@ -1466,7 +1466,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "archer_barracks",
       "name": "მოისართა სასროლეთი (მშვილდოსნების ყაზარმა)",
       "shortName": "სასროლეთი",
-      "description": "წვრთნის მოისრებს (Lv1), მეარბალეტეებს (Lv2) და ყივჩაღ ცხენოსან მოისრებს (Lv3).",
+      "description": "წვრთნის მოისრებს (Lv1), მეარბალეტეებს (Lv2) და ყივჩაღ ცხენოსან მოისრებს (Lv3), ასევე აძლიერებს თითოეული მსროლელის შეტევასა და დაცვას (Lv 1–12).",
       "requiresBuildings": [
         "smithy"
       ],
@@ -1574,7 +1574,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "cavalry_barracks",
       "name": "მხედრების ყაზარმა (საჯინიბო)",
       "shortName": "საჯინიბო",
-      "description": "წვრთნის მსუბუქ მხედრებს (Lv1), აზნაურ მხედრებს (Lv2) და სამეფო მონასპა მხედრებს (Lv3).",
+      "description": "წვრთნის მსუბუქ მხედრებს (Lv1), აზნაურ მხედრებს (Lv2) და სამეფო მონასპა მხედრებს (Lv3), ასევე აძლიერებს თითოეული მხედრის შეტევასა და დაცვას (Lv 1–12).",
       "requiresBuildings": [
         "smithy"
       ],
@@ -1682,7 +1682,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "academy",
       "name": "სასწავლებელი (აკადემია)",
       "shortName": "აკადემია",
-      "description": "მეცნიერებისა და ტაქტიკის ცენტრი. ხსნის ქვის ხიდებს, სამეფო გზებს, საზარბაზნეს, ბალისტიკას და სამეფო ზარაფხანას.",
+      "description": "მეცნიერებისა და სამხედრო ტაქტიკის ცენტრი. ხსნის ქვის ხიდებს, სამეფო გზებს, საბრძოლო წყობას, უზანგს, მშვილდის ლარს, ბალისტიკას და ზარაფხანას.",
       "requiresBuildings": [
         "smithy"
       ],
@@ -2132,6 +2132,10 @@ export const RAW_GAME_PARAMETERS = {
       "attackDamage": 22,
       "attackRange": 6.5,
       "attackCooldownSec": 1.4,
+      "projectileStyle": "arc",
+      "projectileSpeed": 12.0,
+      "projectileAccuracy": 0.92,
+      "projectileArcHeight": 1.5,
       "footprintW": 1,
       "footprintH": 1,
       "visualScale": 4.5,
@@ -2342,7 +2346,7 @@ export const RAW_GAME_PARAMETERS = {
     "archer": {
       "id": "archer",
       "name": "მოისარი (მშვილდოსანი)",
-      "description": "შორსმსროლელი მოისარი. გორაკიდან (მაღლობიდან) აყენებს 1.25× ზიანს.",
+      "description": "შორსმსროლელი მოისარი პარაბოლური რკალით (გალავანზე ზემოდან სროლა). გორაკიდან 1.25× ზიანი და +0.8 მანძილი; 1.35 უჯრაზე ახლოს სროლა იბლოკება.",
       "branch": "ranged",
       "requiredBuildingLevel": 1,
       "requirements": [],
@@ -2351,12 +2355,18 @@ export const RAW_GAME_PARAMETERS = {
       "baseDefense": 3,
       "baseSpeed": 1.95,
       "attackRange": 4.2,
+      "minAttackRange": 1.35,
+      "highGroundRangeBonus": 0.8,
       "attackCooldownSec": 1.4,
       "trainTimeSec": 13,
       "canBuild": false,
       "gatherCycleSec": 0,
       "carryCapacity": 0,
       "highGroundDamageMult": 1.25,
+      "projectileStyle": "arc",
+      "projectileSpeed": 9.5,
+      "projectileAccuracy": 0.85,
+      "projectileArcHeight": 1.35,
       "upkeepPerSec": {
         "food": 0.2
       },
@@ -2372,7 +2382,7 @@ export const RAW_GAME_PARAMETERS = {
     "crossbowman": {
       "id": "crossbowman",
       "name": "მეარბალეტე",
-      "description": "მძიმე მსროლელი 50%-იანი ჯავშნის გამჭოლი ისრით. იხსნება სასროლეთის II დონეზე.",
+      "description": "მძიმე მსროლელი სწორი გამჭოლი ბოლტით (50% ჯავშნის გაჭრა). გორაკიდან +0.8 მანძილი; კლდე და კედელი ბლოკავს სწორ სროლას; 1.35 უჯრაზე ახლოს იბლოკება.",
       "branch": "ranged",
       "requiredBuildingLevel": 2,
       "requirements": [],
@@ -2381,12 +2391,18 @@ export const RAW_GAME_PARAMETERS = {
       "baseDefense": 5,
       "baseSpeed": 1.75,
       "attackRange": 4.8,
+      "minAttackRange": 1.35,
+      "highGroundRangeBonus": 0.8,
       "attackCooldownSec": 1.65,
       "trainTimeSec": 18,
       "canBuild": false,
       "gatherCycleSec": 0,
       "carryCapacity": 0,
       "armorPiercing": 0.5,
+      "projectileStyle": "flat",
+      "projectileSpeed": 16.5,
+      "projectileAccuracy": 0.94,
+      "projectileArcHeight": 0.14,
       "upkeepPerSec": {
         "food": 0.2
       },
@@ -2402,7 +2418,7 @@ export const RAW_GAME_PARAMETERS = {
     "kipchak_horse_archer": {
       "id": "kipchak_horse_archer",
       "name": "ყივჩაღი ცხენოსანი მოისარი",
-      "description": "სწრაფი ცხენოსანი მოისარი მოძრაობაში სროლის უნარით. ითხოვს სასროლეთს Lv3 და აკადემიას Lv2.",
+      "description": "სწრაფი ცხენოსანი მოისარი მოძრაობაში პარაბოლური სროლის უნარით. გორაკიდან +0.8 მანძილი; 1.1 უჯრაზე ახლოს სროლა იბლოკება.",
       "branch": "ranged",
       "requiredBuildingLevel": 3,
       "requirements": [
@@ -2417,6 +2433,8 @@ export const RAW_GAME_PARAMETERS = {
       "baseDefense": 7,
       "baseSpeed": 2.75,
       "attackRange": 4.4,
+      "minAttackRange": 1.1,
+      "highGroundRangeBonus": 0.8,
       "attackCooldownSec": 1.35,
       "trainTimeSec": 22,
       "canBuild": false,
@@ -2424,6 +2442,10 @@ export const RAW_GAME_PARAMETERS = {
       "carryCapacity": 0,
       "isMounted": true,
       "fireWhileMoving": true,
+      "projectileStyle": "arc",
+      "projectileSpeed": 10.0,
+      "projectileAccuracy": 0.76,
+      "projectileArcHeight": 1.15,
       "upkeepPerSec": {
         "food": 0.2,
         "gold": 0.15
@@ -2804,7 +2826,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "tech_infantry_drill",
       "name": "სპას საბრძოლო წყობა",
       "description": "აძლიერებს ქვეითი სპას შეტევას (+18%).",
-      "buildingModuleId": "infantry_barracks",
+      "buildingModuleId": "academy",
       "requiredBuildingLevel": 1,
       "researchTimeSec": 30,
       "value": 18,
@@ -2823,7 +2845,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "tech_heavy_shields",
       "name": "მძიმე ფარები",
       "description": "აძლევს ქვეითებს +5 დამატებით დაცვას ისრებისა და მსროლელების წინააღმდეგ.",
-      "buildingModuleId": "infantry_barracks",
+      "buildingModuleId": "smithy",
       "requiredBuildingLevel": 2,
       "researchTimeSec": 40,
       "value": 5,
@@ -2842,7 +2864,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "tech_fletching",
       "name": "ფოლადის ისრისპირები",
       "description": "ზრდის მშვილდოსნების, მეარბალეტეებისა და ცხენოსანი მოისრების შეტევას (+18%).",
-      "buildingModuleId": "archer_barracks",
+      "buildingModuleId": "smithy",
       "requiredBuildingLevel": 1,
       "researchTimeSec": 30,
       "value": 18,
@@ -2861,7 +2883,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "tech_extended_bow_range",
       "name": "მშვილდის გაძლიერებული ლარი",
       "description": "ზრდის ყველა მსროლელი იუნიტის სროლის მანძილს (+0.8 უჯრა).",
-      "buildingModuleId": "archer_barracks",
+      "buildingModuleId": "academy",
       "requiredBuildingLevel": 2,
       "researchTimeSec": 40,
       "value": 0.8,
@@ -2880,7 +2902,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "tech_stirrups",
       "name": "რკინის უზანგი",
       "description": "ზრდის მხედრების გადაადგილების სიჩქარეს (+15%).",
-      "buildingModuleId": "cavalry_barracks",
+      "buildingModuleId": "academy",
       "requiredBuildingLevel": 1,
       "researchTimeSec": 30,
       "value": 15,
@@ -2899,7 +2921,7 @@ export const RAW_GAME_PARAMETERS = {
       "id": "tech_horse_barding",
       "name": "ცხენის ჯავშანი (ბარდი)",
       "description": "ზრდის ყველა მხედრის სიცოცხლეს (+25% HP).",
-      "buildingModuleId": "cavalry_barracks",
+      "buildingModuleId": "smithy",
       "requiredBuildingLevel": 3,
       "researchTimeSec": 50,
       "value": 25,
@@ -3032,8 +3054,8 @@ export const RAW_GAME_PARAMETERS = {
       "id": "tech_bronze_ordnance",
       "name": "ბრინჯაოს ზარბაზნების ჩამოსხმა",
       "description": "აძლიერებს არტილერიის შეტევას (+25%) და ხსნის სათოფური კოშკის II დონეს (ზარბაზნის ბირთვები).",
-      "buildingModuleId": "artillery_foundry",
-      "requiredBuildingLevel": 1,
+      "buildingModuleId": "smithy",
+      "requiredBuildingLevel": 2,
       "researchTimeSec": 45,
       "value": 25,
       "effectKind": "artillery_attack_percent",
@@ -3051,8 +3073,8 @@ export const RAW_GAME_PARAMETERS = {
       "id": "tech_grapeshot_canister",
       "name": "კარტეჩის (ფინდიხის) გასროლა",
       "description": "ზრდის არტილერიის ახლო მანძილის AoE გაშლას (+60%, ანუ 1.6×).",
-      "buildingModuleId": "artillery_foundry",
-      "requiredBuildingLevel": 2,
+      "buildingModuleId": "smithy",
+      "requiredBuildingLevel": 3,
       "researchTimeSec": 55,
       "value": 60,
       "effectKind": "artillery_close_aoe_percent",
@@ -3085,6 +3107,28 @@ export const RAW_GAME_PARAMETERS = {
     "bankruptcyAttackPenalty": 0.5,
     "marketBaseFeePercent": 20,
     "marketPriceShiftPer100": 0.05
+  },
+  "unitUpgradeConfig": {
+    "maxLevel": 12,
+    "bonusPerLevelPercent": 10,
+    "researchTimeSec": 15,
+    "baseGoldCost": 50,
+    "baseSecondaryCost": 50,
+    "costMultiplier": 1.75,
+    "levelAmounts": [
+      50,
+      90,
+      155,
+      270,
+      475,
+      830,
+      1450,
+      2540,
+      4450,
+      7800,
+      13600,
+      23800
+    ]
   },
   "factions": {
     "playerHouseColors": [
