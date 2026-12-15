@@ -95,7 +95,7 @@ export function getEntitySightRadius(
   if (
     uParams.branch === 'cavalry' ||
     uParams.isMounted ||
-    uParams.baseSpeed >= 2.7 ||
+    uParams.baseSpeed >= 1.35 ||
     ent.moduleId.includes('cavalry') ||
     ent.moduleId.includes('scout')
   ) {
@@ -482,13 +482,23 @@ export class FogOfWarManager {
           prev.widthTier !== br.widthTier ||
           prev.completed !== br.completed ||
           Math.abs(prev.buildProgress - br.buildProgress) > 0.05 ||
-          prev.deckTiles.length !== br.deckTiles.length
+          prev.deckTiles.length !== br.deckTiles.length ||
+          Boolean(prev.widening) !== Boolean(br.widening) ||
+          Math.abs((prev.widening?.buildProgress ?? 0) - (br.widening?.buildProgress ?? 0)) > 0.05
         ) {
           this.rememberedBridges[br.id] = {
             ...br,
             deckTiles: br.deckTiles.map((t) => ({ ...t })),
             portalTilesA: br.portalTilesA.map((t) => ({ ...t })),
             portalTilesB: br.portalTilesB.map((t) => ({ ...t })),
+            widening: br.widening
+              ? {
+                  ...br.widening,
+                  deckTiles: br.widening.deckTiles.map((t) => ({ ...t })),
+                  portalTilesA: br.widening.portalTilesA.map((t) => ({ ...t })),
+                  portalTilesB: br.widening.portalTilesB.map((t) => ({ ...t })),
+                }
+              : null,
           };
           memoryMutated = true;
         }

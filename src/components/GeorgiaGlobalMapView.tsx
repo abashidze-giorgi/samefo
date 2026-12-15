@@ -16,11 +16,14 @@ import {
   Waves,
 } from 'lucide-react';
 import type {
+  ExpeditionRecord,
+  ExpeditionSupplyBundle,
   GeorgiaHierarchyVillage,
   GlobalRegionId,
   GlobalSectorDef,
   GlobalSectorRecord,
   RoadTier,
+  UnitParam,
   UserProfileDoc,
   VillageRegistryDoc,
 } from '../core/types.ts';
@@ -64,6 +67,10 @@ interface GeorgiaGlobalMapViewProps {
   villageRegistries: Record<string, VillageRegistryDoc>;
   raidAlert: { sectorId: string; attackerName: string } | null;
   busy: boolean;
+  activeExpeditions: ExpeditionRecord[];
+  homeUnitCounts: Record<string, number>;
+  homeResources: ExpeditionSupplyBundle;
+  unitDefinitions: Record<string, UnitParam>;
   onRefreshSectors: () => void;
   onOpenIdentityModal: () => void;
   onRandomStart: () => void;
@@ -73,7 +80,11 @@ interface GeorgiaGlobalMapViewProps {
   onLaunchRaid: (
     sector: GlobalSectorDef,
     raidForce: { moduleId: string; count: number }[],
+    supplies: ExpeditionSupplyBundle,
+    enterAfterDispatch: boolean,
   ) => void;
+  onViewExpedition: (expedition: ExpeditionRecord) => void;
+  onRetreatExpedition: (expeditionId: string) => void;
   onReturnToActiveEstate: () => void;
 }
 
@@ -368,6 +379,10 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
   villageRegistries,
   raidAlert,
   busy,
+  activeExpeditions,
+  homeUnitCounts,
+  homeResources,
+  unitDefinitions,
   onRefreshSectors,
   onOpenIdentityModal,
   onRandomStart,
@@ -375,6 +390,8 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
   onClaimSector,
   onEnterMySector,
   onLaunchRaid,
+  onViewExpedition,
+  onRetreatExpedition,
   onReturnToActiveEstate,
 }) => {
   const initialCtx = resolveHierarchyContextForSector(mySectorId || activeSectorId);
@@ -396,10 +413,70 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
     initialCtx.slotIndex,
   );
   const [searchTerm, setSearchTerm] = useState('');
+  const [draftUnits, setDraftUnits] = useState<Record<string, number>>({});
+  const [draftSupplies, setDraftSupplies] = useState<ExpeditionSupplyBundle>({
+    food: 0,
+    gold: 0,
+    coal: 0,
+  });
 
   useEffect(() => {
     void loadGeorgiaCountryBlueprint();
   }, []);
+
+  const availableUnitEntries = useMemo(() => {
+    const entries = Object.entries(homeUnitCounts)
+      .filter(([modId, count]) => count > 0 && Boolean(unitDefinitions[modId]))
+      .map(([modId, count]) => ({
+        moduleId: modId,
+        available: Math.max(0, Math.floor(count)),
+        def: unitDefinitions[modId],
+      }));
+    entries.sort((a, b) => {
+      const aWorker = a.moduleId === 'worker' || a.def.branch === 'civilian' ? 1 : 0;
+      const bWorker = b.moduleId === 'worker' || b.def.branch === 'civilian' ? 1 : 0;
+      if (aWorker !== bWorker) return aWorker - bWorker;
+      return a.def.name.localeCompare(b.def.name, 'ka');
+    });
+    return entries;
+  }, [homeUnitCounts, unitDefinitions]);
+
+  const clampedDraftUnits = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const entry of availableUnitEntries) {
+      const raw = Math.max(0, Math.floor(draftUnits[entry.moduleId] ?? 0));
+      const clamped = Math.min(entry.available, raw);
+      if (clamped > 0) out[entry.moduleId] = clamped;
+    }
+    return out;
+  }, [availableUnitEntries, draftUnits]);
+
+  const clampedDraftSupplies = useMemo<ExpeditionSupplyBundle>(
+    () => ({
+      food: Math.min(Math.max(0, Math.floor(homeResources.food ?? 0)), Math.max(0, Math.floor(draftSupplies.food || 0))),
+      gold: Math.min(Math.max(0, Math.floor(homeResources.gold ?? 0)), Math.max(0, Math.floor(draftSupplies.gold || 0))),
+      coal: Math.min(Math.max(0, Math.floor(homeResources.coal ?? 0)), Math.max(0, Math.floor(draftSupplies.coal || 0))),
+    }),
+    [homeResources, draftSupplies],
+  );
+
+  const selectedRaidForce = useMemo(
+    () =>
+      Object.entries(clampedDraftUnits)
+        .filter(([, count]) => count > 0)
+        .map(([moduleId, count]) => ({ moduleId, count })),
+    [clampedDraftUnits],
+  );
+
+  const totalSelectedUnits = useMemo(
+    () => selectedRaidForce.reduce((sum, item) => sum + item.count, 0),
+    [selectedRaidForce],
+  );
+
+  const totalHomeUnits = useMemo(
+    () => availableUnitEntries.reduce((sum, entry) => sum + entry.available, 0),
+    [availableUnitEntries],
+  );
 
   const selectedRegion = REGION_MAP.get(selectedRegionId) ?? HIERARCHY_REGIONS[0];
   const selectedMunicipality =
@@ -1303,132 +1380,451 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
             </div>
           ) : (
             <>
-              {/* Current Context Summary + Selected Plot Action Card (when in Level 5) */}
-              <div className="p-3 border-b border-[#DAC8A8]/15 bg-[#27221C]">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Compass className="w-4 h-4 text-[#C89B3C] shrink-0" />
-                    <h2 className="font-display text-sm sm:text-base font-bold text-[#F2E9D8] truncate">
-                      {regionSovereignty.displayName}
-                    </h2>
-                  </div>
-                  <span className="text-[11px] text-[#C89B3C] font-semibold shrink-0">
-                    {selectedRegion.name}
-                  </span>
-                </div>
-                <div className="mt-2 grid grid-cols-3 gap-1.5 text-[11px] text-[#D7CCB6]">
-                  <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
-                    <Trees className="w-3 h-3 text-[#65A30D] shrink-0" />
-                    <span>ტყე ×{selectedRegion.biomeBias.forestBias.toFixed(1)}</span>
-                  </div>
-                  <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
-                    <Mountain className="w-3 h-3 text-[#A8A29E] shrink-0" />
-                    <span>ქვა ×{selectedRegion.biomeBias.quarryBias.toFixed(1)}</span>
-                  </div>
-                  <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
-                    <Crown className="w-3 h-3 text-[#EAB308] shrink-0" />
-                    <span>მადანი ×{selectedRegion.biomeBias.oreBias.toFixed(1)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {level === 'plots' && (
-                <div className="p-3 border-b border-[#DAC8A8]/15 bg-[#1B1814] space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[11px] text-[#B8AA92]">
-                        {selectedVillage.name} · ნაკვეთი #{selectedSlotIndex + 1}
-                      </div>
-                      <div className="text-sm font-bold text-[#F7E7B8] flex items-center gap-1.5 truncate">
-                        <Castle className="w-4 h-4 text-[#C89B3C] shrink-0" />
-                        <span className="truncate">
-                          {isSelectedMine
-                            ? 'თქვენი სამფლობელო'
-                            : isSelectedOccupiedByOther
-                              ? selectedSlotEntry?.allianceKingdomName ||
-                                selectedSlotEntry?.kingdomName ||
-                                selectedSlotEntry?.ownerName ||
-                                selectedSectorRecord?.ownerName
-                              : 'თავისუფალი ნაკვეთი (256×256)'}
-                        </span>
-                      </div>
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                {/* Active Expeditions Manager */}
+                {activeExpeditions.length > 0 && (
+                  <div className="p-3 border-b border-[#DAC8A8]/15 bg-[#191511] space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-[#F5D36C]">
+                      <span className="flex items-center gap-1.5">
+                        <Swords className="w-3.5 h-3.5 shrink-0" />
+                        <span>აქტიური ლაშქრები</span>
+                      </span>
+                      <span className="font-numeric tabular-nums text-[#E5D3A6]">
+                        {activeExpeditions.length}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {activeExpeditions.map((exp) => {
+                        const supplyParts: string[] = [];
+                        if (exp.supplies.food > 0) supplyParts.push(`საჭმელი ${exp.supplies.food}`);
+                        if (exp.supplies.gold > 0) supplyParts.push(`ოქრო ${exp.supplies.gold}`);
+                        if (exp.supplies.coal > 0) supplyParts.push(`ნახშირი ${exp.supplies.coal}`);
+                        return (
+                          <div
+                            key={exp.id}
+                            className="p-2 rounded bg-[#231E18] border border-[#C89B3C]/35 text-xs space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-[#F7E7B8] truncate">
+                                {exp.targetSectorName}
+                              </span>
+                              <span className="font-numeric tabular-nums font-semibold text-[#86EFAC] shrink-0">
+                                {exp.unitCount} იუნიტი
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[#B8AA92] truncate font-numeric tabular-nums">
+                              {exp.targetOwnerName || 'თავისუფალი სექტორი'}
+                              {supplyParts.length > 0 ? ` · ${supplyParts.join(' · ')}` : ''}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => onViewExpedition(exp)}
+                                className="flex-1 min-h-[36px] px-2.5 py-1 rounded bg-[#2E2923] hover:bg-[#3C352D] border border-[#C89B3C]/45 text-[#F7E7B8] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                შესვლა
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => onRetreatExpedition(exp.id)}
+                                className="flex-1 min-h-[36px] px-2.5 py-1 rounded bg-[#5C1A1B] hover:bg-[#7A2324] border border-[#EF4444]/60 text-[#FEE2E2] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                დაბრუნება
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
+                )}
 
-                  {/* Global Village Road Tier */}
-                  <div className="p-2 rounded bg-[#161310] border border-[#DAC8A8]/15 flex items-center justify-between gap-2 text-[11px]">
-                    <div>
-                      <div className="text-[#9C8F78]">სოფლებს შორის გზა:</div>
-                      <div className="font-semibold text-[#E5D3A6]">
-                        დონე {villageRoadTier} · {ROAD_TIER_LABELS[villageRoadTier]}
+                {/* Current Context Summary + Selected Plot Action Card (when in Level 5) */}
+                <div className="p-3 border-b border-[#DAC8A8]/15 bg-[#27221C]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Compass className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                      <h2 className="font-display text-sm sm:text-base font-bold text-[#F2E9D8] truncate">
+                        {regionSovereignty.displayName}
+                      </h2>
+                    </div>
+                    <span className="text-[11px] text-[#C89B3C] font-semibold shrink-0">
+                      {selectedRegion.name}
+                    </span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-3 gap-1.5 text-[11px] text-[#D7CCB6]">
+                    <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
+                      <Trees className="w-3 h-3 text-[#65A30D] shrink-0" />
+                      <span>ტყე ×{selectedRegion.biomeBias.forestBias.toFixed(1)}</span>
+                    </div>
+                    <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
+                      <Mountain className="w-3 h-3 text-[#A8A29E] shrink-0" />
+                      <span>ქვა ×{selectedRegion.biomeBias.quarryBias.toFixed(1)}</span>
+                    </div>
+                    <div className="bg-[#1B1814] border border-[#DAC8A8]/12 rounded px-2 py-1 flex items-center gap-1">
+                      <Crown className="w-3 h-3 text-[#EAB308] shrink-0" />
+                      <span>მადანი ×{selectedRegion.biomeBias.oreBias.toFixed(1)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {level === 'plots' && (
+                  <div className="p-3 border-b border-[#DAC8A8]/15 bg-[#1B1814] space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-[#B8AA92]">
+                          {selectedVillage.name} · ნაკვეთი #{selectedSlotIndex + 1}
+                        </div>
+                        <div className="text-sm font-bold text-[#F7E7B8] flex items-center gap-1.5 truncate">
+                          <Castle className="w-4 h-4 text-[#C89B3C] shrink-0" />
+                          <span className="truncate">
+                            {isSelectedMine
+                              ? 'თქვენი სამფლობელო'
+                              : isSelectedOccupiedByOther
+                                ? selectedSlotEntry?.allianceKingdomName ||
+                                  selectedSlotEntry?.kingdomName ||
+                                  selectedSlotEntry?.ownerName ||
+                                  selectedSectorRecord?.ownerName
+                                : 'თავისუფალი ნაკვეთი (256×256)'}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                    {canUpgradeVillageRoad && villageRoadTier < 3 && (
+
+                    {/* Global Village Road Tier */}
+                    <div className="p-2 rounded bg-[#161310] border border-[#DAC8A8]/15 flex items-center justify-between gap-2 text-[11px]">
+                      <div>
+                        <div className="text-[#9C8F78]">სოფლებს შორის გზა:</div>
+                        <div className="font-semibold text-[#E5D3A6]">
+                          დონე {villageRoadTier} · {ROAD_TIER_LABELS[villageRoadTier]}
+                        </div>
+                      </div>
+                      {canUpgradeVillageRoad && villageRoadTier < 3 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            onUpgradeVillageRoad(
+                              selectedVillage.id,
+                              (villageRoadTier + 1) as RoadTier,
+                            )
+                          }
+                          className="px-2.5 py-1.5 rounded bg-[#2E2923] hover:bg-[#3B342C] border border-[#C89B3C]/45 text-[#F7E7B8] font-bold cursor-pointer"
+                        >
+                          გაუმჯობესება
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Action Buttons for Plot */}
+                    {isSelectedMine ? (
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() =>
-                          onUpgradeVillageRoad(
-                            selectedVillage.id,
-                            (villageRoadTier + 1) as RoadTier,
-                          )
-                        }
-                        className="px-2.5 py-1.5 rounded bg-[#2E2923] hover:bg-[#3B342C] border border-[#C89B3C]/45 text-[#F7E7B8] font-bold cursor-pointer"
+                        onClick={() => onEnterMySector(selectedSectorDef)}
+                        className="w-full min-h-[44px] py-2 px-3 rounded bg-[#C89B3C] hover:bg-[#D9AC4A] text-[#1A1612] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                       >
-                        გაუმჯობესება
+                        <Castle className="w-4 h-4" />
+                        <span>ჩემს სამფლობელოში შესვლა</span>
                       </button>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {!isSelectedOccupiedByOther && (
+                          <button
+                            type="button"
+                            disabled={busy || isVillageFull}
+                            onClick={() => onClaimSector(selectedSectorDef)}
+                            className="w-full min-h-[44px] py-2 px-3 rounded bg-[#4D7C0F] hover:bg-[#5E9415] text-[#F7FEE7] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                          >
+                            <Crown className="w-4 h-4" />
+                            <span>
+                              {isVillageFull
+                                ? 'სოფელი სავსეა (100/100)'
+                                : mySectorId
+                                  ? 'ამ ნაკვეთზე გადასახლება'
+                                  : 'ნაკვეთის დაკავება და შესვლა'}
+                            </span>
+                          </button>
+                        )}
+
+                        {/* Expedition Composer (Both Occupied & Free Sectors) */}
+                        {mySectorId && (
+                          <div className="p-2.5 rounded bg-[#161310] border border-[#C89B3C]/35 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-[#F5D36C] flex items-center gap-1.5">
+                                <Swords className="w-3.5 h-3.5 shrink-0" />
+                                <span>ლაშქრის ჩამოყალიბება</span>
+                              </span>
+                              <div className="flex items-center gap-2 text-[11px]">
+                                {totalHomeUnits > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextAll: Record<string, number> = {};
+                                      for (const e of availableUnitEntries) {
+                                        nextAll[e.moduleId] = e.available;
+                                      }
+                                      setDraftUnits(nextAll);
+                                    }}
+                                    className="text-[#C89B3C] hover:underline cursor-pointer"
+                                  >
+                                    ყველა
+                                  </button>
+                                )}
+                                {totalSelectedUnits > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDraftUnits({})}
+                                    className="text-[#B8AA92] hover:underline cursor-pointer"
+                                  >
+                                    გასუფთავება
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {activeExpeditions.filter(
+                              (e) => e.targetSectorId === selectedSectorDef.id,
+                            ).length > 0 && (
+                              <div className="text-[11px] text-[#86EFAC] font-semibold font-numeric tabular-nums">
+                                ამ სექტორში უკვე გყავთ{' '}
+                                {
+                                  activeExpeditions.filter(
+                                    (e) => e.targetSectorId === selectedSectorDef.id,
+                                  ).length
+                                }{' '}
+                                ლაშქარი
+                              </div>
+                            )}
+
+                            {/* Live Home Units (Military + Workers) */}
+                            {availableUnitEntries.length === 0 ? (
+                              <div className="text-[11px] text-[#B8AA92] py-1">
+                                საშინაო ბაზაზე გასაგზავნი ცოცხალი იუნიტი არ არის.
+                              </div>
+                            ) : (
+                              <div className="space-y-1.5 max-h-[175px] overflow-y-auto pr-0.5">
+                                {availableUnitEntries.map((entry) => {
+                                  const picked = clampedDraftUnits[entry.moduleId] ?? 0;
+                                  const isWorker =
+                                    entry.moduleId === 'worker' ||
+                                    entry.def.branch === 'civilian';
+                                  return (
+                                    <div
+                                      key={entry.moduleId}
+                                      className="flex items-center justify-between gap-2 text-xs bg-[#1E1A15] border border-[#DAC8A8]/12 rounded px-2 py-1"
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="font-semibold text-[#F2E9D8] truncate">
+                                          {entry.def.name}
+                                          {isWorker ? ' (სამუშაო)' : ''}
+                                        </div>
+                                        <div className="text-[10px] text-[#9C8F78] font-numeric tabular-nums">
+                                          ბაზაზე: {entry.available}
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center gap-1 shrink-0 font-numeric tabular-nums">
+                                        <button
+                                          type="button"
+                                          disabled={picked <= 0}
+                                          onClick={() =>
+                                            setDraftUnits((prev) => ({
+                                              ...prev,
+                                              [entry.moduleId]: Math.max(0, picked - 1),
+                                            }))
+                                          }
+                                          className="w-7 h-7 rounded bg-[#2B251E] hover:bg-[#3A3229] border border-[#DAC8A8]/20 text-[#F2E9D8] font-bold disabled:opacity-40 cursor-pointer"
+                                        >
+                                          -
+                                        </button>
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          max={entry.available}
+                                          value={picked}
+                                          onChange={(e) => {
+                                            const n = Math.max(
+                                              0,
+                                              Math.min(
+                                                entry.available,
+                                                Math.floor(Number(e.target.value) || 0),
+                                              ),
+                                            );
+                                            setDraftUnits((prev) => ({
+                                              ...prev,
+                                              [entry.moduleId]: n,
+                                            }));
+                                          }}
+                                          className="w-11 h-7 text-center rounded bg-[#14110D] border border-[#DAC8A8]/20 text-xs text-[#F7E7B8] font-bold"
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={picked >= entry.available}
+                                          onClick={() =>
+                                            setDraftUnits((prev) => ({
+                                              ...prev,
+                                              [entry.moduleId]: Math.min(
+                                                entry.available,
+                                                picked + 1,
+                                              ),
+                                            }))
+                                          }
+                                          className="w-7 h-7 rounded bg-[#2B251E] hover:bg-[#3A3229] border border-[#DAC8A8]/20 text-[#F2E9D8] font-bold disabled:opacity-40 cursor-pointer"
+                                        >
+                                          +
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={picked >= entry.available}
+                                          onClick={() =>
+                                            setDraftUnits((prev) => ({
+                                              ...prev,
+                                              [entry.moduleId]: entry.available,
+                                            }))
+                                          }
+                                          className="px-1.5 h-7 rounded bg-[#2B251E] hover:bg-[#3A3229] border border-[#C89B3C]/35 text-[10px] text-[#E5D3A6] font-semibold disabled:opacity-40 cursor-pointer"
+                                        >
+                                          მაქს
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {/* Attached Supplies (Food, Gold, Coal) */}
+                            <div className="pt-1 border-t border-[#DAC8A8]/12 space-y-1.5">
+                              <div className="text-[11px] font-semibold text-[#D7CCB6]">
+                                მარაგის მიბმა ლაშქარზე
+                              </div>
+                              {(
+                                [
+                                  { key: 'food', label: 'საჭმელი', max: homeResources.food },
+                                  { key: 'gold', label: 'ოქრო', max: homeResources.gold },
+                                  { key: 'coal', label: 'ნახშირი', max: homeResources.coal },
+                                ] as const
+                              ).map((resItem) => {
+                                const val = clampedDraftSupplies[resItem.key];
+                                const maxVal = Math.max(0, Math.floor(resItem.max ?? 0));
+                                return (
+                                  <div
+                                    key={resItem.key}
+                                    className="flex items-center justify-between gap-2 text-[11px] font-numeric tabular-nums"
+                                  >
+                                    <span className="text-[#CFC3AB] min-w-0 truncate">
+                                      {resItem.label}{' '}
+                                      <span className="text-[#9C8F78]">({maxVal})</span>
+                                    </span>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={val >= maxVal}
+                                        onClick={() =>
+                                          setDraftSupplies((prev) => ({
+                                            ...prev,
+                                            [resItem.key]: Math.min(maxVal, val + 50),
+                                          }))
+                                        }
+                                        className="px-1.5 h-7 rounded bg-[#2B251E] hover:bg-[#3A3229] border border-[#DAC8A8]/20 text-[10px] text-[#E5D3A6] disabled:opacity-40 cursor-pointer"
+                                      >
+                                        +50
+                                      </button>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={maxVal}
+                                        value={val}
+                                        onChange={(e) => {
+                                          const n = Math.max(
+                                            0,
+                                            Math.min(
+                                              maxVal,
+                                              Math.floor(Number(e.target.value) || 0),
+                                            ),
+                                          );
+                                          setDraftSupplies((prev) => ({
+                                            ...prev,
+                                            [resItem.key]: n,
+                                          }));
+                                        }}
+                                        className="w-16 h-7 text-center rounded bg-[#14110D] border border-[#DAC8A8]/20 text-xs text-[#F7E7B8] font-bold"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={val >= maxVal}
+                                        onClick={() =>
+                                          setDraftSupplies((prev) => ({
+                                            ...prev,
+                                            [resItem.key]: maxVal,
+                                          }))
+                                        }
+                                        className="px-1.5 h-7 rounded bg-[#2B251E] hover:bg-[#3A3229] border border-[#C89B3C]/35 text-[10px] text-[#E5D3A6] disabled:opacity-40 cursor-pointer"
+                                      >
+                                        მაქს
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                              <div className="text-[10px] text-[#9C8F78]">
+                                არჩეული იუნიტები და მარაგი გამოაკლდება ბაზას და დაბრუნდება უკან გაწვევისას.
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                disabled={busy || totalSelectedUnits <= 0}
+                                onClick={() => {
+                                  if (totalSelectedUnits <= 0) return;
+                                  onLaunchRaid(
+                                    selectedSectorDef,
+                                    selectedRaidForce,
+                                    clampedDraftSupplies,
+                                    true,
+                                  );
+                                  setDraftUnits({});
+                                  setDraftSupplies({ food: 0, gold: 0, coal: 0 });
+                                }}
+                                className="w-full min-h-[44px] py-2 px-3 rounded bg-[#9E2A2B] hover:bg-[#B83234] text-[#F2E9D8] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 font-numeric tabular-nums"
+                              >
+                                <Swords className="w-4 h-4 shrink-0" />
+                                <span>
+                                  ლაშქრის გაგზავნა და შესვლა ({totalSelectedUnits})
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy || totalSelectedUnits <= 0}
+                                onClick={() => {
+                                  if (totalSelectedUnits <= 0) return;
+                                  onLaunchRaid(
+                                    selectedSectorDef,
+                                    selectedRaidForce,
+                                    clampedDraftSupplies,
+                                    false,
+                                  );
+                                  setDraftUnits({});
+                                  setDraftSupplies({ food: 0, gold: 0, coal: 0 });
+                                }}
+                                className="w-full min-h-[40px] py-1.5 px-3 rounded bg-[#2E2923] hover:bg-[#3C352D] border border-[#C89B3C]/45 text-[#F7E7B8] font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 font-numeric tabular-nums"
+                              >
+                                <span>გაგზავნა რუკაზე დარჩენით</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
+                )}
 
-                  {/* Action Buttons for Plot */}
-                  {isSelectedMine ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onEnterMySector(selectedSectorDef)}
-                      className="w-full min-h-[44px] py-2 px-3 rounded bg-[#C89B3C] hover:bg-[#D9AC4A] text-[#1A1612] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                    >
-                      <Castle className="w-4 h-4" />
-                      <span>ჩემს სამფლობელოში შესვლა</span>
-                    </button>
-                  ) : !isSelectedOccupiedByOther ? (
-                    <button
-                      type="button"
-                      disabled={busy || isVillageFull}
-                      onClick={() => onClaimSector(selectedSectorDef)}
-                      className="w-full min-h-[44px] py-2 px-3 rounded bg-[#4D7C0F] hover:bg-[#5E9415] text-[#F7FEE7] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                    >
-                      <Crown className="w-4 h-4" />
-                      <span>
-                        {isVillageFull
-                          ? 'სოფელი სავსეა (100/100)'
-                          : mySectorId
-                            ? 'ამ ნაკვეთზე გადასახლება'
-                            : 'ნაკვეთის დაკავება და შესვლა'}
-                      </span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        onLaunchRaid(selectedSectorDef, [
-                          { moduleId: 'swordsman', count: 6 },
-                          { moduleId: 'archer', count: 4 },
-                          { moduleId: 'cavalry', count: 3 },
-                        ])
-                      }
-                      className="w-full min-h-[44px] py-2 px-3 rounded bg-[#9E2A2B] hover:bg-[#B83234] text-[#F2E9D8] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                    >
-                      <Swords className="w-4 h-4" />
-                      <span>ლაშქრობა / თავდასხმა (13 მეომარი)</span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Drilldown List for Current Level */}
-              <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                {/* Drilldown List for Current Level */}
+                <div className="p-2.5 space-y-1.5">
                 {level === 'region' &&
                   HIERARCHY_REGIONS.map((reg) => {
                     const sov = resolveCascadeSovereignty(
@@ -1579,6 +1975,7 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                       </button>
                     );
                   })}
+                </div>
               </div>
 
               {/* Footer Stats */}

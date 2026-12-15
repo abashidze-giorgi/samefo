@@ -6,6 +6,9 @@ import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import type {
   ClientCommand,
+  ExpeditionRecord,
+  ExpeditionSupplyBundle,
+  ExpeditionUnitSnapshot,
   GameParameters,
   GlobalRegionId,
   SavedEstateSnapshot,
@@ -29,7 +32,6 @@ import {
   buildSignedSavedEstateFromSnapshot,
   isPersistentSigningSecretConfigured,
   isValidSectorId,
-  resolveAuthoritativeRaidForce,
   verifyFirebaseIdToken,
   verifyOrRecoverOwnerEstate,
 } from './src/server/estateSecurity.ts';
@@ -587,6 +589,142 @@ export async function startFeodalebiServer(
     return n;
   }
 
+  const expeditionsById = new Map<string, ExpeditionRecord>();
+  const pendingHomeReturnsByUid = new Map<
+    string,
+    Array<{
+      homeSectorId: string;
+      units: ExpeditionUnitSnapshot[];
+      supplies: ExpeditionSupplyBundle;
+    }>
+  >();
+  let expeditionSeq = 0;
+  const nextExpeditionId = (): string => `exp_${Date.now()}_${++expeditionSeq}`;
+
+  function findHomeSectorIdForUser(uid: string, preferred?: string | null): string | null {
+    if (preferred && isValidSectorId(preferred)) {
+      const r = rooms.get(preferred);
+      if (!r || !r.getEstateOwnerUid() || r.getEstateOwnerUid() === uid) {
+        return preferred;
+      }
+    }
+    for (const meta of clientSockets.values()) {
+      if (meta.uid === uid && meta.homeSectorId) return meta.homeSectorId;
+    }
+    for (const exp of expeditionsById.values()) {
+      if (exp.ownerUid === uid && exp.homeSectorId) return exp.homeSectorId;
+    }
+    for (const [secId, r] of rooms.entries()) {
+      if (r.getEstateOwnerUid() === uid) return secId;
+    }
+    return null;
+  }
+
+  function findHomeRoomForUser(uid: string, preferredSectorId?: string | null): WorldSimulationEngine | null {
+    const secId = findHomeSectorIdForUser(uid, preferredSectorId);
+    if (secId) {
+      const r = rooms.get(secId);
+      if (r && (!r.getEstateOwnerUid() || r.getEstateOwnerUid() === uid)) {
+        return r;
+      }
+    }
+    for (const r of rooms.values()) {
+      if (r.getEstateOwnerUid() === uid) return r;
+    }
+    return null;
+  }
+
+  function sendSignedHomeSnapshotForExpedition(
+    uid: string,
+    homeRoom: WorldSimulationEngine,
+    displayNameFallback = 'ფეოდალი',
+  ): void {
+    const ownerUid = homeRoom.getEstateOwnerUid();
+    if (ownerUid && ownerUid !== uid) return;
+    const snap = homeRoom.getSnapshot();
+    const saveSeq = allocateSaveSeq(homeRoom.getSectorId());
+    const playerName = snap.players[uid]?.displayName || displayNameFallback || 'ფეოდალი';
+    const savedEstate = buildSignedSavedEstateFromSnapshot(snap, uid, playerName, saveSeq);
+    sendToUser(uid, {
+      type: 'estate:signed_snapshot',
+      requestId: 'expedition_home_sync',
+      savedEstate,
+    });
+  }
+
+  function flushPendingHomeReturns(
+    uid: string,
+    homeRoom: WorldSimulationEngine,
+    displayNameFallback = 'ფეოდალი',
+  ): boolean {
+    const list = pendingHomeReturnsByUid.get(uid);
+    if (!list || list.length === 0) return false;
+    const homeSecId = homeRoom.getSectorId();
+    const remaining: typeof list = [];
+    let delivered = false;
+    for (const item of list) {
+      if (
+        item.homeSectorId === homeSecId ||
+        !homeRoom.getEstateOwnerUid() ||
+        homeRoom.getEstateOwnerUid() === uid
+      ) {
+        if (homeRoom.getSnapshot().players[uid]) {
+          homeRoom.receiveReturningExpedition(uid, item.units, item.supplies);
+          delivered = true;
+        } else {
+          remaining.push(item);
+        }
+      } else {
+        remaining.push(item);
+      }
+    }
+    if (remaining.length > 0) {
+      pendingHomeReturnsByUid.set(uid, remaining);
+    } else {
+      pendingHomeReturnsByUid.delete(uid);
+    }
+    if (delivered) {
+      broadcastToRoom(homeSecId, {
+        type: 'world:delta',
+        snapshot: homeRoom.getSnapshot(),
+      });
+      sendSignedHomeSnapshotForExpedition(uid, homeRoom, displayNameFallback);
+    }
+    return delivered;
+  }
+
+  function sendExpeditionsSyncToUser(uid: string): void {
+    const userExps: ExpeditionRecord[] = [];
+    for (const exp of expeditionsById.values()) {
+      if (exp.ownerUid !== uid) continue;
+      const tRoom = rooms.get(exp.targetSectorId);
+      if (tRoom) {
+        const stats = tRoom.getExpeditionLiveStats(uid, exp.id);
+        exp.unitCount = stats.unitCount;
+        exp.unitCountsByModule = stats.unitCountsByModule;
+      }
+      userExps.push({
+        ...exp,
+        supplies: { ...exp.supplies },
+        unitCountsByModule: { ...exp.unitCountsByModule },
+      });
+    }
+    userExps.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    const homeRoom = findHomeRoomForUser(uid);
+    const homeSectorId = homeRoom?.getSectorId() ?? findHomeSectorIdForUser(uid);
+    const homeUnitCounts = homeRoom ? homeRoom.getAllUnitCountsForPlayer(uid) : undefined;
+    const homeResources = homeRoom
+      ? homeRoom.getExpeditionSupplyResourcesForPlayer(uid)
+      : undefined;
+    sendToUser(uid, {
+      type: 'expeditions:sync',
+      expeditions: userExps,
+      homeSectorId,
+      homeUnitCounts,
+      homeResources,
+    });
+  }
+
   wss.on('error', (err) => {
     if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') {
       console.error('WebSocketServer error:', err);
@@ -774,11 +912,13 @@ export async function startFeodalebiServer(
             hydrationMessage: hydrationRes.message,
             hydrationReason: hydrationRes.reason,
           });
+          flushPendingHomeReturns(meta.uid, room, meta.displayName);
           sendResignedSnapshotIfNeeded(room, hydrationRes.needsResign);
           broadcastToRoom(meta.roomId, {
             type: 'world:delta',
             snapshot: room.getSnapshot(),
           });
+          sendExpeditionsSyncToUser(meta.uid);
           return;
         }
 
@@ -904,6 +1044,7 @@ export async function startFeodalebiServer(
               allianceKingdomName: meta.allianceKingdomName,
             },
           );
+          flushPendingHomeReturns(meta.uid, recoveredRoom, meta.displayName);
           const snap = recoveredRoom.getSnapshot();
           sendTo(ws, {
             type: 'world:init',
@@ -916,6 +1057,7 @@ export async function startFeodalebiServer(
             type: 'world:delta',
             snapshot: snap,
           });
+          sendExpeditionsSyncToUser(meta.uid);
           return;
         }
 
@@ -997,11 +1139,13 @@ export async function startFeodalebiServer(
             hydrationMessage: hydrationRes.message,
             hydrationReason: hydrationRes.reason,
           });
+          flushPendingHomeReturns(meta.uid, room, meta.displayName);
           sendResignedSnapshotIfNeeded(room, hydrationRes.needsResign);
           broadcastToRoom(meta.roomId, {
             type: 'world:delta',
             snapshot: room.getSnapshot(),
           });
+          sendExpeditionsSyncToUser(meta.uid);
           return;
         }
 
@@ -1010,41 +1154,186 @@ export async function startFeodalebiServer(
             sendTo(ws, { type: 'command:error', message: 'არასწორი სამიზნე სექტორი.' });
             return;
           }
+
+          const resolvedHomeId =
+            (cmd.homeSectorId && isValidSectorId(cmd.homeSectorId) ? cmd.homeSectorId : null) ??
+            findHomeSectorIdForUser(meta.uid);
+          if (resolvedHomeId && !meta.homeSectorId) {
+            meta.homeSectorId = resolvedHomeId;
+          }
+
           const targetRoom = getOrCreateRoom(cmd.targetSectorId, cmd.targetRegionId);
+          if (cmd.targetEstate && !targetRoom.isHydrated()) {
+            tryHydrateVerifiedEstate(targetRoom, cmd.targetEstate, targetRoom.getSectorId());
+          }
           const targetOwner =
             targetRoom.getEstateOwnerUid() ?? cmd.targetEstate?.ownerUid ?? null;
           if (
             cmd.targetSectorId === meta.homeSectorId ||
+            cmd.targetSectorId === resolvedHomeId ||
             (targetOwner && targetOwner === meta.uid)
           ) {
             sendTo(ws, {
               type: 'command:error',
-              message: 'საკუთარ სამფლობელოზე თავდასხმა შეუძლებელია.',
+              message: 'საკუთარ სამფლობელოზე ლაშქრის გაგზავნა შეუძლებელია.',
             });
             return;
           }
 
-          // Resolve attacker's home room before switching rooms to validate real trained army counts
-          let homeRoom: WorldSimulationEngine | null = null;
-          if (meta.homeSectorId && rooms.get(meta.homeSectorId)?.getEstateOwnerUid() === meta.uid) {
-            homeRoom = rooms.get(meta.homeSectorId) ?? null;
-          } else {
-            for (const candidateRoom of rooms.values()) {
-              if (candidateRoom.getEstateOwnerUid() === meta.uid) {
-                homeRoom = candidateRoom;
-                break;
-              }
-            }
+          let homeRoom = findHomeRoomForUser(meta.uid, resolvedHomeId);
+          if (!homeRoom && resolvedHomeId) {
+            const hCtxHome = resolveHierarchyContextForSector(resolvedHomeId);
+            homeRoom = getOrCreateRoom(
+              resolvedHomeId,
+              cmd.homeRegionId ?? hCtxHome.region.id ?? DEFAULT_REGION_ID,
+            );
+          }
+          if (homeRoom && cmd.homeEstate && !homeRoom.isHydrated()) {
+            tryHydrateVerifiedEstate(
+              homeRoom,
+              cmd.homeEstate,
+              homeRoom.getSectorId(),
+              meta.uid,
+            );
+          }
+          if (!homeRoom) {
+            sendTo(ws, {
+              type: 'command:error',
+              message: 'საშინაო სამფლობელო ვერ მოიძებნა ლაშქრის შესაგროვებლად.',
+            });
+            return;
           }
 
-          const authoritativeRaidForce = resolveAuthoritativeRaidForce({
-            requestedForce: cmd.raidForce,
-            homeMilitaryCounts: homeRoom ? homeRoom.getMilitaryUnitCountsForPlayer(meta.uid) : {},
-            parameters: sharedParameters,
+          const extraction = homeRoom.extractExpeditionForce(
+            meta.uid,
+            cmd.raidForce ?? [],
+            cmd.supplies,
+          );
+          if (!extraction.ok) {
+            sendTo(ws, { type: 'command:error', message: extraction.error });
+            return;
+          }
+
+          const expeditionId = nextExpeditionId();
+          targetRoom.deployExpedition({
+            expeditionId,
+            attackerUid: meta.uid,
+            attackerName: meta.displayName,
+            email: meta.email,
+            emailVerified: meta.emailVerified,
+            units: extraction.units,
+            researchedTechs: extraction.researchedTechs,
+            unitUpgrades: extraction.unitUpgrades,
+            color: extraction.color,
           });
 
+          const targetSnap = targetRoom.getSnapshot();
+          const targetDef = getSectorById(cmd.targetSectorId);
+          const hCtxTarget = resolveHierarchyContextForSector(cmd.targetSectorId);
+          const targetSectorName =
+            targetSnap.sectorName ||
+            targetDef.name ||
+            `${hCtxTarget.village.name} · ნაკვეთი #${hCtxTarget.slotIndex + 1}`;
+
+          const unitCountsByModule: Record<string, number> = {};
+          for (const u of extraction.units) {
+            unitCountsByModule[u.moduleId] = (unitCountsByModule[u.moduleId] ?? 0) + 1;
+          }
+
+          const nowMs = Date.now();
+          expeditionsById.set(expeditionId, {
+            id: expeditionId,
+            ownerUid: meta.uid,
+            ownerName: meta.displayName,
+            homeSectorId: homeRoom.getSectorId(),
+            homeRegionId: homeRoom.getSnapshot().regionId,
+            targetSectorId: targetRoom.getSectorId(),
+            targetRegionId: targetSnap.regionId,
+            targetSectorName,
+            targetOwnerUid: targetOwner,
+            targetOwnerName: targetSnap.estateOwnerName ?? null,
+            status: 'deployed',
+            createdAtMs: nowMs,
+            deployedAtMs: nowMs,
+            supplies: extraction.supplies,
+            unitCount: extraction.units.length,
+            unitCountsByModule,
+          });
+
+          broadcastToRoom(homeRoom.getSectorId(), {
+            type: 'world:delta',
+            snapshot: homeRoom.getSnapshot(),
+          });
+          sendSignedHomeSnapshotForExpedition(meta.uid, homeRoom, meta.displayName);
+
+          const enterAfterDispatch = cmd.enterAfterDispatch !== false;
+          if (enterAfterDispatch) {
+            const prevRoomId = meta.roomId;
+            if (prevRoomId && prevRoomId !== targetRoom.getSectorId()) {
+              const prevRoom = rooms.get(prevRoomId);
+              if (prevRoom && countSocketsInRoomForUser(prevRoomId, meta.uid) <= 1) {
+                prevRoom.handlePlayerDisconnect(meta.uid);
+                broadcastToRoom(prevRoomId, {
+                  type: 'world:delta',
+                  snapshot: prevRoom.getSnapshot(),
+                });
+              }
+            }
+            meta.roomId = targetRoom.getSectorId();
+            targetRoom.handlePlayerJoin(
+              meta.uid,
+              meta.displayName,
+              meta.email,
+              meta.emailVerified,
+              {
+                kingdomName: meta.kingdomName,
+                allianceId: meta.allianceId,
+                allianceName: meta.allianceName,
+                allianceKingdomName: meta.allianceKingdomName,
+              },
+            );
+            sendTo(ws, { type: 'world:init', snapshot: targetRoom.getSnapshot() });
+          }
+
+          broadcastToRoom(targetRoom.getSectorId(), {
+            type: 'world:delta',
+            snapshot: targetRoom.getSnapshot(),
+          });
+
+          sendTo(ws, {
+            type: 'command:notice',
+            message: targetSnap.estateOwnerName
+              ? `ლაშქარი (${extraction.units.length} იუნიტი) შევიდა სამფლობელოში (${targetSnap.estateOwnerName}).`
+              : `ლაშქარი (${extraction.units.length} იუნიტი) განთავსდა თავისუფალ სექტორში (${targetSectorName}).`,
+          });
+
+          const ownerUid = targetRoom.getEstateOwnerUid();
+          if (ownerUid && ownerUid !== meta.uid) {
+            sendToUser(ownerUid, {
+              type: 'raid:alert',
+              sectorId: targetRoom.getSectorId(),
+              attackerName: meta.displayName,
+            });
+          }
+
+          sendExpeditionsSyncToUser(meta.uid);
+          return;
+        }
+
+        if (cmd.type === 'estate:view_expedition') {
+          const exp = expeditionsById.get(cmd.expeditionId);
+          if (!exp || exp.ownerUid !== meta.uid) {
+            sendTo(ws, { type: 'command:error', message: 'არჩეული ლაშქარი ვერ მოიძებნა.' });
+            return;
+          }
+
+          const targetRoom = getOrCreateRoom(exp.targetSectorId, exp.targetRegionId);
+          if (cmd.targetEstate && !targetRoom.isHydrated()) {
+            tryHydrateVerifiedEstate(targetRoom, cmd.targetEstate, targetRoom.getSectorId());
+          }
+
           const prevRoomId = meta.roomId;
-          if (prevRoomId && prevRoomId !== cmd.targetSectorId) {
+          if (prevRoomId && prevRoomId !== targetRoom.getSectorId()) {
             const prevRoom = rooms.get(prevRoomId);
             if (prevRoom && countSocketsInRoomForUser(prevRoomId, meta.uid) <= 1) {
               prevRoom.handlePlayerDisconnect(meta.uid);
@@ -1055,34 +1344,23 @@ export async function startFeodalebiServer(
             }
           }
 
-          if (cmd.targetEstate) {
-            tryHydrateVerifiedEstate(targetRoom, cmd.targetEstate, targetRoom.getSectorId());
-          }
           meta.roomId = targetRoom.getSectorId();
-          targetRoom.enterAsRaider(
+          targetRoom.handlePlayerJoin(
             meta.uid,
             meta.displayName,
             meta.email,
             meta.emailVerified,
-            authoritativeRaidForce,
+            {
+              kingdomName: meta.kingdomName,
+              allianceId: meta.allianceId,
+              allianceName: meta.allianceName,
+              allianceKingdomName: meta.allianceKingdomName,
+            },
           );
-
           const snap = targetRoom.getSnapshot();
           sendTo(ws, { type: 'world:init', snapshot: snap });
           broadcastToRoom(meta.roomId, { type: 'world:delta', snapshot: snap });
-          sendTo(ws, {
-            type: 'command:notice',
-            message: `ლაშქარი შევიდა სამფლობელოში (${snap.estateOwnerName ?? cmd.targetSectorId}).`,
-          });
-
-          const ownerUid = targetRoom.getEstateOwnerUid();
-          if (ownerUid && ownerUid !== meta.uid) {
-            sendToUser(ownerUid, {
-              type: 'raid:alert',
-              sectorId: meta.roomId,
-              attackerName: meta.displayName,
-            });
-          }
+          sendExpeditionsSyncToUser(meta.uid);
           return;
         }
 
@@ -1091,12 +1369,47 @@ export async function startFeodalebiServer(
             sendTo(ws, { type: 'command:error', message: 'არასწორი საშინაო სექტორი.' });
             return;
           }
-          const raidedRoomId = meta.roomId;
-          if (raidedRoomId) {
-            const raidedRoom = rooms.get(raidedRoomId);
+
+          const toRetreat: ExpeditionRecord[] = [];
+          if (cmd.expeditionId) {
+            const specific = expeditionsById.get(cmd.expeditionId);
+            if (specific && specific.ownerUid === meta.uid) {
+              toRetreat.push(specific);
+            }
+          } else {
+            const targetRoomId = meta.roomId;
+            for (const exp of expeditionsById.values()) {
+              if (exp.ownerUid === meta.uid && (!targetRoomId || exp.targetSectorId === targetRoomId)) {
+                toRetreat.push(exp);
+              }
+            }
+          }
+
+          const allSurvivors: ExpeditionUnitSnapshot[] = [];
+          const returnedSupplies: ExpeditionSupplyBundle = { food: 0, gold: 0, coal: 0 };
+
+          if (toRetreat.length > 0) {
+            for (const exp of toRetreat) {
+              const tRoom = rooms.get(exp.targetSectorId);
+              if (tRoom) {
+                const surv = tRoom.collectExpeditionSurvivors(meta.uid, exp.id);
+                allSurvivors.push(...surv);
+                broadcastToRoom(exp.targetSectorId, {
+                  type: 'world:delta',
+                  snapshot: tRoom.getSnapshot(),
+                });
+              }
+              returnedSupplies.food += Math.max(0, Math.floor(exp.supplies.food ?? 0));
+              returnedSupplies.gold += Math.max(0, Math.floor(exp.supplies.gold ?? 0));
+              returnedSupplies.coal += Math.max(0, Math.floor(exp.supplies.coal ?? 0));
+              expeditionsById.delete(exp.id);
+            }
+          } else if (meta.roomId && meta.roomId !== cmd.homeSectorId) {
+            const raidedRoom = rooms.get(meta.roomId);
             if (raidedRoom) {
-              raidedRoom.retreatRaider(meta.uid);
-              broadcastToRoom(raidedRoomId, {
+              const surv = raidedRoom.collectExpeditionSurvivors(meta.uid);
+              allSurvivors.push(...surv);
+              broadcastToRoom(meta.roomId, {
                 type: 'world:delta',
                 snapshot: raidedRoom.getSnapshot(),
               });
@@ -1110,32 +1423,81 @@ export async function startFeodalebiServer(
             homeRoom.getSectorId(),
             meta.uid,
           );
-          meta.roomId = homeRoom.getSectorId();
-          meta.homeSectorId = homeRoom.getSectorId();
-          homeRoom.handlePlayerJoin(
-            meta.uid,
-            meta.displayName,
-            meta.email,
-            meta.emailVerified,
-            {
-              kingdomName: meta.kingdomName,
-              allianceId: meta.allianceId,
-              allianceName: meta.allianceName,
-              allianceKingdomName: meta.allianceKingdomName,
-            },
-          );
-          sendTo(ws, {
-            type: 'world:init',
-            snapshot: homeRoom.getSnapshot(),
-            hydrationStatus: hydrationRes.status,
-            hydrationMessage: hydrationRes.message,
-            hydrationReason: hydrationRes.reason,
-          });
-          sendResignedSnapshotIfNeeded(homeRoom, hydrationRes.needsResign);
+
+          const returnToHomeView = cmd.returnToHomeView !== false;
+          if (returnToHomeView) {
+            const prevRoomId = meta.roomId;
+            if (prevRoomId && prevRoomId !== homeRoom.getSectorId()) {
+              const prevRoom = rooms.get(prevRoomId);
+              if (prevRoom && countSocketsInRoomForUser(prevRoomId, meta.uid) <= 1) {
+                prevRoom.handlePlayerDisconnect(meta.uid);
+                broadcastToRoom(prevRoomId, {
+                  type: 'world:delta',
+                  snapshot: prevRoom.getSnapshot(),
+                });
+              }
+            }
+
+            meta.roomId = homeRoom.getSectorId();
+            meta.homeSectorId = homeRoom.getSectorId();
+            homeRoom.handlePlayerJoin(
+              meta.uid,
+              meta.displayName,
+              meta.email,
+              meta.emailVerified,
+              {
+                kingdomName: meta.kingdomName,
+                allianceId: meta.allianceId,
+                allianceName: meta.allianceName,
+                allianceKingdomName: meta.allianceKingdomName,
+              },
+            );
+            homeRoom.receiveReturningExpedition(meta.uid, allSurvivors, returnedSupplies);
+            flushPendingHomeReturns(meta.uid, homeRoom, meta.displayName);
+
+            const homeSnap = homeRoom.getSnapshot();
+            sendTo(ws, {
+              type: 'world:init',
+              snapshot: homeSnap,
+              hydrationStatus: hydrationRes.status,
+              hydrationMessage: hydrationRes.message,
+              hydrationReason: hydrationRes.reason,
+            });
+            sendResignedSnapshotIfNeeded(homeRoom, hydrationRes.needsResign);
+            sendSignedHomeSnapshotForExpedition(meta.uid, homeRoom, meta.displayName);
+            broadcastToRoom(homeRoom.getSectorId(), {
+              type: 'world:delta',
+              snapshot: homeSnap,
+            });
+          } else {
+            if (homeRoom.getSnapshot().players[meta.uid]) {
+              homeRoom.receiveReturningExpedition(meta.uid, allSurvivors, returnedSupplies);
+              broadcastToRoom(homeRoom.getSectorId(), {
+                type: 'world:delta',
+                snapshot: homeRoom.getSnapshot(),
+              });
+              sendSignedHomeSnapshotForExpedition(meta.uid, homeRoom, meta.displayName);
+            } else if (
+              allSurvivors.length > 0 ||
+              returnedSupplies.food > 0 ||
+              returnedSupplies.gold > 0 ||
+              returnedSupplies.coal > 0
+            ) {
+              const q = pendingHomeReturnsByUid.get(meta.uid) ?? [];
+              q.push({
+                homeSectorId: homeRoom.getSectorId(),
+                units: allSurvivors,
+                supplies: returnedSupplies,
+              });
+              pendingHomeReturnsByUid.set(meta.uid, q);
+            }
+          }
+
           sendTo(ws, {
             type: 'command:notice',
-            message: 'ლაშქარი დაბრუნდა საკუთარ სამფლობელოში.',
+            message: `ლაშქარი დაბრუნდა საკუთარ სამფლობელოში (${allSurvivors.length} იუნიტი).`,
           });
+          sendExpeditionsSyncToUser(meta.uid);
           return;
         }
 
@@ -1231,26 +1593,37 @@ export async function startFeodalebiServer(
     });
   });
 
-  // Authoritative RTS Simulation Loop across active rooms (only step rooms with connected sockets)
+  // Authoritative RTS Simulation Loop across active rooms and deployed expedition sectors
   let lastTickTime = Date.now();
+  let lastAwayHomeSyncMs = 0;
   const simTimer = setInterval(() => {
     const now = Date.now();
     const dtSec = Math.min(0.4, (now - lastTickTime) / 1000);
     lastTickTime = now;
 
-    if (clientSockets.size === 0) return;
+    if (clientSockets.size === 0 && expeditionsById.size === 0) return;
 
     const activeRoomIds = new Set<string>();
+    const connectedUids = new Set<string>();
     for (const meta of clientSockets.values()) {
       if (meta.roomId) activeRoomIds.add(meta.roomId);
+      if (meta.homeSectorId) activeRoomIds.add(meta.homeSectorId);
+      if (meta.uid) connectedUids.add(meta.uid);
+    }
+    for (const exp of expeditionsById.values()) {
+      if (exp.status === 'deployed') {
+        activeRoomIds.add(exp.targetSectorId);
+      }
     }
 
+    const changedRooms = new Set<string>();
     for (const roomId of activeRoomIds) {
       const room = rooms.get(roomId);
       if (!room) continue;
       try {
         const changed = room.step(dtSec);
         if (changed) {
+          changedRooms.add(roomId);
           broadcastToRoom(roomId, {
             type: 'world:delta',
             snapshot: room.getSnapshot(),
@@ -1259,6 +1632,45 @@ export async function startFeodalebiServer(
       } catch (err) {
         console.error(`Simulation tick error (${roomId}):`, err);
       }
+    }
+
+    const uidsNeedingExpeditionSync = new Set<string>();
+    for (const [expId, exp] of Array.from(expeditionsById.entries())) {
+      if (!changedRooms.has(exp.targetSectorId)) continue;
+      const tRoom = rooms.get(exp.targetSectorId);
+      if (!tRoom) continue;
+      const live = tRoom.getExpeditionLiveStats(exp.ownerUid, expId);
+      if (live.unitCount === 0) {
+        expeditionsById.delete(expId);
+        tRoom.collectExpeditionSurvivors(exp.ownerUid, expId);
+        broadcastToRoom(exp.targetSectorId, {
+          type: 'world:delta',
+          snapshot: tRoom.getSnapshot(),
+        });
+        sendToUser(exp.ownerUid, {
+          type: 'command:notice',
+          message: `ლაშქარი (${exp.targetSectorName}) დაეცა ბრძოლაში.`,
+        });
+        uidsNeedingExpeditionSync.add(exp.ownerUid);
+      } else if (live.unitCount !== exp.unitCount) {
+        exp.unitCount = live.unitCount;
+        exp.unitCountsByModule = live.unitCountsByModule;
+        uidsNeedingExpeditionSync.add(exp.ownerUid);
+      }
+    }
+
+    if (now - lastAwayHomeSyncMs >= 1500) {
+      lastAwayHomeSyncMs = now;
+      for (const uid of connectedUids) {
+        const homeId = findHomeSectorIdForUser(uid);
+        if (homeId && changedRooms.has(homeId)) {
+          uidsNeedingExpeditionSync.add(uid);
+        }
+      }
+    }
+
+    for (const uid of uidsNeedingExpeditionSync) {
+      sendExpeditionsSyncToUser(uid);
     }
   }, 200);
 

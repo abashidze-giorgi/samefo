@@ -53,6 +53,14 @@ export interface RoadBuildOrder {
   progress: number; // 0..1
 }
 
+export interface BridgeWideningState {
+  targetWidthTier: BridgeWidthTier;
+  buildProgress: number; // 0..1
+  deckTiles: BridgeGridPoint[];
+  portalTilesA: BridgeGridPoint[];
+  portalTilesB: BridgeGridPoint[];
+}
+
 export interface BridgeStructure {
   id: string;
   ownerUid: string;
@@ -75,6 +83,7 @@ export interface BridgeStructure {
   hp: number;
   maxHp: number;
   isPreBuilt?: boolean;
+  widening?: BridgeWideningState | null;
   /** Exact walkable water deck tiles belonging to this bridge */
   deckTiles: BridgeGridPoint[];
   /** Dry-land entry/exit portal tiles on bank A side */
@@ -775,6 +784,7 @@ export interface EntityInstance {
     remainingSec: number;
     totalSec: number;
   }>;
+  expeditionId?: string | null;
   isPermanentEditorElement?: boolean;
 }
 
@@ -835,6 +845,43 @@ export interface WorldProjectile {
   durationSec: number;
   arcHeight: number;
   startedAtMs: number;
+}
+
+export interface ExpeditionSupplyBundle {
+  food: number;
+  gold: number;
+  coal: number;
+}
+
+export interface ExpeditionUnitSnapshot {
+  sourceEntityId: string;
+  moduleId: string;
+  hp: number;
+  maxHp: number;
+  level: number;
+  gender?: WorkerGender;
+  stance?: UnitCombatStance;
+}
+
+export type ExpeditionStatus = 'deployed' | 'marching' | 'returning';
+
+export interface ExpeditionRecord {
+  id: string;
+  ownerUid: string;
+  ownerName: string;
+  homeSectorId: string;
+  homeRegionId: GlobalRegionId;
+  targetSectorId: string;
+  targetRegionId: GlobalRegionId;
+  targetSectorName: string;
+  targetOwnerUid: string | null;
+  targetOwnerName: string | null;
+  status: ExpeditionStatus;
+  createdAtMs: number;
+  deployedAtMs: number;
+  supplies: ExpeditionSupplyBundle;
+  unitCount: number;
+  unitCountsByModule: Record<string, number>;
 }
 
 export interface ActiveRaidInfo {
@@ -1037,13 +1084,25 @@ export type ClientCommand =
       targetSectorId: string;
       targetRegionId: GlobalRegionId;
       targetEstate?: SavedEstateSnapshot | null;
+      homeSectorId?: string;
+      homeRegionId?: GlobalRegionId;
+      homeEstate?: SavedEstateSnapshot | null;
       raidForce?: Array<{ moduleId: string; count: number }>;
+      supplies?: ExpeditionSupplyBundle;
+      enterAfterDispatch?: boolean;
+    }
+  | {
+      type: 'estate:view_expedition';
+      expeditionId: string;
+      targetEstate?: SavedEstateSnapshot | null;
     }
   | {
       type: 'estate:retreat';
+      expeditionId?: string;
       homeSectorId: string;
       homeRegionId: GlobalRegionId;
       homeEstate?: SavedEstateSnapshot | null;
+      returnToHomeView?: boolean;
     }
   | {
       type: 'estate:request_save';
@@ -1211,6 +1270,10 @@ export type ClientCommand =
       upgradeKind: 'widen' | 'stone';
     }
   | {
+      type: 'command:cancel_bridge_widen';
+      bridgeId: string;
+    }
+  | {
       type: 'command:demolish_bridge';
       bridgeId: string;
     }
@@ -1292,4 +1355,11 @@ export type ServerMessage =
       type: 'estate:signed_snapshot';
       requestId: string;
       savedEstate: SavedEstateSnapshot;
+    }
+  | {
+      type: 'expeditions:sync';
+      expeditions: ExpeditionRecord[];
+      homeSectorId?: string | null;
+      homeUnitCounts?: Record<string, number>;
+      homeResources?: ExpeditionSupplyBundle;
     };

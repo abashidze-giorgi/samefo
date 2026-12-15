@@ -4,6 +4,8 @@ import {
   type ClientCommand,
   type CombatEffect,
   type EntityInstance,
+  type ExpeditionSupplyBundle,
+  type ExpeditionUnitSnapshot,
   type GameParameters,
   type GateOrientation,
   type GlobalRegionId,
@@ -325,6 +327,44 @@ export class WorldSimulationEngine {
     return counts;
   }
 
+  public getAllUnitCountsForPlayer(uid: string): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const ent of Object.values(this.entities)) {
+      if (ent.ownerUid !== uid || ent.entityType !== 'unit' || ent.hp <= 0) continue;
+      counts[ent.moduleId] = (counts[ent.moduleId] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  public getExpeditionSupplyResourcesForPlayer(uid: string): ExpeditionSupplyBundle {
+    const res = this.players[uid]?.resources;
+    return {
+      food: Math.max(0, Math.floor(res?.food ?? 0)),
+      gold: Math.max(0, Math.floor(res?.gold ?? 0)),
+      coal: Math.max(0, Math.floor(res?.coal ?? 0)),
+    };
+  }
+
+  public getExpeditionLiveStats(
+    uid: string,
+    expeditionId: string,
+  ): { unitCount: number; unitCountsByModule: Record<string, number> } {
+    let unitCount = 0;
+    const unitCountsByModule: Record<string, number> = {};
+    for (const ent of Object.values(this.entities)) {
+      if (
+        ent.entityType === 'unit' &&
+        ent.ownerUid === uid &&
+        ent.hp > 0 &&
+        ent.expeditionId === expeditionId
+      ) {
+        unitCount += 1;
+        unitCountsByModule[ent.moduleId] = (unitCountsByModule[ent.moduleId] ?? 0) + 1;
+      }
+    }
+    return { unitCount, unitCountsByModule };
+  }
+
   public updatePlayerIdentity(
     uid: string,
     identity: {
@@ -545,10 +585,25 @@ export class WorldSimulationEngine {
         ? normalizeGateOrientation(rawEnt.orientation)
         : undefined;
 
+      const targetFortMaxHp =
+        isBuilding && bParams?.isFortification
+          ? this.computeBuildingMaxHp(rawEnt.moduleId, lvl, rawEnt.ownerUid)
+          : null;
+      const rawMaxHp = Math.max(1, Number(rawEnt.maxHp ?? targetFortMaxHp ?? 100));
+      const rawHp = Math.max(1, Number(rawEnt.hp ?? rawMaxHp));
+      const syncedMaxHp =
+        targetFortMaxHp && targetFortMaxHp > 0 ? targetFortMaxHp : rawMaxHp;
+      const syncedHp =
+        targetFortMaxHp && targetFortMaxHp > 0 && targetFortMaxHp !== rawMaxHp
+          ? Math.max(1, Math.min(syncedMaxHp, Math.round(syncedMaxHp * (rawHp / rawMaxHp))))
+          : Math.min(syncedMaxHp, rawHp);
+
       this.entities[rawEnt.id] = {
         ...rawEnt,
         x: clampedX,
         y: clampedY,
+        hp: syncedHp,
+        maxHp: syncedMaxHp,
         level: lvl,
         stance:
           rawEnt.entityType === 'unit'
@@ -627,7 +682,7 @@ export class WorldSimulationEngine {
       }
       if (ent.buildBridgeTargetId) {
         const br = this.bridges.get(ent.buildBridgeTargetId);
-        if (!br || br.completed) {
+        if (!br || (br.completed && !br.widening)) {
           ent.buildBridgeTargetId = null;
         }
       }
@@ -974,24 +1029,147 @@ export class WorldSimulationEngine {
     return { player, isNew: true };
   }
 
-  public enterAsRaider(
-    attackerUid: string,
-    attackerName: string,
-    email: string,
-    emailVerified: boolean,
-    raidForce?: Array<{ moduleId: string; count: number }>,
-  ): { entryX: number; entryY: number } {
-    if (this.estateOwnerUid && attackerUid === this.estateOwnerUid) {
-      const ownSpawn = getSpawnCenter(
-        this.parameters.general.mapWidth,
-        this.parameters.general.mapHeight,
-        this.mapSeed,
-        this.parameters.mapGeneration,
-        this.regionId,
-        this.sectorId,
-      );
-      return { entryX: ownSpawn.x, entryY: ownSpawn.y };
+  public extractExpeditionForce(
+    uid: string,
+    requestedForce: Array<{ moduleId: string; count: number }>,
+    requestedSupplies?: Partial<ExpeditionSupplyBundle>,
+  ):
+    | {
+        ok: true;
+        units: ExpeditionUnitSnapshot[];
+        supplies: ExpeditionSupplyBundle;
+        researchedTechs: string[];
+        unitUpgrades: UnitStatUpgradesMap;
+        color: string;
+      }
+    | { ok: false; error: string } {
+    const player = this.players[uid];
+    if (!player) {
+      return { ok: false, error: 'საშინაო ბაზაზე მფლობელი ვერ მოიძებნა.' };
     }
+
+    const reqByModule = new Map<string, number>();
+    for (const item of requestedForce ?? []) {
+      if (!item || typeof item.moduleId !== 'string') continue;
+      if (!this.parameters.units[item.moduleId]) continue;
+      const n = Math.max(0, Math.floor(Number(item.count ?? 0) || 0));
+      if (n <= 0) continue;
+      reqByModule.set(item.moduleId, (reqByModule.get(item.moduleId) ?? 0) + n);
+    }
+
+    if (reqByModule.size === 0) {
+      return { ok: false, error: 'აირჩიეთ მინიმუმ ერთი იუნიტი ლაშქრისთვის.' };
+    }
+
+    const candidatesByModule = new Map<string, EntityInstance[]>();
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'unit' || ent.ownerUid !== uid || ent.hp <= 0) continue;
+      const list = candidatesByModule.get(ent.moduleId) ?? [];
+      list.push(ent);
+      candidatesByModule.set(ent.moduleId, list);
+    }
+
+    const extracted: ExpeditionUnitSnapshot[] = [];
+    for (const [moduleId, wantedCount] of reqByModule.entries()) {
+      const pool = candidatesByModule.get(moduleId) ?? [];
+      // Prefer idle, un-engaged units first
+      pool.sort((a, b) => {
+        const aBusy =
+          a.buildTargetId ||
+          a.buildBridgeTargetId ||
+          a.buildRoadTargetId ||
+          a.gatherTile ||
+          a.targetEntityId
+            ? 1
+            : 0;
+        const bBusy =
+          b.buildTargetId ||
+          b.buildBridgeTargetId ||
+          b.buildRoadTargetId ||
+          b.gatherTile ||
+          b.targetEntityId
+            ? 1
+            : 0;
+        if (aBusy !== bBusy) return aBusy - bBusy;
+        return b.hp - a.hp;
+      });
+      const takeCount = Math.min(wantedCount, pool.length);
+      for (let i = 0; i < takeCount; i++) {
+        const unit = pool[i];
+        extracted.push({
+          sourceEntityId: unit.id,
+          moduleId: unit.moduleId,
+          hp: Math.max(1, Math.round(unit.hp)),
+          maxHp: Math.max(1, Math.round(unit.maxHp)),
+          level: Math.max(1, Math.round(unit.level || 1)),
+          gender: unit.gender,
+          stance: unit.stance,
+        });
+        delete this.entities[unit.id];
+      }
+    }
+
+    if (extracted.length === 0) {
+      return {
+        ok: false,
+        error: 'საშინაო ბაზაზე მოთხოვნილი ცოცხალი იუნიტები ვერ მოიძებნა.',
+      };
+    }
+
+    const supplies: ExpeditionSupplyBundle = {
+      food: Math.min(
+        Math.max(0, Math.floor(player.resources.food ?? 0)),
+        Math.max(0, Math.floor(Number(requestedSupplies?.food ?? 0) || 0)),
+      ),
+      gold: Math.min(
+        Math.max(0, Math.floor(player.resources.gold ?? 0)),
+        Math.max(0, Math.floor(Number(requestedSupplies?.gold ?? 0) || 0)),
+      ),
+      coal: Math.min(
+        Math.max(0, Math.floor(player.resources.coal ?? 0)),
+        Math.max(0, Math.floor(Number(requestedSupplies?.coal ?? 0) || 0)),
+      ),
+    };
+
+    player.resources = {
+      ...player.resources,
+      food: Math.max(0, (player.resources.food ?? 0) - supplies.food),
+      gold: Math.max(0, (player.resources.gold ?? 0) - supplies.gold),
+      coal: Math.max(0, (player.resources.coal ?? 0) - supplies.coal),
+    };
+
+    return {
+      ok: true,
+      units: extracted,
+      supplies,
+      researchedTechs: [...(player.researchedTechs ?? [])],
+      unitUpgrades: player.unitUpgrades ? JSON.parse(JSON.stringify(player.unitUpgrades)) : {},
+      color: player.color,
+    };
+  }
+
+  public deployExpedition(opts: {
+    expeditionId: string;
+    attackerUid: string;
+    attackerName: string;
+    email: string;
+    emailVerified: boolean;
+    units: ExpeditionUnitSnapshot[];
+    researchedTechs?: string[];
+    unitUpgrades?: UnitStatUpgradesMap;
+    color?: string;
+  }): { entryX: number; entryY: number } {
+    const {
+      expeditionId,
+      attackerUid,
+      attackerName,
+      email,
+      emailVerified,
+      units,
+      researchedTechs,
+      unitUpgrades,
+      color,
+    } = opts;
     const isAdmin = this.isAdminCredentials(email, emailVerified);
     const entry = getRaidEntryPoint(
       this.parameters.general.mapWidth,
@@ -1010,18 +1188,21 @@ export class WorldSimulationEngine {
       existing.isAdmin = isAdmin;
       existing.spawnX = entry.x;
       existing.spawnY = entry.y;
+      if (color) existing.color = color;
+      if (researchedTechs) existing.researchedTechs = [...researchedTechs];
+      if (unitUpgrades) existing.unitUpgrades = JSON.parse(JSON.stringify(unitUpgrades));
     } else {
       this.players[attackerUid] = {
         uid: attackerUid,
         displayName: attackerName || 'ლაშქარი',
-        color: this.parameters.factions.enemyColor || '#DC2626',
+        color: color || this.parameters.factions.enemyColor || '#DC2626',
         regionalStyle: normalizePrincipalityId(hCtx.village.styleId || this.regionId),
         isAdmin,
         connected: true,
-        resources: createStartingResources(this.parameters),
+        resources: createEmptyResources(),
         marketRates: createDefaultMarketRates(),
-        researchedTechs: [],
-        unitUpgrades: {},
+        researchedTechs: researchedTechs ? [...researchedTechs] : [],
+        unitUpgrades: unitUpgrades ? JSON.parse(JSON.stringify(unitUpgrades)) : {},
         alliedUids: [],
         spawnX: entry.x,
         spawnY: entry.y,
@@ -1029,88 +1210,235 @@ export class WorldSimulationEngine {
       };
     }
 
-    // Clear any stale units of this attacker before deploying fresh expedition
-    const existingAttackerUnits = Object.values(this.entities).filter(
-      (e) => e.ownerUid === attackerUid && e.entityType === 'unit',
-    );
-    if (existingAttackerUnits.length === 0) {
-      const force =
-        raidForce && raidForce.length > 0
-          ? raidForce
-          : [
-              { moduleId: 'swordsman', count: 5 },
-              { moduleId: 'archer', count: 4 },
-              { moduleId: 'cavalry', count: 3 },
-            ];
-      const attackerPlayer = this.players[attackerUid];
-      for (const group of force) {
-        const uParams = this.parameters.units[group.moduleId];
-        if (!uParams) continue;
-        const count = Math.max(1, Math.min(20, Math.round(group.count)));
-        for (let i = 0; i < count; i++) {
-          const spot = this.findFreeSpawnNear(entry.x, entry.y, group.moduleId);
-          const id = genId('raid');
-          this.entities[id] = {
-            id,
-            moduleId: group.moduleId,
-            entityType: 'unit',
-            ownerUid: attackerUid,
-            ownerName: attackerPlayer.displayName,
-            faction: 'player',
-            regionalStyle: attackerPlayer.regionalStyle,
-            color: attackerPlayer.color,
-            x: spot.x,
-            y: spot.y,
-            hp: uParams.maxHp,
-            maxHp: uParams.maxHp,
-            level: 1,
-            completed: true,
-            buildProgress: 1,
-            stance: getDefaultUnitStance(uParams.branch),
-            stanceAnchor: { x: spot.x, y: spot.y },
-            upgrading: null,
-            researching: null,
-            carriedResource: null,
-            carriedAmount: 0,
-            attackCooldown: 0,
-            productionTimer: 0,
-            gatherTimer: 0,
-            trainingQueue: [],
-          };
-        }
-      }
+    const attackerPlayer = this.players[attackerUid];
+    for (const uSnap of units) {
+      const uParams = this.parameters.units[uSnap.moduleId];
+      if (!uParams) continue;
+      const spot = this.findFreeSpawnNear(entry.x, entry.y, uSnap.moduleId);
+      const id = genId('expu');
+      const maxHp = Math.max(1, uSnap.maxHp || uParams.maxHp);
+      const hp = Math.max(1, Math.min(maxHp, uSnap.hp || maxHp));
+      this.entities[id] = {
+        id,
+        moduleId: uSnap.moduleId,
+        entityType: 'unit',
+        ownerUid: attackerUid,
+        ownerName: attackerPlayer.displayName,
+        faction: 'player',
+        regionalStyle: attackerPlayer.regionalStyle,
+        color: attackerPlayer.color,
+        gender: uSnap.gender,
+        x: spot.x,
+        y: spot.y,
+        hp,
+        maxHp,
+        level: Math.max(1, uSnap.level || 1),
+        completed: true,
+        buildProgress: 1,
+        stance: uSnap.stance ?? getDefaultUnitStance(uParams.branch),
+        stanceAnchor: { x: spot.x, y: spot.y },
+        upgrading: null,
+        researching: null,
+        carriedResource: null,
+        carriedAmount: 0,
+        attackCooldown: 0,
+        productionTimer: 0,
+        gatherTimer: 0,
+        trainingQueue: [],
+        expeditionId,
+      };
     }
 
-    this.activeRaid = {
-      attackerUid,
-      attackerName: attackerName || 'ფეოდალი',
-      startedAt: Date.now(),
-    };
+    if (this.estateOwnerUid && attackerUid !== this.estateOwnerUid) {
+      this.activeRaid = {
+        attackerUid,
+        attackerName: attackerName || 'ფეოდალი',
+        startedAt: Date.now(),
+      };
+    }
     return { entryX: entry.x, entryY: entry.y };
   }
 
-  public retreatRaider(attackerUid: string): void {
+  public collectExpeditionSurvivors(
+    attackerUid: string,
+    expeditionId?: string,
+  ): ExpeditionUnitSnapshot[] {
+    const survivors: ExpeditionUnitSnapshot[] = [];
     if (attackerUid !== this.estateOwnerUid) {
       for (const [id, ent] of Object.entries(this.entities)) {
-        if (ent.ownerUid === attackerUid && ent.entityType === 'unit') {
-          delete this.entities[id];
+        if (ent.entityType !== 'unit' || ent.ownerUid !== attackerUid) continue;
+        if (expeditionId && ent.expeditionId !== expeditionId) continue;
+        if (ent.hp > 0) {
+          survivors.push({
+            sourceEntityId: id,
+            moduleId: ent.moduleId,
+            hp: Math.max(1, Math.round(ent.hp)),
+            maxHp: Math.max(1, Math.round(ent.maxHp)),
+            level: Math.max(1, Math.round(ent.level || 1)),
+            gender: ent.gender,
+            stance: ent.stance,
+          });
         }
+        delete this.entities[id];
       }
-      if (this.players[attackerUid]) {
+
+      // Check if any foreign units of this attacker still remain in this room
+      const remainingOwnForeignUnits = Object.values(this.entities).some(
+        (e) => e.entityType === 'unit' && e.ownerUid === attackerUid && e.hp > 0,
+      );
+      if (!remainingOwnForeignUnits && this.players[attackerUid]) {
         this.players[attackerUid].connected = false;
       }
     }
-    if (this.activeRaid?.attackerUid === attackerUid) {
+
+    // Recompute activeRaid across remaining foreign attackers
+    if (this.estateOwnerUid) {
+      const remainingRaider = Object.values(this.entities).find(
+        (e) =>
+          e.entityType === 'unit' &&
+          e.hp > 0 &&
+          e.ownerUid !== this.estateOwnerUid &&
+          e.faction === 'player',
+      );
+      if (remainingRaider) {
+        this.activeRaid = {
+          attackerUid: remainingRaider.ownerUid,
+          attackerName: remainingRaider.ownerName || 'ფეოდალი',
+          startedAt: this.activeRaid?.startedAt ?? Date.now(),
+        };
+      } else {
+        this.activeRaid = null;
+      }
+    } else {
       this.activeRaid = null;
     }
+
+    return survivors;
+  }
+
+  public receiveReturningExpedition(
+    uid: string,
+    units: ExpeditionUnitSnapshot[],
+    supplies?: Partial<ExpeditionSupplyBundle>,
+  ): void {
+    const player = this.players[uid];
+    if (!player) return;
+
+    if (supplies) {
+      player.resources = {
+        ...player.resources,
+        food: (player.resources.food ?? 0) + Math.max(0, Math.floor(supplies.food ?? 0)),
+        gold: (player.resources.gold ?? 0) + Math.max(0, Math.floor(supplies.gold ?? 0)),
+        coal: (player.resources.coal ?? 0) + Math.max(0, Math.floor(supplies.coal ?? 0)),
+      };
+    }
+
+    const homeSpawn = getSpawnCenter(
+      this.parameters.general.mapWidth,
+      this.parameters.general.mapHeight,
+      this.mapSeed,
+      this.parameters.mapGeneration,
+      this.regionId,
+      this.sectorId,
+    );
+
+    for (const uSnap of units) {
+      const uParams = this.parameters.units[uSnap.moduleId];
+      if (!uParams) continue;
+      const spot = this.findFreeSpawnNear(homeSpawn.x, homeSpawn.y, uSnap.moduleId);
+      const id = genId('unit');
+      const maxHp = Math.max(1, uSnap.maxHp || uParams.maxHp);
+      const hp = Math.max(1, Math.min(maxHp, uSnap.hp || maxHp));
+      this.entities[id] = {
+        id,
+        moduleId: uSnap.moduleId,
+        entityType: 'unit',
+        ownerUid: uid,
+        ownerName: player.displayName,
+        faction: 'player',
+        regionalStyle: player.regionalStyle,
+        color: player.color,
+        gender: uSnap.gender,
+        x: spot.x,
+        y: spot.y,
+        hp,
+        maxHp,
+        level: Math.max(1, uSnap.level || 1),
+        completed: true,
+        buildProgress: 1,
+        stance: uSnap.stance ?? getDefaultUnitStance(uParams.branch),
+        stanceAnchor: { x: spot.x, y: spot.y },
+        upgrading: null,
+        researching: null,
+        carriedResource: null,
+        carriedAmount: 0,
+        attackCooldown: 0,
+        productionTimer: 0,
+        gatherTimer: 0,
+        trainingQueue: [],
+        expeditionId: null,
+      };
+    }
+  }
+
+  public enterAsRaider(
+    attackerUid: string,
+    attackerName: string,
+    email: string,
+    emailVerified: boolean,
+    raidForce?: Array<{ moduleId: string; count: number }>,
+  ): { entryX: number; entryY: number } {
+    if (this.estateOwnerUid && attackerUid === this.estateOwnerUid) {
+      const ownSpawn = getSpawnCenter(
+        this.parameters.general.mapWidth,
+        this.parameters.general.mapHeight,
+        this.mapSeed,
+        this.parameters.mapGeneration,
+        this.regionId,
+        this.sectorId,
+      );
+      return { entryX: ownSpawn.x, entryY: ownSpawn.y };
+    }
+    const force =
+      raidForce && raidForce.length > 0
+        ? raidForce
+        : [
+            { moduleId: 'swordsman', count: 5 },
+            { moduleId: 'archer', count: 4 },
+            { moduleId: 'cavalry', count: 3 },
+          ];
+    const units: ExpeditionUnitSnapshot[] = [];
+    for (const group of force) {
+      const uParams = this.parameters.units[group.moduleId];
+      if (!uParams) continue;
+      const count = Math.max(1, Math.min(50, Math.round(group.count)));
+      for (let i = 0; i < count; i++) {
+        units.push({
+          sourceEntityId: genId('raidsrc'),
+          moduleId: group.moduleId,
+          hp: uParams.maxHp,
+          maxHp: uParams.maxHp,
+          level: 1,
+        });
+      }
+    }
+    return this.deployExpedition({
+      expeditionId: genId('exp'),
+      attackerUid,
+      attackerName,
+      email,
+      emailVerified,
+      units,
+    });
+  }
+
+  public retreatRaider(attackerUid: string, expeditionId?: string): void {
+    this.collectExpeditionSurvivors(attackerUid, expeditionId);
   }
 
   public handlePlayerDisconnect(uid: string): void {
     if (this.players[uid]) {
       this.players[uid].connected = false;
-    }
-    if (this.activeRaid?.attackerUid === uid) {
-      this.retreatRaider(uid);
     }
   }
 
@@ -3216,7 +3544,7 @@ export class WorldSimulationEngine {
 
         player.resources = subtractResources(player.resources, plan.cost);
 
-        const maxHp = computeBridgeMaxHp(plan.sectionCount, material, 1);
+        const maxHp = computeBridgeMaxHp(plan.sectionCount, material, 1, this.parameters);
         const bridge: BridgeStructure = {
           ...plan.preview,
           id: genId('bridge'),
@@ -3228,6 +3556,7 @@ export class WorldSimulationEngine {
           hp: Math.max(15, Math.round(maxHp * 0.15)),
           maxHp,
           isPreBuilt: false,
+          widening: null,
         };
 
         this.bridges.set(bridge.id, bridge);
@@ -3286,7 +3615,7 @@ export class WorldSimulationEngine {
         if (!bridge) {
           return { ok: false, error: 'ხიდი ვერ მოიძებნა.' };
         }
-        if (bridge.completed) {
+        if (bridge.completed && !bridge.widening) {
           return { ok: false, error: 'ეს ხიდი უკვე აშენებულია.' };
         }
         let assigned = 0;
@@ -3304,7 +3633,12 @@ export class WorldSimulationEngine {
           }
         }
         return assigned > 0
-          ? { ok: true, notice: `${assigned} გლეხი გაიგზავნა ხიდის მშენებლობაზე.` }
+          ? {
+              ok: true,
+              notice: bridge.widening
+                ? `${assigned} გლეხი გაიგზავნა ხიდის გასაფართოებლად.`
+                : `${assigned} გლეხი გაიგზავნა ხიდის მშენებლობაზე.`,
+            }
           : { ok: false, error: 'აირჩიეთ გლეხი ხიდის ასაშენებლად.' };
       }
 
@@ -3318,6 +3652,9 @@ export class WorldSimulationEngine {
         }
 
         if (cmd.upgradeKind === 'widen') {
+          if (bridge.widening) {
+            return { ok: false, error: 'ხიდის გაფართოება უკვე მიმდინარეობს.' };
+          }
           const plan = planBridgeWiden({
             bridge,
             mapW: this.parameters.general.mapWidth,
@@ -3329,41 +3666,54 @@ export class WorldSimulationEngine {
           if (!plan.ok || !plan.nextWidthTier || !plan.deckTiles) {
             return { ok: false, error: plan.error || 'ხიდის გაფართოება შეუძლებელია.' };
           }
-          const cost = computeBridgeWidenCost(bridge.sectionCount, bridge.material);
+          const cost = computeBridgeWidenCost(
+            bridge.sectionCount,
+            bridge.material,
+            this.parameters,
+          );
           if (!canAfford(player.resources, cost)) {
             return { ok: false, error: 'არასაკმარისი რესურსები ხიდის გასაფართოებლად.' };
           }
           player.resources = subtractResources(player.resources, cost);
 
-          const prevRatio = bridge.hp / Math.max(1, bridge.maxHp);
-          bridge.widthTier = plan.nextWidthTier;
-          bridge.deckTiles = plan.deckTiles;
-          bridge.portalTilesA = plan.portalTilesA ?? bridge.portalTilesA;
-          bridge.portalTilesB = plan.portalTilesB ?? bridge.portalTilesB;
-          bridge.maxHp = computeBridgeMaxHp(bridge.sectionCount, bridge.material, bridge.widthTier);
-          bridge.hp = Math.max(1, Math.round(bridge.maxHp * prevRatio));
+          bridge.widening = {
+            targetWidthTier: plan.nextWidthTier,
+            buildProgress: 0,
+            deckTiles: plan.deckTiles,
+            portalTilesA: plan.portalTilesA ?? bridge.portalTilesA,
+            portalTilesB: plan.portalTilesB ?? bridge.portalTilesB,
+          };
 
-          for (const d of bridge.deckTiles) {
-            const dk = tileKey(d.x, d.y);
-            this.terrainOverrides[dk] = 'bridge';
-            delete this.tileReserves[dk];
+          // Auto-send nearest idle worker to widen from bank portal
+          let bestWorker: EntityInstance | null = null;
+          let bestDist = Infinity;
+          for (const ent of Object.values(this.entities)) {
+            if (
+              ent.entityType !== 'unit' ||
+              ent.ownerUid !== senderUid ||
+              ent.hp <= 0 ||
+              !this.parameters.units[ent.moduleId]?.canBuild
+            ) {
+              continue;
+            }
+            const busyPenalty =
+              ent.buildTargetId || ent.buildBridgeTargetId || ent.buildRoadTargetId || ent.gatherTile
+                ? 18
+                : 0;
+            const d = Math.hypot(ent.x - bridge.bankA.x, ent.y - bridge.bankA.y) + busyPenalty;
+            if (d < bestDist) {
+              bestDist = d;
+              bestWorker = ent;
+            }
           }
-          this.rebuildBridgeIndex();
-          this.invalidateNavCache();
+          if (bestWorker) {
+            this.clearUnitOrders(bestWorker);
+            bestWorker.buildBridgeTargetId = bridge.id;
+          }
 
-          const mid = bridge.deckTiles[Math.floor(bridge.deckTiles.length / 2)] ?? bridge.bankA;
-          this.pushEffect({
-            fromX: mid.x,
-            fromY: mid.y,
-            toX: mid.x,
-            toY: mid.y,
-            damage: 0,
-            kind: 'upgrade',
-            label: `ხიდი გაფართოვდა (${bridge.widthTier}/3 ზოლი)`,
-          });
           return {
             ok: true,
-            notice: `ხიდი გაფართოვდა (${bridge.widthTier}/3 ზოლი).`,
+            notice: `ხიდის გაფართოება დაიწყო (${bridge.widthTier}→${plan.nextWidthTier} ზოლი) — გლეხები ააშენებენ ნაპირიდან.`,
           };
         }
 
@@ -3371,20 +3721,32 @@ export class WorldSimulationEngine {
         if (bridge.material === 'stone') {
           return { ok: false, error: 'ეს ხიდი უკვე ქვის თაღოვანია.' };
         }
+        if (bridge.widening) {
+          return { ok: false, error: 'ჯერ დაასრულეთ ან გააუქმეთ ხიდის გაფართოება.' };
+        }
         if (!hasStoneBridgeTech(player.researchedTechs)) {
           return {
             ok: false,
             error: 'ქვის ხიდზე გადასაყვანად ჯერ აკადემიაში გამოიგონე „ქვის ხიდების არქიტექტურა“.',
           };
         }
-        const cost = computeBridgeStoneUpgradeCost(bridge.sectionCount, bridge.widthTier);
+        const cost = computeBridgeStoneUpgradeCost(
+          bridge.sectionCount,
+          bridge.widthTier,
+          this.parameters,
+        );
         if (!canAfford(player.resources, cost)) {
           return { ok: false, error: 'არასაკმარისი რესურსები ქვის ხიდად გადასაკეთებლად.' };
         }
         player.resources = subtractResources(player.resources, cost);
 
         bridge.material = 'stone';
-        bridge.maxHp = computeBridgeMaxHp(bridge.sectionCount, 'stone', bridge.widthTier);
+        bridge.maxHp = computeBridgeMaxHp(
+          bridge.sectionCount,
+          'stone',
+          bridge.widthTier,
+          this.parameters,
+        );
         bridge.hp = bridge.maxHp;
 
         const mid = bridge.deckTiles[Math.floor(bridge.deckTiles.length / 2)] ?? bridge.bankA;
@@ -3400,6 +3762,29 @@ export class WorldSimulationEngine {
         return {
           ok: true,
           notice: 'ხიდი გადაკეთდა გამძლე ქვის თაღოვან ხიდად!',
+        };
+      }
+
+      case 'command:cancel_bridge_widen': {
+        const bridge = this.bridges.get(cmd.bridgeId);
+        if (!bridge || !bridge.widening) {
+          return { ok: false, error: 'მიმდინარე გაფართოება ვერ მოიძებნა.' };
+        }
+        const refund = computeBridgeWidenCost(
+          bridge.sectionCount,
+          bridge.material,
+          this.parameters,
+        );
+        player.resources = addResources(player.resources, refund);
+        bridge.widening = null;
+        for (const ent of Object.values(this.entities)) {
+          if (ent.entityType === 'unit' && ent.buildBridgeTargetId === bridge.id) {
+            ent.buildBridgeTargetId = null;
+          }
+        }
+        return {
+          ok: true,
+          notice: 'ხიდის გაფართოება გაუქმდა — რესურსები სრულად დაბრუნდა.',
         };
       }
 
@@ -3445,7 +3830,12 @@ export class WorldSimulationEngine {
         let refundedBridge = false;
         if (!bridge.isPreBuilt && bridge.ownerUid === senderUid) {
           const refundRatio = this.parameters.modifiers.demolishRefundRatio ?? 0.5;
-          const baseBridgeCost = computeBridgeBuildCost(bridge.sectionCount, bridge.material);
+          const baseBridgeCost = computeBridgeBuildCost(
+            bridge.sectionCount,
+            bridge.material,
+            bridge.widthTier,
+            this.parameters,
+          );
           const refund = computeDemolishRefund(baseBridgeCost, refundRatio);
           player.resources = addResources(player.resources, refund);
           refundedBridge = true;
@@ -6217,10 +6607,10 @@ export class WorldSimulationEngine {
         }
       }
 
-      // B1. Bridge construction from dry riverbank (strictly progressive 0 -> 100%)
+      // B1. Bridge construction & progressive widening from dry riverbank (0 -> 100%)
       if (unit.buildBridgeTargetId) {
         const targetBridge = this.bridges.get(unit.buildBridgeTargetId);
-        if (!targetBridge || targetBridge.completed) {
+        if (!targetBridge || (targetBridge.completed && !targetBridge.widening)) {
           unit.buildBridgeTargetId = null;
         } else {
           const portals = [...targetBridge.portalTilesA, ...targetBridge.portalTilesB];
@@ -6238,7 +6628,11 @@ export class WorldSimulationEngine {
           } else {
             const buildTimeSec = Math.max(
               2,
-              computeBridgeBuildTimeSec(targetBridge.sectionCount, targetBridge.material),
+              computeBridgeBuildTimeSec(
+                targetBridge.sectionCount,
+                targetBridge.material,
+                this.parameters,
+              ),
             );
             const buildSpeedPct = getTechBonusTotal(
               this.players[unit.ownerUid]?.researchedTechs ?? [],
@@ -6246,49 +6640,108 @@ export class WorldSimulationEngine {
               this.parameters,
             );
             const progressStep = (dt / buildTimeSec) * (1 + buildSpeedPct / 100);
-            targetBridge.buildProgress = Math.min(1, targetBridge.buildProgress + progressStep);
-            targetBridge.hp = Math.max(
-              1,
-              Math.round(targetBridge.maxHp * Math.max(0.15, targetBridge.buildProgress)),
-            );
-            if (this.tick % 8 === 0) {
-              const mid =
-                targetBridge.deckTiles[Math.floor(targetBridge.deckTiles.length / 2)] ??
-                targetBridge.bankA;
-              this.pushEffect({
-                fromX: unit.x,
-                fromY: unit.y,
-                toX: mid.x,
-                toY: mid.y,
-                damage: 0,
-                kind: 'build',
-              });
-            }
-            if (targetBridge.buildProgress >= 1) {
-              targetBridge.completed = true;
-              targetBridge.buildProgress = 1;
-              targetBridge.hp = targetBridge.maxHp;
-              for (const d of targetBridge.deckTiles) {
-                const dk = tileKey(d.x, d.y);
-                this.terrainOverrides[dk] = 'bridge';
-                delete this.tileReserves[dk];
+
+            if (!targetBridge.completed) {
+              targetBridge.buildProgress = Math.min(1, targetBridge.buildProgress + progressStep);
+              targetBridge.hp = Math.max(
+                1,
+                Math.round(targetBridge.maxHp * Math.max(0.15, targetBridge.buildProgress)),
+              );
+              if (this.tick % 8 === 0) {
+                const mid =
+                  targetBridge.deckTiles[Math.floor(targetBridge.deckTiles.length / 2)] ??
+                  targetBridge.bankA;
+                this.pushEffect({
+                  fromX: unit.x,
+                  fromY: unit.y,
+                  toX: mid.x,
+                  toY: mid.y,
+                  damage: 0,
+                  kind: 'build',
+                });
               }
-              this.rebuildBridgeIndex();
-              this.invalidateNavCache();
-              const mid =
-                targetBridge.deckTiles[Math.floor(targetBridge.deckTiles.length / 2)] ??
-                targetBridge.bankA;
-              this.pushEffect({
-                fromX: mid.x,
-                fromY: mid.y,
-                toX: mid.x,
-                toY: mid.y,
-                damage: 0,
-                kind: 'upgrade',
-                label:
-                  targetBridge.material === 'stone' ? 'ქვის ხიდი აშენდა' : 'ხის ხიდი აშენდა',
-              });
-              unit.buildBridgeTargetId = null;
+              if (targetBridge.buildProgress >= 1) {
+                targetBridge.completed = true;
+                targetBridge.buildProgress = 1;
+                targetBridge.hp = targetBridge.maxHp;
+                for (const d of targetBridge.deckTiles) {
+                  const dk = tileKey(d.x, d.y);
+                  this.terrainOverrides[dk] = 'bridge';
+                  delete this.tileReserves[dk];
+                }
+                this.rebuildBridgeIndex();
+                this.invalidateNavCache();
+                const mid =
+                  targetBridge.deckTiles[Math.floor(targetBridge.deckTiles.length / 2)] ??
+                  targetBridge.bankA;
+                this.pushEffect({
+                  fromX: mid.x,
+                  fromY: mid.y,
+                  toX: mid.x,
+                  toY: mid.y,
+                  damage: 0,
+                  kind: 'upgrade',
+                  label:
+                    targetBridge.material === 'stone' ? 'ქვის ხიდი აშენდა' : 'ხის ხიდი აშენდა',
+                });
+                unit.buildBridgeTargetId = null;
+              }
+            } else if (targetBridge.widening) {
+              targetBridge.widening.buildProgress = Math.min(
+                1,
+                targetBridge.widening.buildProgress + progressStep,
+              );
+              if (this.tick % 8 === 0) {
+                const mid =
+                  targetBridge.deckTiles[Math.floor(targetBridge.deckTiles.length / 2)] ??
+                  targetBridge.bankA;
+                this.pushEffect({
+                  fromX: unit.x,
+                  fromY: unit.y,
+                  toX: mid.x,
+                  toY: mid.y,
+                  damage: 0,
+                  kind: 'build',
+                });
+              }
+              if (targetBridge.widening.buildProgress >= 1) {
+                const wSpec = targetBridge.widening;
+                const prevRatio = targetBridge.hp / Math.max(1, targetBridge.maxHp);
+                targetBridge.widthTier = wSpec.targetWidthTier;
+                targetBridge.deckTiles = wSpec.deckTiles;
+                targetBridge.portalTilesA = wSpec.portalTilesA ?? targetBridge.portalTilesA;
+                targetBridge.portalTilesB = wSpec.portalTilesB ?? targetBridge.portalTilesB;
+                targetBridge.maxHp = computeBridgeMaxHp(
+                  targetBridge.sectionCount,
+                  targetBridge.material,
+                  targetBridge.widthTier,
+                  this.parameters,
+                );
+                targetBridge.hp = Math.max(1, Math.round(targetBridge.maxHp * prevRatio));
+                targetBridge.widening = null;
+
+                for (const d of targetBridge.deckTiles) {
+                  const dk = tileKey(d.x, d.y);
+                  this.terrainOverrides[dk] = 'bridge';
+                  delete this.tileReserves[dk];
+                }
+                this.rebuildBridgeIndex();
+                this.invalidateNavCache();
+
+                const mid =
+                  targetBridge.deckTiles[Math.floor(targetBridge.deckTiles.length / 2)] ??
+                  targetBridge.bankA;
+                this.pushEffect({
+                  fromX: mid.x,
+                  fromY: mid.y,
+                  toX: mid.x,
+                  toY: mid.y,
+                  damage: 0,
+                  kind: 'upgrade',
+                  label: `ხიდი გაფართოვდა (${targetBridge.widthTier}/3 ზოლი)`,
+                });
+                unit.buildBridgeTargetId = null;
+              }
             }
           }
           continue;

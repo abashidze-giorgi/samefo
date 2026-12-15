@@ -1,12 +1,12 @@
 {
-  "version": "2.1.29-c1c974db",
-  "buildId": "2.1.29-bb560344",
+  "version": "2.1.29-e93c24bd",
+  "buildId": "2.1.29-5b2864fe",
   "baseVersion": "2.1.29",
-  "buildTimestamp": 1797315227540,
+  "buildTimestamp": 1797322676654,
   "minClientVersion": "1.0.0",
   "githubBaseUrl": "https://raw.githubusercontent.com/abashidze-giorgi/samefo/main",
-  "totalBytes": 73828072,
-  "assetCount": 126,
+  "totalBytes": 80585076,
+  "assetCount": 148,
   "assets": [
     {
       "id": "sprite:adjara/buildings/academy/active/sprite.jpg",
@@ -457,6 +457,70 @@
       "hash": "bdf4904e9433afac"
     },
     {
+      "id": "sprite:adjara/units/worker_female/work/mine_stone/e/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/mine_stone/e/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/mine_stone/e/sprite.png",
+      "size": 214913,
+      "hash": "c897794726fa646b"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/work/mine_stone/n/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/mine_stone/n/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/mine_stone/n/sprite.png",
+      "size": 243008,
+      "hash": "31c77f0b4acc1901"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/work/mine_stone/ne/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/mine_stone/ne/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/mine_stone/ne/sprite.png",
+      "size": 229802,
+      "hash": "fe2189bc73a43f88"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/work/mine_stone/nw/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/mine_stone/nw/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/mine_stone/nw/sprite.png",
+      "size": 229749,
+      "hash": "9899a2f559548887"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/work/mine_stone/s/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/mine_stone/s/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/mine_stone/s/sprite.png",
+      "size": 244951,
+      "hash": "194b3aa25d22afea"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/work/mine_stone/se/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/mine_stone/se/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/mine_stone/se/sprite.png",
+      "size": 233177,
+      "hash": "298cf0549e105543"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/work/mine_stone/sw/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/mine_stone/sw/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/mine_stone/sw/sprite.png",
+      "size": 232797,
+      "hash": "8379792fe3e57d58"
+    },
+    {
+      "id": "sprite:adjara/units/worker_female/work/mine_stone/w/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_female/work/mine_stone/w/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_female/work/mine_stone/w/sprite.png",
+      "size": 215350,
+      "hash": "533b1e0a9bca74da"
+    },
+    {
       "id": "sprite:adjara/units/worker_female/work/seed/sprite.png",
       "category": "image",
       "url": "/assets/sprites/adjara/units/worker_female/work/seed/sprite.png",
@@ -543,6 +607,70 @@
       "githubPath": "public/assets/sprites/adjara/units/worker_male/work/harvest/sprite.png",
       "size": 234274,
       "hash": "5a899121d5c26121"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/mine_stone/e/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/mine_stone/e/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/mine_stone/e/sprite.png",
+      "size": 231102,
+      "hash": "498ce90c3a54cf9b"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/mine_stone/n/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/mine_stone/n/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/mine_stone/n/sprite.png",
+      "size": 229479,
+      "hash": "1e1c0fb07e065b5e"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/mine_stone/ne/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/mine_stone/ne/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/mine_stone/ne/sprite.png",
+      "size": 213771,
+      "hash": "08ed0f0686a4727c"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/mine_stone/nw/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/mine_stone/nw/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/mine_stone/nw/sprite.png",
+      "size": 213488,
+      "hash": "ac64cfa7651fc730"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/mine_stone/s/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/mine_stone/s/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/mine_stone/s/sprite.png",
+      "size": 244117,
+      "hash": "9dc12b9053c728ae"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/mine_stone/se/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/mine_stone/se/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/mine_stone/se/sprite.png",
+      "size": 202978,
+      "hash": "f6c0f95902af0a12"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/mine_stone/sw/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/mine_stone/sw/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/mine_stone/sw/sprite.png",
+      "size": 202518,
+      "hash": "f62e479273119391"
+    },
+    {
+      "id": "sprite:adjara/units/worker_male/work/mine_stone/w/sprite.png",
+      "category": "image",
+      "url": "/assets/sprites/adjara/units/worker_male/work/mine_stone/w/sprite.png",
+      "githubPath": "public/assets/sprites/adjara/units/worker_male/work/mine_stone/w/sprite.png",
+      "size": 230913,
+      "hash": "199dcf37c3694035"
     },
     {
       "id": "sprite:adjara/units/worker_male/work/seed/sprite.png",
@@ -657,6 +785,30 @@
       "hash": "f5cff1b33a65e564"
     },
     {
+      "id": "image:adjara_female_mine_e_ne_1797318017701.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_female_mine_e_ne_1797318017701.jpg",
+      "githubPath": "src/assets/images/adjara_female_mine_e_ne_1797318017701.jpg",
+      "size": 568987,
+      "hash": "c17ad71350e4608f"
+    },
+    {
+      "id": "image:adjara_female_mine_n_1797318018576.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_female_mine_n_1797318018576.jpg",
+      "githubPath": "src/assets/images/adjara_female_mine_n_1797318018576.jpg",
+      "size": 434983,
+      "hash": "efe3c2fa905a2c04"
+    },
+    {
+      "id": "image:adjara_female_mine_s_se_1797318015396.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_female_mine_s_se_1797318015396.jpg",
+      "githubPath": "src/assets/images/adjara_female_mine_s_se_1797318015396.jpg",
+      "size": 561823,
+      "hash": "42053c2c4b30a7b5"
+    },
+    {
       "id": "image:adjara_gate_closed_1797159413464.jpg",
       "category": "image",
       "url": "/src/assets/images/adjara_gate_closed_1797159413464.jpg",
@@ -679,6 +831,30 @@
       "githubPath": "src/assets/images/adjara_landscape_concept_1796535406730.jpg",
       "size": 1054070,
       "hash": "a0e4f22bf7fa026a"
+    },
+    {
+      "id": "image:adjara_male_mine_e_ne_1797318015889.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_male_mine_e_ne_1797318015889.jpg",
+      "githubPath": "src/assets/images/adjara_male_mine_e_ne_1797318015889.jpg",
+      "size": 507458,
+      "hash": "622cf875d85d4281"
+    },
+    {
+      "id": "image:adjara_male_mine_n_1797318014076.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_male_mine_n_1797318014076.jpg",
+      "githubPath": "src/assets/images/adjara_male_mine_n_1797318014076.jpg",
+      "size": 436714,
+      "hash": "772128598d1701ba"
+    },
+    {
+      "id": "image:adjara_male_mine_s_se_1797318014399.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_male_mine_s_se_1797318014399.jpg",
+      "githubPath": "src/assets/images/adjara_male_mine_s_se_1797318014399.jpg",
+      "size": 634926,
+      "hash": "c77a8a25c9bbbd5c"
     },
     {
       "id": "image:adjara_palisade_horiz_1797163066377.jpg",

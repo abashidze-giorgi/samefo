@@ -74,6 +74,8 @@ import type {
   ClientCommand,
   CouncilEvaluationResult,
   EntityInstance,
+  ExpeditionRecord,
+  ExpeditionSupplyBundle,
   GameParameters,
   GateOrientation,
   GlobalRegionId,
@@ -109,6 +111,7 @@ import {
   tileKey,
 } from './core/map/defaultTerrain.ts';
 import {
+  computeBridgeBuildTimeSec,
   computeBridgeStoneUpgradeCost,
   computeBridgeWidenCost,
   hasStoneBridgeTech,
@@ -318,6 +321,13 @@ export default function App() {
   const [isRaiding, setIsRaiding] = useState(false);
   const isRaidingRef = useRef(isRaiding);
   isRaidingRef.current = isRaiding;
+  const [activeExpeditions, setActiveExpeditions] = useState<ExpeditionRecord[]>([]);
+  const [syncedHomeUnitCounts, setSyncedHomeUnitCounts] = useState<Record<string, number>>({});
+  const [syncedHomeResources, setSyncedHomeResources] = useState<ExpeditionSupplyBundle>({
+    food: 0,
+    gold: 0,
+    coal: 0,
+  });
   const [raidAlert, setRaidAlert] = useState<{
     sectorId: string;
     attackerName: string;
@@ -1513,7 +1523,10 @@ export default function App() {
           if (msg.type === 'estate:signed_snapshot') {
             latestSignedEstateRef.current = msg.savedEstate;
             const snapSecId = msg.savedEstate.sectorId;
-            if (msg.requestId === 'auto_resign' && !isRaidingRef.current) {
+            if (
+              (msg.requestId === 'auto_resign' && !isRaidingRef.current) ||
+              msg.requestId === 'expedition_home_sync'
+            ) {
               saveGuardBlockedRef.current = false;
               setSaveGuardBlocked(false);
               setRecoveryModalState(null);
@@ -1523,7 +1536,9 @@ export default function App() {
                   sectorWatermarkRef.current.set(snapSecId, res.watermark);
                 }
               });
-              void saveEstateToFirestore(msg.savedEstate, { forceBackup: true }).catch(() => {});
+              void saveEstateToFirestore(msg.savedEstate, {
+                forceBackup: msg.requestId === 'auto_resign',
+              }).catch(() => {});
             } else {
               const wm = sectorWatermarkRef.current.get(snapSecId);
               const metrics = computeEstateMetrics(msg.savedEstate);
@@ -1543,11 +1558,21 @@ export default function App() {
             }
             return;
           }
+          if (msg.type === 'expeditions:sync') {
+            setActiveExpeditions(msg.expeditions ?? []);
+            if (msg.homeUnitCounts) {
+              setSyncedHomeUnitCounts(msg.homeUnitCounts);
+            }
+            if (msg.homeResources) {
+              setSyncedHomeResources(msg.homeResources);
+            }
+            return;
+          }
           if (msg.type === 'world:init' || msg.type === 'world:delta') {
             const incoming = msg.snapshot;
             const incomingParams = incoming.parameters;
             const resolvedParams = incomingParams
-              ? incomingParams.version >= 25 &&
+              ? incomingParams.version >= 27 &&
                 incomingParams.unitUpgradeConfig &&
                 incomingParams.buildings?.house &&
                 incomingParams.buildings?.market &&
@@ -1561,6 +1586,7 @@ export default function App() {
                 incomingParams.terrain?.river &&
                 incomingParams.terrain?.bridge &&
                 incomingParams.technologies?.tech_stone_bridges &&
+                incomingParams.bridgeConstruction &&
                 incomingParams.roadConstruction &&
                 incomingParams.mapGeneration
                 ? incomingParams
@@ -1835,6 +1861,32 @@ export default function App() {
   ]);
 
   const currentPlayer = user ? snapshot.players[user.uid] : undefined;
+
+  const isViewingHomeBase = Boolean(
+    user &&
+      !isRaiding &&
+      (!snapshot.estateOwnerUid || snapshot.estateOwnerUid === user.uid) &&
+      (!mySectorId || snapshot.sectorId === mySectorId),
+  );
+
+  const effectiveHomeUnitCounts = useMemo(() => {
+    if (!isViewingHomeBase || !user) return syncedHomeUnitCounts;
+    const counts: Record<string, number> = {};
+    for (const ent of Object.values(snapshot.entities)) {
+      if (ent.ownerUid !== user.uid || ent.entityType !== 'unit' || ent.hp <= 0) continue;
+      counts[ent.moduleId] = (counts[ent.moduleId] ?? 0) + 1;
+    }
+    return counts;
+  }, [isViewingHomeBase, user, snapshot.entities, syncedHomeUnitCounts]);
+
+  const effectiveHomeResources = useMemo<ExpeditionSupplyBundle>(() => {
+    if (!isViewingHomeBase || !currentPlayer) return syncedHomeResources;
+    return {
+      food: Math.max(0, Math.floor(currentPlayer.resources.food ?? 0)),
+      gold: Math.max(0, Math.floor(currentPlayer.resources.gold ?? 0)),
+      coal: Math.max(0, Math.floor(currentPlayer.resources.coal ?? 0)),
+    };
+  }, [isViewingHomeBase, currentPlayer, syncedHomeResources]);
 
   const selectedEntities = useMemo(() => {
     const list: EntityInstance[] = [];
@@ -2283,20 +2335,72 @@ export default function App() {
   const handleLaunchRaid = async (
     targetSector: GlobalSectorDef,
     raidForce: { moduleId: string; count: number }[],
+    supplies: ExpeditionSupplyBundle,
+    enterAfterDispatch = true,
   ) => {
+    if (!user) return;
+    const homeId = mySectorId || DEFAULT_SECTOR_ID;
+    const homeDef = getSectorById(homeId);
+    const homeCtx = resolveHierarchyContextForSector(homeId);
+    const homeRegionId = homeDef?.regionId ?? homeCtx.region.id ?? DEFAULT_REGION_ID;
+    setGlobalMapBusy(true);
+    try {
+      if (!isRaiding) {
+        await persistOwnEstate({ toCloud: true, notify: false });
+      }
+      const [targetEstate, homeEstate] = await Promise.all([
+        loadEstateFromFirestore(targetSector.id).catch(() =>
+          loadEstateFromBrowser(targetSector.id),
+        ),
+        loadBestSavedEstate(homeId).catch(() => loadEstateFromBrowser(homeId)),
+      ]);
+
+      if (enterAfterDispatch) {
+        setIsRaiding(true);
+        setActiveSectorId(targetSector.id);
+        restoredCameraSectorRef.current = null;
+        setMode('play');
+        setSelectedIds(new Set());
+        setPendingBuildModuleId(null);
+        setPendingRoadAction(null);
+        setPendingRallyBuildingId(null);
+        setPendingPatrolMode(false);
+      }
+
+      sendCommand({
+        type: 'estate:raid',
+        targetSectorId: targetSector.id,
+        targetRegionId: targetSector.regionId,
+        targetEstate: targetEstate ?? undefined,
+        homeSectorId: homeId,
+        homeRegionId,
+        homeEstate: homeEstate ?? undefined,
+        raidForce,
+        supplies,
+        enterAfterDispatch,
+      });
+
+      if (enterAfterDispatch) {
+        setScreen('world');
+      }
+      tacticalAudio.play('combat');
+    } finally {
+      setGlobalMapBusy(false);
+    }
+  };
+
+  const handleViewExpedition = async (exp: ExpeditionRecord) => {
     if (!user) return;
     setGlobalMapBusy(true);
     try {
       if (!isRaiding) {
         await persistOwnEstate({ toCloud: true, notify: false });
       }
-      // Pull target player's saved estate from Firestore (bounded by timeout) so raid happens on their real built base
-      const targetEstate = await loadEstateFromFirestore(targetSector.id).catch(
-        () => loadEstateFromBrowser(targetSector.id),
+      const targetEstate = await loadEstateFromFirestore(exp.targetSectorId).catch(
+        () => loadEstateFromBrowser(exp.targetSectorId),
       );
-
       setIsRaiding(true);
-      setActiveSectorId(targetSector.id);
+      setActiveSectorId(exp.targetSectorId);
       restoredCameraSectorRef.current = null;
       setMode('play');
       setSelectedIds(new Set());
@@ -2304,43 +2408,67 @@ export default function App() {
       setPendingRoadAction(null);
       setPendingRallyBuildingId(null);
       setPendingPatrolMode(false);
-
       sendCommand({
-        type: 'estate:raid',
-        targetSectorId: targetSector.id,
-        targetRegionId: targetSector.regionId,
+        type: 'estate:view_expedition',
+        expeditionId: exp.id,
         targetEstate: targetEstate ?? undefined,
-        raidForce,
       });
-
       setScreen('world');
-      tacticalAudio.play('combat');
+      tacticalAudio.play('click');
     } finally {
       setGlobalMapBusy(false);
     }
   };
 
-  const handleRetreatHome = async () => {
+  const handleSwitchToHomeView = async () => {
     if (!user) return;
     const homeId = mySectorId || DEFAULT_SECTOR_ID;
     const homeDef = getSectorById(homeId);
     const ctx = resolveHierarchyContextForSector(homeId);
-    restoredCameraSectorRef.current = null;
+    const secDef: GlobalSectorDef = homeDef ?? {
+      id: homeId,
+      regionId: ctx.region.id ?? DEFAULT_REGION_ID,
+      name: `${ctx.village.name} · ნაკვეთი #${ctx.slotIndex + 1}`,
+      x: ctx.village.x,
+      y: ctx.village.y,
+      defaultSeed: ctx.village.defaultSeed + ctx.slotIndex * 17,
+    };
+    await handleEnterMySector(secDef);
+  };
+
+  const handleRetreatExpedition = async (
+    expeditionId?: string,
+    returnToHomeView = true,
+  ) => {
+    if (!user) return;
+    const homeId = mySectorId || DEFAULT_SECTOR_ID;
+    const homeDef = getSectorById(homeId);
+    const ctx = resolveHierarchyContextForSector(homeId);
     const homeEstate = await loadBestSavedEstate(homeId).catch(() =>
       loadEstateFromBrowser(homeId),
     );
-    setIsRaiding(false);
-    setActiveSectorId(homeId);
-    setSelectedIds(new Set());
-    setPendingRoadAction(null);
-    setPendingPatrolMode(false);
+    if (returnToHomeView) {
+      restoredCameraSectorRef.current = null;
+      setIsRaiding(false);
+      setActiveSectorId(homeId);
+      setSelectedIds(new Set());
+      setPendingRoadAction(null);
+      setPendingPatrolMode(false);
+      setScreen('world');
+    }
     sendCommand({
       type: 'estate:retreat',
+      expeditionId,
       homeSectorId: homeId,
       homeRegionId: homeDef?.regionId ?? ctx.region.id ?? DEFAULT_REGION_ID,
       homeEstate: homeEstate ?? undefined,
+      returnToHomeView,
     });
     tacticalAudio.play('click');
+  };
+
+  const handleRetreatHome = async () => {
+    await handleRetreatExpedition(undefined, true);
   };
 
   const handleDefendHomeEstate = async () => {
@@ -2424,6 +2552,9 @@ export default function App() {
     setPendingBuildModuleId(null);
     setPendingRallyBuildingId(null);
     setIsRaiding(false);
+    setActiveExpeditions([]);
+    setSyncedHomeUnitCounts({});
+    setSyncedHomeResources({ food: 0, gold: 0, coal: 0 });
     setRaidAlert(null);
     setScreen('title');
   };
@@ -2791,6 +2922,7 @@ export default function App() {
         getTerrainAt: getT,
         existingBridges: snapshot.bridges ?? [],
         isBlockedByBuilding,
+        params: snapshot.parameters,
       });
 
       if (!plan.valid || !plan.preview) {
@@ -3678,6 +3810,10 @@ export default function App() {
           villageRegistries={villageRegistries}
           raidAlert={raidAlert}
           busy={globalMapBusy}
+          activeExpeditions={activeExpeditions}
+          homeUnitCounts={effectiveHomeUnitCounts}
+          homeResources={effectiveHomeResources}
+          unitDefinitions={snapshot.parameters.units}
           onRefreshSectors={() => void refreshGlobalSectors(true)}
           onOpenIdentityModal={handleOpenIdentityModal}
           onRandomStart={() => void handleRandomStart()}
@@ -3686,7 +3822,13 @@ export default function App() {
           }
           onClaimSector={(sec) => void handleClaimSector(sec)}
           onEnterMySector={(sec) => void handleEnterMySector(sec)}
-          onLaunchRaid={(sec, force) => void handleLaunchRaid(sec, force)}
+          onLaunchRaid={(sec, force, supplies, enterAfterDispatch) =>
+            void handleLaunchRaid(sec, force, supplies, enterAfterDispatch)
+          }
+          onViewExpedition={(exp) => void handleViewExpedition(exp)}
+          onRetreatExpedition={(expId) =>
+            void handleRetreatExpedition(expId, screen !== 'global_map')
+          }
           onReturnToActiveEstate={() => {
             setScreen('world');
             tacticalAudio.play('click');
@@ -3709,6 +3851,7 @@ export default function App() {
                 isRaiding={isRaiding}
                 gameMenuOpen={gameMenuOpen}
                 raidAlert={raidAlert}
+                activeExpeditions={activeExpeditions}
                 onOpenGlobalMap={() => {
                   setGameMenuOpen(false);
                   void handleOpenGlobalMap();
@@ -3718,6 +3861,9 @@ export default function App() {
                   tacticalAudio.play('click');
                 }}
                 onRetreatHome={() => void handleRetreatHome()}
+                onSwitchToHome={() => void handleSwitchToHomeView()}
+                onSelectExpedition={(exp) => void handleViewExpedition(exp)}
+                onRetreatExpedition={(expId) => void handleRetreatExpedition(expId, true)}
                 onDefendHomeEstate={() => void handleDefendHomeEstate()}
               />
               <IsometricMapCanvas
@@ -3802,7 +3948,7 @@ export default function App() {
               {/* Active Raid Context Banner */}
               {isRaiding && mode === 'play' && (
                 <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 bg-[#5C1A1B]/95 border border-[#EF4444]/70 px-4 py-1.5 rounded text-xs font-semibold text-[#FEE2E2] whitespace-nowrap z-10">
-                  ლაშქრობის რეჟიმი — {snapshot.estateOwnerName ?? activeSectorId}
+                  ლაშქრობის რეჟიმი — {snapshot.estateOwnerName ?? 'თავისუფალი სექტორი'}
                 </div>
               )}
 
@@ -3884,6 +4030,7 @@ export default function App() {
                     getTerrainAt: getT,
                     existingBridges: snapshot.bridges ?? [],
                     isBlockedByBuilding,
+                    params: snapshot.parameters,
                   });
                   const stoneUnlocked = hasStoneBridgeTech(currentPlayer.researchedTechs);
                   const affordable = plan.valid && canAfford(currentPlayer.resources, plan.cost);
@@ -3893,6 +4040,19 @@ export default function App() {
                     (bridgePlacement.material === 'wood' || stoneUnlocked);
                   const costItems = formatResourceCost(plan.cost, snapshot.parameters);
                   const costLabel = costItems.map((c) => `${c.amount} ${c.name}`).join(' · ');
+                  const estBuildSec = computeBridgeBuildTimeSec(
+                    plan.sectionCount,
+                    bridgePlacement.material,
+                    snapshot.parameters,
+                  );
+                  const estMins = Math.floor(estBuildSec / 60);
+                  const estRemSec = estBuildSec % 60;
+                  const estTimeLabel =
+                    estMins > 0
+                      ? estRemSec > 0
+                        ? `${estMins} წთ ${estRemSec} წმ`
+                        : `${estMins} წთ`
+                      : `${estRemSec} წმ`;
 
                   return (
                     <div className="pointer-events-auto absolute bottom-[174px] sm:bottom-[184px] left-1/2 -translate-x-1/2 z-30 w-[min(94vw,540px)] bg-[#1F1A14]/96 border border-[#4ADE80]/75 rounded shadow-2xl px-3.5 py-2.5 text-[#F2E9D8]">
@@ -3903,7 +4063,7 @@ export default function App() {
                             {bridgePlacement.material === 'stone'
                               ? 'ქვის თაღოვანი ხიდი'
                               : 'ხის ვიწრო ხიდი'}{' '}
-                            · <span className="font-numeric tabular-nums text-[#D9F99D]">{plan.sectionCount} სექცია</span>
+                            · <span className="font-numeric tabular-nums text-[#D9F99D]">{plan.sectionCount} სექცია · ~{estTimeLabel}</span>
                           </span>
                         </div>
 
@@ -4508,19 +4668,40 @@ export default function App() {
                   const stoneUnlocked = hasStoneBridgeTech(currentPlayer.researchedTechs);
                   const widenCost =
                     bridge.widthTier < 3
-                      ? computeBridgeWidenCost(bridge.sectionCount, bridge.material)
+                      ? computeBridgeWidenCost(
+                          bridge.sectionCount,
+                          bridge.material,
+                          snapshot.parameters,
+                        )
                       : null;
                   const canAffordWiden = widenCost
                     ? canAfford(currentPlayer.resources, widenCost)
                     : false;
                   const stoneCost =
                     bridge.material === 'wood'
-                      ? computeBridgeStoneUpgradeCost(bridge.sectionCount, bridge.widthTier)
+                      ? computeBridgeStoneUpgradeCost(
+                          bridge.sectionCount,
+                          bridge.widthTier,
+                          snapshot.parameters,
+                        )
                       : null;
                   const canAffordStone = stoneCost
                     ? canAfford(currentPlayer.resources, stoneCost)
                     : false;
                   const isConfirmingDemolish = confirmDemolishBridgeId === bridge.id;
+                  const bridgeDurSec = computeBridgeBuildTimeSec(
+                    bridge.sectionCount,
+                    bridge.material,
+                    snapshot.parameters,
+                  );
+                  const bridgeDurMins = Math.floor(bridgeDurSec / 60);
+                  const bridgeDurRem = bridgeDurSec % 60;
+                  const bridgeDurLabel =
+                    bridgeDurMins > 0
+                      ? bridgeDurRem > 0
+                        ? `${bridgeDurMins} წთ ${bridgeDurRem} წმ`
+                        : `${bridgeDurMins} წთ`
+                      : `${bridgeDurRem} წმ`;
 
                   return (
                     <div className="pointer-events-auto absolute bottom-[174px] sm:bottom-[184px] left-1/2 -translate-x-1/2 z-30 w-[min(94vw,560px)] bg-[#1F1A14]/96 border border-[#C89B3C]/80 rounded shadow-2xl px-3.5 py-2.5 text-[#F2E9D8]">
@@ -4608,6 +4789,71 @@ export default function App() {
                             </button>
                           </div>
                         </div>
+                      ) : bridge.widening ? (
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex-1 min-w-[180px]">
+                            <div className="flex justify-between text-[11px] text-[#86EFAC] font-semibold mb-1 font-numeric tabular-nums">
+                              <span>
+                                გაფართოება ({bridge.widthTier}→{bridge.widening.targetWidthTier} ზოლი)
+                              </span>
+                              <span>{Math.round(bridge.widening.buildProgress * 100)}%</span>
+                            </div>
+                            <div className="w-full h-2 bg-[#14100C] border border-[#6B4A27] overflow-hidden">
+                              <div
+                                className="h-full bg-[#4ADE80] transition-all"
+                                style={{
+                                  width: `${Math.max(4, Math.round(bridge.widening.buildProgress * 100))}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const workers = Object.values(snapshot.entities)
+                                  .filter(
+                                    (e) =>
+                                      e.ownerUid === user.uid &&
+                                      e.entityType === 'unit' &&
+                                      e.hp > 0 &&
+                                      snapshot.parameters.units[e.moduleId]?.canBuild,
+                                  )
+                                  .sort(
+                                    (a, b) =>
+                                      Math.hypot(a.x - bridge.bankA.x, a.y - bridge.bankA.y) -
+                                      Math.hypot(b.x - bridge.bankA.x, b.y - bridge.bankA.y),
+                                  );
+                                if (workers.length === 0) {
+                                  showToast('გლეხი ვერ მოიძებნა.', 'error');
+                                  return;
+                                }
+                                sendCommand({
+                                  type: 'command:assign_bridge_builder',
+                                  bridgeId: bridge.id,
+                                  workerIds: [workers[0].id],
+                                });
+                                tacticalAudio.play('build');
+                              }}
+                              className="px-2.5 py-1.5 rounded text-xs font-semibold bg-[#7A5730] hover:bg-[#91693B] border border-[#C89B3C] text-white cursor-pointer whitespace-nowrap"
+                            >
+                              გლეხის გაგზავნა
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sendCommand({
+                                  type: 'command:cancel_bridge_widen',
+                                  bridgeId: bridge.id,
+                                });
+                                tacticalAudio.play('click');
+                              }}
+                              className="px-2.5 py-1.5 rounded text-xs font-semibold bg-[#5C1A1B] hover:bg-[#7A2324] border border-[#EF4444]/70 text-[#FEE2E2] cursor-pointer whitespace-nowrap"
+                            >
+                              გაუქმება
+                            </button>
+                          </div>
+                        </div>
                       ) : (
                         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2">
@@ -4616,6 +4862,7 @@ export default function App() {
                               <button
                                 type="button"
                                 disabled={!canAffordWiden}
+                                title={`ხანგრძლივობა: ~${bridgeDurLabel}`}
                                 onClick={() => {
                                   sendCommand({
                                     type: 'command:upgrade_bridge',
@@ -4635,7 +4882,7 @@ export default function App() {
                                   გაფართოება ({bridge.widthTier}→{bridge.widthTier + 1} ზოლი)
                                 </span>
                                 <span className="text-[11px] font-numeric tabular-nums opacity-90">
-                                  ({formatResourceCost(widenCost, snapshot.parameters).map((c) => `${c.amount} ${c.name}`).join(' · ')})
+                                  ({formatResourceCost(widenCost, snapshot.parameters).map((c) => `${c.amount} ${c.name}`).join(' · ')} · ~{bridgeDurLabel})
                                 </span>
                               </button>
                             ) : (

@@ -2714,7 +2714,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                               label="დრო უჯრაზე (წმ)"
                               value={bc.buildTimePerTileSec}
                               min={0.5}
-                              max={120}
+                              max={600}
                               step={0.5}
                               onChange={(v) =>
                                 updateDraft((d) => {
@@ -2770,7 +2770,7 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                                 label={draft.resources[rid].name}
                                 value={bc.costPerTile[rid] ?? 0}
                                 min={0}
-                                max={5000}
+                                max={10000}
                                 onChange={(v) =>
                                   updateDraft((d) => {
                                     const bcMap =
@@ -4226,8 +4226,8 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                       <NumberField
                         label="სიჩქარე (უჯრა/წმ)"
                         value={selectedUnit.baseSpeed}
-                        step={0.1}
-                        min={0.3}
+                        step={0.05}
+                        min={0.1}
                         max={12}
                         onChange={(v) =>
                           updateDraft((d) => {

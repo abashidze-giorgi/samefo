@@ -757,6 +757,7 @@ export const IsometricMapCanvas: React.FC<IsometricMapCanvasProps> = ({
                 getTerrainAt: getT,
                 existingBridges: snapshot.bridges ?? [],
                 isBlockedByBuilding,
+                params: snapshot.parameters,
               });
             }
 

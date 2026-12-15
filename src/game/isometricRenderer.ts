@@ -2932,7 +2932,12 @@ function drawGeorgianUnit(
     ent.dropoffTargetId != null ||
     (ent.stance === 'patrol' && ent.patrolRoute != null);
 
-  const phase = nowSec * 8.5 + hashUnitPhase(ent.id) * Math.PI * 2;
+  const unitParam = params.units[ent.moduleId];
+  const walkTempoScale =
+    unitParam && unitParam.branch !== 'civilian' ? 0.5 : 1;
+
+  const phase =
+    nowSec * (8.5 * walkTempoScale) + hashUnitPhase(ent.id) * Math.PI * 2;
   const bob = isMoving ? Math.abs(Math.sin(phase)) * 1.4 * z : 0;
   const workSwing = isWorking ? Math.sin(nowSec * 10 + hashUnitPhase(ent.id) * 12) * 0.045 : 0;
 
@@ -3141,7 +3146,7 @@ function drawGeorgianUnit(
     motion.lastRenderMs = nowMs;
     if (hasSpriteFrames) {
       if (unitState === 'walk' && isPhysicallyMoving) {
-        const walkFps = sprite.frameCount >= 8 ? 9.6 : 5.4;
+        const walkFps = (sprite.frameCount >= 8 ? 9.6 : 5.4) * walkTempoScale;
         motion.walkPhaseFrames = (motion.walkPhaseFrames + dtRenderSec * walkFps) % 10000;
       } else if (unitState === 'work' && isWorking) {
         const workFps = 7.5;

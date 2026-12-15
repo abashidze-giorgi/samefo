@@ -903,6 +903,7 @@ function drawBridgeProgressOverlay(
   center: Vec2,
   progress: number,
   z: number,
+  labelPrefix = 'მშენებლობა',
 ) {
   const barW = Math.max(46, 58 * z);
   const barH = Math.max(6, 7 * z);
@@ -924,7 +925,7 @@ function drawBridgeProgressOverlay(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'bottom';
   ctx.fillStyle = '#FFF7DF';
-  ctx.fillText(`მშენებლობა ${pct}%`, center.x, y - 4);
+  ctx.fillText(`${labelPrefix} ${pct}%`, center.x, y - 4);
   ctx.restore();
 }
 
@@ -1008,7 +1009,15 @@ export function renderMapBridges(
     }
 
     if (!bridge.completed) {
-      drawBridgeProgressOverlay(ctx, { x: center.sx, y: center.sy }, bridge.buildProgress, z);
+      drawBridgeProgressOverlay(ctx, { x: center.sx, y: center.sy }, bridge.buildProgress, z, 'მშენებლობა');
+    } else if (bridge.widening) {
+      drawBridgeProgressOverlay(
+        ctx,
+        { x: center.sx, y: center.sy },
+        bridge.widening.buildProgress,
+        z,
+        'გაფართოება',
+      );
     }
     ctx.restore();
   }

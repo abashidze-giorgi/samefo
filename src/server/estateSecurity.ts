@@ -869,6 +869,30 @@ export function sanitizeRecoveredOwnerEstate(
           widthTier: Math.max(1, Math.min(3, Math.round(Number(b.widthTier ?? 1) || 1))) as 1 | 2 | 3,
           material: b.material === 'stone' ? ('stone' as const) : ('wood' as const),
           buildProgress: b.completed ? 1 : Math.max(0, Math.min(1, round2(b.buildProgress, 0))),
+          ...(b.widening &&
+          typeof b.widening === 'object' &&
+          Array.isArray(b.widening.deckTiles) &&
+          b.widening.deckTiles.length > 0
+            ? {
+                widening: {
+                  targetWidthTier: Math.max(
+                    2,
+                    Math.min(3, Math.round(Number(b.widening.targetWidthTier ?? 2) || 2)),
+                  ) as 1 | 2 | 3,
+                  buildProgress: Math.max(
+                    0,
+                    Math.min(0.999, round2(b.widening.buildProgress, 0)),
+                  ),
+                  deckTiles: b.widening.deckTiles.slice(0, 200),
+                  portalTilesA: Array.isArray(b.widening.portalTilesA)
+                    ? b.widening.portalTilesA.slice(0, 20)
+                    : b.portalTilesA,
+                  portalTilesB: Array.isArray(b.widening.portalTilesB)
+                    ? b.widening.portalTilesB.slice(0, 20)
+                    : b.portalTilesB,
+                },
+              }
+            : {}),
         }))
     : [];
 

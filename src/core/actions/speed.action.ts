@@ -90,7 +90,7 @@ export const terrainSpeedModifierCalculator: CalculatorModule<
         ? (getRoadBuildConfig(ctx.params, ctx.terrain).speedBonusPercent ?? 0)
         : (terrain?.speedModifierPercent ?? 0);
     const delta = (current * pct) / 100;
-    const next = Math.max(0.35, current + delta);
+    const next = Math.max(0.15, current + delta);
     return {
       value: next,
       delta: next - current,

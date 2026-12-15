@@ -4,10 +4,15 @@ import type {
   BridgeOrientation,
   BridgeStructure,
   BridgeWidthTier,
+  GameParameters,
   ResourceBundle,
   TerrainType,
 } from '../types.ts';
-import { createEmptyResources } from '../parameters.ts';
+import {
+  createEmptyResources,
+  DEFAULT_BRIDGE_CONSTRUCTION,
+  getBridgeTierConfig,
+} from '../parameters.ts';
 import { isRiverTerrain, isRoadTerrain, tileKey } from './defaultTerrain.ts';
 
 export const STONE_BRIDGE_TECH_ID = 'tech_stone_bridges';
@@ -71,14 +76,18 @@ export function computeBridgeBuildCost(
   sectionCount: number,
   material: BridgeMaterial,
   widthTier: BridgeWidthTier = 1,
+  params?: Pick<GameParameters, 'bridgeConstruction'>,
 ): ResourceBundle {
   const secs = Math.max(MIN_BRIDGE_SECTIONS, Math.round(sectionCount));
+  const tierCfg = params
+    ? getBridgeTierConfig(params, material)
+    : DEFAULT_BRIDGE_CONSTRUCTION[material];
   const c = createEmptyResources();
-  if (material === 'stone') {
-    c.wood = 15 * secs * widthTier;
-    c.stone = 55 * secs * widthTier;
-  } else {
-    c.wood = 35 * secs * widthTier;
+  for (const [rid, amt] of Object.entries(tierCfg.costPerTile)) {
+    const val = Math.max(0, Math.round(amt ?? 0));
+    if (val > 0) {
+      c[rid as keyof ResourceBundle] = val * secs * widthTier;
+    }
   }
   return c;
 }
@@ -86,47 +95,45 @@ export function computeBridgeBuildCost(
 export function computeBridgeWidenCost(
   sectionCount: number,
   material: BridgeMaterial,
+  params?: Pick<GameParameters, 'bridgeConstruction'>,
 ): ResourceBundle {
-  const secs = Math.max(MIN_BRIDGE_SECTIONS, Math.round(sectionCount));
-  const c = createEmptyResources();
-  if (material === 'stone') {
-    c.wood = 15 * secs;
-    c.stone = 55 * secs;
-  } else {
-    c.wood = 35 * secs;
-  }
-  return c;
+  return computeBridgeBuildCost(sectionCount, material, 1, params);
 }
 
 export function computeBridgeStoneUpgradeCost(
   sectionCount: number,
   widthTier: BridgeWidthTier,
+  params?: Pick<GameParameters, 'bridgeConstruction'>,
 ): ResourceBundle {
-  const secs = Math.max(MIN_BRIDGE_SECTIONS, Math.round(sectionCount));
-  const c = createEmptyResources();
-  c.wood = 15 * secs * widthTier;
-  c.stone = 55 * secs * widthTier;
-  return c;
+  return computeBridgeBuildCost(sectionCount, 'stone', widthTier, params);
 }
 
 export function computeBridgeMaxHp(
   sectionCount: number,
   material: BridgeMaterial,
   widthTier: BridgeWidthTier,
+  params?: Pick<GameParameters, 'bridgeConstruction'>,
 ): number {
   const secs = Math.max(MIN_BRIDGE_SECTIONS, Math.round(sectionCount));
-  if (material === 'stone') {
-    return Math.round(1400 * secs * (1 + (widthTier - 1) * 0.4));
-  }
-  return Math.round(400 * secs * (1 + (widthTier - 1) * 0.35));
+  const tierCfg = params
+    ? getBridgeTierConfig(params, material)
+    : DEFAULT_BRIDGE_CONSTRUCTION[material];
+  const hpPerTile = tierCfg.hpPerTile || (material === 'stone' ? 1400 : 400);
+  const widthFactor = material === 'stone' ? 0.4 : 0.35;
+  return Math.round(hpPerTile * secs * (1 + (widthTier - 1) * widthFactor));
 }
 
 export function computeBridgeBuildTimeSec(
   sectionCount: number,
   material: BridgeMaterial,
+  params?: Pick<GameParameters, 'bridgeConstruction'>,
 ): number {
   const secs = Math.max(MIN_BRIDGE_SECTIONS, Math.round(sectionCount));
-  return Math.round((material === 'stone' ? 5.5 : 3.5) * secs);
+  const tierCfg = params
+    ? getBridgeTierConfig(params, material)
+    : DEFAULT_BRIDGE_CONSTRUCTION[material];
+  const perTile = tierCfg.buildTimePerTileSec || (material === 'stone' ? 105 : 75);
+  return Math.round(perTile * secs);
 }
 
 /** Lane offsets around the primary centerline for 1, 2, or 3 parallel bridge lanes */
@@ -217,6 +224,7 @@ export function planBridgeBlueprint(opts: {
   getTerrainAt: (gx: number, gy: number) => TerrainType;
   existingBridges: BridgeStructure[];
   isBlockedByBuilding?: (gx: number, gy: number) => boolean;
+  params?: Pick<GameParameters, 'bridgeConstruction'>;
 }): BridgeBlueprintResult {
   const {
     bankAX,
@@ -230,9 +238,10 @@ export function planBridgeBlueprint(opts: {
     getTerrainAt,
     existingBridges,
     isBlockedByBuilding,
+    params,
   } = opts;
 
-  const emptyCost = computeBridgeBuildCost(MIN_BRIDGE_SECTIONS, material, 1);
+  const emptyCost = computeBridgeBuildCost(MIN_BRIDGE_SECTIONS, material, 1, params);
 
   if (bankAX < 1 || bankAY < 1 || bankAX >= mapW - 1 || bankAY >= mapH - 1) {
     return {
@@ -366,7 +375,7 @@ export function planBridgeBlueprint(opts: {
     MIN_BRIDGE_SECTIONS,
     waterTiles.length > 0 ? waterTiles.length : Math.min(4, Math.max(2, Math.round(rawLen))),
   );
-  const cost = computeBridgeBuildCost(sectionCount, material, 1);
+  const cost = computeBridgeBuildCost(sectionCount, material, 1, params);
 
   const previewSections = foundBankB
     ? waterTiles.length
@@ -400,8 +409,8 @@ export function planBridgeBlueprint(opts: {
     material,
     completed: false,
     buildProgress: 0,
-    hp: computeBridgeMaxHp(previewSections, material, 1),
-    maxHp: computeBridgeMaxHp(previewSections, material, 1),
+    hp: computeBridgeMaxHp(previewSections, material, 1, params),
+    maxHp: computeBridgeMaxHp(previewSections, material, 1, params),
     deckTiles: geom.deckTiles,
     portalTilesA: geom.portalTilesA,
     portalTilesB: geom.portalTilesB,
@@ -459,7 +468,7 @@ export function planBridgeBlueprint(opts: {
   return {
     valid: true,
     reason: null,
-    cost: computeBridgeBuildCost(waterTiles.length, material, 1),
+    cost: computeBridgeBuildCost(waterTiles.length, material, 1, params),
     sectionCount: waterTiles.length,
     preview,
   };

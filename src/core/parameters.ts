@@ -241,16 +241,16 @@ export const DEFAULT_ROAD_CONSTRUCTION: Record<RoadTerrainType, RoadBuildTierCon
 
 export const DEFAULT_BRIDGE_CONSTRUCTION: Record<BridgeMaterial, BridgeTierConfig> = {
   wood: {
-    costPerTile: { food: 0, wood: 35, stone: 0, iron: 0, gold: 0, coal: 0 },
-    buildTimePerTileSec: 3.5,
+    costPerTile: { food: 0, wood: 350, stone: 0, iron: 0, gold: 0, coal: 0 },
+    buildTimePerTileSec: 75,
     speedBonusPercent: 15,
     hpPerTile: 400,
     blocksHeavyArtillery: true,
     prerequisites: [{ kind: 'building', buildingId: 'samamasakhliso', minLevel: 1 }],
   },
   stone: {
-    costPerTile: { food: 0, wood: 15, stone: 55, iron: 0, gold: 0, coal: 0 },
-    buildTimePerTileSec: 5.5,
+    costPerTile: { food: 0, wood: 150, stone: 550, iron: 0, gold: 0, coal: 0 },
+    buildTimePerTileSec: 105,
     speedBonusPercent: 45,
     hpPerTile: 1400,
     blocksHeavyArtillery: false,
@@ -1842,6 +1842,8 @@ export function sanitizeParameters(
   const isLegacyPreV23 = incomingVersion < 23;
   const isLegacyPreV24 = incomingVersion < 24;
   const isLegacyPreV25 = incomingVersion < 25;
+  const isLegacyPreV26 = incomingVersion < 26;
+  const isLegacyPreV27 = incomingVersion < 27;
   const legacyDim128 =
     isLegacyPreV17 &&
     candidate.general?.mapWidth === 128 &&
@@ -2132,7 +2134,8 @@ export function sanitizeParameters(
   }
 
   for (const mat of ['wood', 'stone'] as const) {
-    const incomingBridge = isLegacyPreV20 ? undefined : candidate.bridgeConstruction?.[mat];
+    const incomingBridge =
+      isLegacyPreV20 || isLegacyPreV27 ? undefined : candidate.bridgeConstruction?.[mat];
     const fbBridge = base.bridgeConstruction?.[mat] ?? DEFAULT_BRIDGE_CONSTRUCTION[mat];
     const sanitizedCost = createEmptyResources();
     for (const rid of RESOURCE_IDS) {
@@ -2148,7 +2151,7 @@ export function sanitizeParameters(
       buildTimePerTileSec: clampNumber(
         incomingBridge?.buildTimePerTileSec,
         0.5,
-        120,
+        600,
         fbBridge.buildTimePerTileSec,
       ),
       speedBonusPercent: clampNumber(
@@ -2521,6 +2524,19 @@ export function sanitizeParameters(
           upgradeLevels: [...(base.buildings[bKey].upgradeLevels ?? [])],
         };
       }
+      if (
+        isLegacyPreV27 &&
+        (bKey === 'palisade' ||
+          bKey === 'stone_wall' ||
+          bKey === 'wood_gate' ||
+          bKey === 'gate' ||
+          bKey === 'watchtower')
+      ) {
+        merged.buildings[bKey].maxHp = base.buildings[bKey].maxHp;
+        if (bKey === 'stone_wall') {
+          merged.buildings[bKey].description = base.buildings[bKey].description;
+        }
+      }
       if (bKey === 'market') {
         // Market is strictly a resource-exchange building: no levels, no passive gold, no worker drop-off
         merged.buildings[bKey].maxLevel = 1;
@@ -2593,11 +2609,25 @@ export function sanitizeParameters(
           incomingU.projectileArcHeight !== undefined
             ? clampNumber(incomingU.projectileArcHeight, 0.05, 4, base.units[uKey].projectileArcHeight ?? 1.2)
             : base.units[uKey].projectileArcHeight,
+        baseSpeed: clampNumber(
+          incomingU.baseSpeed,
+          0.1,
+          12,
+          base.units[uKey].baseSpeed,
+        ),
         cost: {
           ...base.units[uKey].cost,
           ...(incomingU.cost ?? {}),
         },
       };
+      if (isLegacyPreV26 && base.units[uKey].branch !== 'civilian') {
+        merged.units[uKey].baseSpeed = clampNumber(
+          Math.round((merged.units[uKey].baseSpeed / 2) * 1000) / 1000,
+          0.1,
+          12,
+          base.units[uKey].baseSpeed,
+        );
+      }
       if (isLegacyPreV24 && (uKey === 'archer' || uKey === 'crossbowman' || uKey === 'kipchak_horse_archer')) {
         merged.units[uKey].description = base.units[uKey].description;
       }
