@@ -35,6 +35,7 @@ import {
   createEmptyResources,
   createStartingResources,
   getBridgeTierConfig,
+  getBuildingEffectiveHealing,
   getBuildingFootprint,
   getBuildingLevelEffectTotal,
   getBuildingMaxLevel,
@@ -343,6 +344,33 @@ export class WorldSimulationEngine {
       gold: Math.max(0, Math.floor(res?.gold ?? 0)),
       coal: Math.max(0, Math.floor(res?.coal ?? 0)),
     };
+  }
+
+  public deductPlayerSupplies(
+    uid: string,
+    supplies: Partial<ExpeditionSupplyBundle>,
+  ): ExpeditionSupplyBundle {
+    const player = this.players[uid];
+    if (!player) return { food: 0, gold: 0, coal: 0 };
+    const takeFood = Math.min(
+      Math.max(0, Math.floor(player.resources.food ?? 0)),
+      Math.max(0, Math.floor(Number(supplies.food ?? 0) || 0)),
+    );
+    const takeGold = Math.min(
+      Math.max(0, Math.floor(player.resources.gold ?? 0)),
+      Math.max(0, Math.floor(Number(supplies.gold ?? 0) || 0)),
+    );
+    const takeCoal = Math.min(
+      Math.max(0, Math.floor(player.resources.coal ?? 0)),
+      Math.max(0, Math.floor(Number(supplies.coal ?? 0) || 0)),
+    );
+    player.resources = {
+      ...player.resources,
+      food: Math.max(0, (player.resources.food ?? 0) - takeFood),
+      gold: Math.max(0, (player.resources.gold ?? 0) - takeGold),
+      coal: Math.max(0, (player.resources.coal ?? 0) - takeCoal),
+    };
+    return { food: takeFood, gold: takeGold, coal: takeCoal };
   }
 
   public getExpeditionLiveStats(
@@ -971,10 +999,11 @@ export class WorldSimulationEngine {
       allianceId?: string | null;
       allianceName?: string | null;
       allianceKingdomName?: string | null;
+      claimEstate?: boolean;
     },
   ): { player: PlayerState; isNew: boolean } {
     const isAdmin = this.isAdminCredentials(email, emailVerified);
-    if (!this.estateOwnerUid) {
+    if (identity?.claimEstate !== false && !this.estateOwnerUid) {
       this.estateOwnerUid = uid;
       this.estateOwnerName = displayName || 'ფეოდალი';
     }
@@ -1155,6 +1184,7 @@ export class WorldSimulationEngine {
     email: string;
     emailVerified: boolean;
     units: ExpeditionUnitSnapshot[];
+    supplies?: Partial<ExpeditionSupplyBundle>;
     researchedTechs?: string[];
     unitUpgrades?: UnitStatUpgradesMap;
     color?: string;
@@ -1166,6 +1196,7 @@ export class WorldSimulationEngine {
       email,
       emailVerified,
       units,
+      supplies,
       researchedTechs,
       unitUpgrades,
       color,
@@ -1180,6 +1211,9 @@ export class WorldSimulationEngine {
       this.sectorId,
     );
     const hCtx = resolveHierarchyContextForSector(this.sectorId);
+    const addFood = Math.max(0, Math.floor(Number(supplies?.food ?? 0) || 0));
+    const addGold = Math.max(0, Math.floor(Number(supplies?.gold ?? 0) || 0));
+    const addCoal = Math.max(0, Math.floor(Number(supplies?.coal ?? 0) || 0));
 
     const existing = this.players[attackerUid];
     if (existing) {
@@ -1188,10 +1222,22 @@ export class WorldSimulationEngine {
       existing.isAdmin = isAdmin;
       existing.spawnX = entry.x;
       existing.spawnY = entry.y;
+      existing.resources = {
+        ...existing.resources,
+        food: (existing.resources?.food ?? 0) + addFood,
+        gold: (existing.resources?.gold ?? 0) + addGold,
+        coal: (existing.resources?.coal ?? 0) + addCoal,
+      };
+      if (addFood > 0) existing.isStarving = false;
+      if (addGold > 0) existing.isBankrupt = false;
       if (color) existing.color = color;
       if (researchedTechs) existing.researchedTechs = [...researchedTechs];
       if (unitUpgrades) existing.unitUpgrades = JSON.parse(JSON.stringify(unitUpgrades));
     } else {
+      const initResources = createEmptyResources();
+      initResources.food = addFood;
+      initResources.gold = addGold;
+      initResources.coal = addCoal;
       this.players[attackerUid] = {
         uid: attackerUid,
         displayName: attackerName || 'ლაშქარი',
@@ -1199,7 +1245,7 @@ export class WorldSimulationEngine {
         regionalStyle: normalizePrincipalityId(hCtx.village.styleId || this.regionId),
         isAdmin,
         connected: true,
-        resources: createEmptyResources(),
+        resources: initResources,
         marketRates: createDefaultMarketRates(),
         researchedTechs: researchedTechs ? [...researchedTechs] : [],
         unitUpgrades: unitUpgrades ? JSON.parse(JSON.stringify(unitUpgrades)) : {},
@@ -1288,6 +1334,9 @@ export class WorldSimulationEngine {
       );
       if (!remainingOwnForeignUnits && this.players[attackerUid]) {
         this.players[attackerUid].connected = false;
+        this.players[attackerUid].resources = createEmptyResources();
+        this.players[attackerUid].isStarving = false;
+        this.players[attackerUid].isBankrupt = false;
       }
     }
 
@@ -6191,6 +6240,34 @@ export class WorldSimulationEngine {
                 isShooterMoving: false,
                 towerBaseDamage: rawDamage,
               });
+            }
+          }
+        }
+      }
+
+      // 1e-bis. Passive Healing Aura (Monastery — own units by default; allies only if enabled by future tech/upgrade)
+      if (bParams && (bParams.healHpPerSec ?? 0) > 0 && ent.hp > 0) {
+        const healCfg = getBuildingEffectiveHealing(
+          bParams,
+          ent.level || 1,
+          ownerTechs,
+          this.parameters,
+        );
+        if (healCfg.healHpPerSec > 0 && healCfg.healRadius > 0) {
+          for (const u of allEntities) {
+            if (u.entityType !== 'unit' || u.hp <= 0 || u.hp >= u.maxHp) continue;
+            const isOwnUnit = u.ownerUid === ent.ownerUid;
+            const isHealableAlly =
+              !isOwnUnit &&
+              healCfg.healAllies &&
+              resolveDiplomaticRelation(u, ent.ownerUid, this.players) === 'ally';
+            if (!isOwnUnit && !isHealableAlly) continue;
+            if (Math.hypot(u.x - ent.x, u.y - ent.y) <= healCfg.healRadius) {
+              const nextHp = Math.min(u.maxHp, u.hp + healCfg.healHpPerSec * dt);
+              if (nextHp > u.hp) {
+                u.hp = nextHp;
+                u.healedAtTick = this.tick;
+              }
             }
           }
         }

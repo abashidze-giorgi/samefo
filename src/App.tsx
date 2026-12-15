@@ -1572,10 +1572,11 @@ export default function App() {
             const incoming = msg.snapshot;
             const incomingParams = incoming.parameters;
             const resolvedParams = incomingParams
-              ? incomingParams.version >= 27 &&
+              ? incomingParams.version >= 28 &&
                 incomingParams.unitUpgradeConfig &&
                 incomingParams.buildings?.house &&
                 incomingParams.buildings?.market &&
+                incomingParams.buildings?.monastery &&
                 incomingParams.buildings?.artillery_foundry &&
                 incomingParams.buildings?.palisade &&
                 incomingParams.buildings?.stone_wall &&

@@ -238,6 +238,7 @@ const BUILDING_DEFAULT_SPECS: Record<string, Omit<BuildingSpriteSpec, 'url'>> = 
     groundAnchorY: 0.86,
   },
   academy: { flagAnchorX: 0.5, flagAnchorY: 0.08, groundAnchorY: 0.88 },
+  monastery: { flagAnchorX: 0.69, flagAnchorY: 0.11, groundAnchorY: 0.88 },
   artillery_foundry: {
     flagAnchorX: 0.56,
     flagAnchorY: 0.11,

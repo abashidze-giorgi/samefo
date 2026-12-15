@@ -10,12 +10,14 @@ import {
   WorldSnapshot,
 } from '../core/types.ts';
 import {
+  getBuildingEffectiveHealing,
   getBuildingFootprint,
   getBuildingWallBounds,
   getDiplomaticColor,
   getEntityFootprintCells,
   getGateEntranceRoadCells,
   getUnitEffectiveRange,
+  getUnitEffectiveReloadSec,
   getUnitMinAttackRange,
   hasTightBuildingWallBounds,
   resolveDiplomaticRelation,
@@ -627,6 +629,33 @@ export function renderIsometricWorld(
         ctx.drawImage(previewSprite.canvas, drawLeft, drawTop, drawW, drawH);
         ctx.restore();
       }
+      if (previewBParams && (previewBParams.healHpPerSec ?? 0) > 0) {
+        const previewTechs = snapshot.players[currentUid ?? '']?.researchedTechs ?? [];
+        const healCfg = getBuildingEffectiveHealing(previewBParams, 1, previewTechs, params);
+        if (healCfg.healRadius > 0) {
+          const halfW = (ISO_TILE_W * z) / 2;
+          const halfH = (ISO_TILE_H * z) / 2;
+          const auraCenter = gridToScreen(previewGx, previewGy, camera, width, height);
+          ctx.save();
+          ctx.fillStyle = 'rgba(34, 197, 94, 0.09)';
+          ctx.strokeStyle = 'rgba(74, 222, 128, 0.72)';
+          ctx.lineWidth = Math.max(1.2, 1.6 * z);
+          ctx.setLineDash([6 * z, 4 * z]);
+          ctx.beginPath();
+          ctx.ellipse(
+            auraCenter.sx,
+            auraCenter.sy,
+            healCfg.healRadius * Math.SQRT2 * halfW,
+            healCfg.healRadius * Math.SQRT2 * halfH,
+            0,
+            0,
+            Math.PI * 2,
+          );
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
     }
   }
 
@@ -1011,6 +1040,7 @@ export function renderIsometricWorld(
           nowSec,
           renderedBuildingEntities,
           Boolean(item.isFogMemory),
+          snapshot.players[ent.ownerUid]?.researchedTechs,
         );
       } else {
         const unitTerrain = getEffectiveTerrainFromGrid(
@@ -2325,6 +2355,7 @@ function drawAdjarianBuilding(
   nowSec: number,
   allEntities: EntityInstance[],
   isFogMemory = false,
+  ownerResearchedTechs?: string[],
 ): void {
   const bParams = params.buildings[ent.moduleId];
   const { w: fw, h: fh } = getBuildingFootprint(bParams, ent.orientation);
@@ -2389,6 +2420,37 @@ function drawAdjarianBuilding(
         dipColor,
         2.6,
       );
+    }
+    if (!isFogMemory && ent.completed && bParams && (bParams.healHpPerSec ?? 0) > 0) {
+      const bOwnerTechs = ownerResearchedTechs ?? [];
+      const healCfg = getBuildingEffectiveHealing(
+        bParams,
+        ent.level || 1,
+        bOwnerTechs,
+        params,
+      );
+      if (healCfg.healRadius > 0) {
+        const halfW = (ISO_TILE_W * z) / 2;
+        const halfH = (ISO_TILE_H * z) / 2;
+        ctx.save();
+        ctx.fillStyle = 'rgba(34, 197, 94, 0.08)';
+        ctx.strokeStyle = 'rgba(74, 222, 128, 0.74)';
+        ctx.lineWidth = Math.max(1.2, 1.5 * z);
+        ctx.setLineDash([6 * z, 4 * z]);
+        ctx.beginPath();
+        ctx.ellipse(
+          drawCx,
+          drawCy,
+          healCfg.healRadius * Math.SQRT2 * halfW,
+          healCfg.healRadius * Math.SQRT2 * halfH,
+          0,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
@@ -3299,9 +3361,18 @@ function drawGeorgianUnit(
     ctx.fill();
   }
 
+  const unitParamForBars = params.units[ent.moduleId];
+  const showReloadBar = Boolean(
+    ent.hp > 0 &&
+      unitParamForBars &&
+      (unitParamForBars.branch === 'ranged' || unitParamForBars.branch === 'artillery'),
+  );
+  const hasHealthBar = ent.hp < ent.maxHp || isSelected;
+  const unitBarW = Math.max(16, (isCavalry || isCannon ? 22 : 16) * s);
+
   if (ent.outOfAmmo) {
     ctx.save();
-    const badgeY = topBarY - 12 * z;
+    const badgeY = topBarY - (showReloadBar ? 17 : 12) * z;
     ctx.font = `700 ${Math.max(8, Math.round(9.5 * z))}px system-ui, sans-serif`;
     const warnTxt = '⚠ უტყვიოდ';
     const tw = ctx.measureText(warnTxt).width;
@@ -3317,14 +3388,51 @@ function drawGeorgianUnit(
     ctx.restore();
   }
 
-  if (ent.hp < ent.maxHp || isSelected) {
+  if (ent.healedAtTick != null && snapshot.tick - ent.healedAtTick <= 4 && ent.hp > 0) {
+    ctx.save();
+    const pulseY = topBarY - (showReloadBar ? 9 : 5) * z;
+    const plusX = cx + unitBarW / 2 + 5 * z;
+    ctx.fillStyle = '#4ADE80';
+    ctx.strokeStyle = '#052E16';
+    ctx.lineWidth = 1.6;
+    ctx.font = `900 ${Math.max(10, Math.round(11 * z))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.strokeText('+', plusX, pulseY);
+    ctx.fillText('+', plusX, pulseY);
+    ctx.restore();
+  }
+
+  if (hasHealthBar) {
     drawHealthBar(
       ctx,
       cx,
       topBarY,
-      Math.max(16, (isCavalry || isCannon ? 22 : 16) * s),
+      unitBarW,
       ent.hp / Math.max(1, ent.maxHp),
       dipColor,
+    );
+  }
+
+  if (showReloadBar && unitParamForBars) {
+    const ownerTechs = snapshot.players[ent.ownerUid]?.researchedTechs ?? [];
+    const maxReloadSec = Math.max(
+      0.2,
+      getUnitEffectiveReloadSec(unitParamForBars, ownerTechs, params),
+    );
+    const remSec = Math.max(0, ent.attackCooldown ?? 0);
+    const isReady = remSec <= 0.001;
+    const reloadRatio = isReady ? 1 : Math.max(0, Math.min(1, 1 - remSec / maxReloadSec));
+    const reloadBarY = hasHealthBar ? topBarY - 4.4 : topBarY;
+    const reloadH = 3.0;
+    ctx.fillStyle = 'rgba(10, 14, 20, 0.88)';
+    ctx.fillRect(cx - unitBarW / 2, reloadBarY, unitBarW, reloadH);
+    ctx.fillStyle = isReady ? '#F59E0B' : '#38BDF8';
+    ctx.fillRect(
+      cx - unitBarW / 2 + 0.5,
+      reloadBarY + 0.5,
+      Math.max(0, (unitBarW - 1) * reloadRatio),
+      reloadH - 1,
     );
   }
 }

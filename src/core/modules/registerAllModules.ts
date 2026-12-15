@@ -12,6 +12,7 @@ import { infantryBarracksModule } from './buildings/infantryBarracks.module.ts';
 import { archerBarracksModule } from './buildings/archerBarracks.module.ts';
 import { cavalryBarracksModule } from './buildings/cavalryBarracks.module.ts';
 import { academyModule } from './buildings/academy.module.ts';
+import { monasteryModule } from './buildings/monastery.module.ts';
 import { artilleryFoundryModule } from './buildings/artilleryFoundry.module.ts';
 import { palisadeModule } from './buildings/palisade.module.ts';
 import { woodGateModule } from './buildings/woodGate.module.ts';
@@ -59,6 +60,7 @@ export function registerAllModules(): void {
   EntityRegistry.registerBuilding(archerBarracksModule);
   EntityRegistry.registerBuilding(cavalryBarracksModule);
   EntityRegistry.registerBuilding(academyModule);
+  EntityRegistry.registerBuilding(monasteryModule);
   EntityRegistry.registerBuilding(artilleryFoundryModule);
   EntityRegistry.registerBuilding(palisadeModule);
   EntityRegistry.registerBuilding(woodGateModule);

@@ -18,6 +18,7 @@ export interface BuildingModuleDefinition {
     | 'archer_barracks'
     | 'cavalry_barracks'
     | 'academy'
+    | 'monastery'
     | 'artillery_foundry'
     | 'palisade'
     | 'stone_wall'

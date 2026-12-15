@@ -3388,6 +3388,50 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         />
                       </div>
                     )}
+
+                    {((selectedBuilding.healHpPerSec ?? 0) > 0 ||
+                      selectedBuildingId === 'monastery') && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-[#DAC8A8]/10 items-end">
+                        <NumberField
+                          label="განკურნების რადიუსი (უჯრა)"
+                          value={selectedBuilding.healRadius ?? 5.5}
+                          min={1}
+                          max={20}
+                          step={0.5}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].healRadius = v;
+                            })
+                          }
+                        />
+                        <NumberField
+                          label="განკურნება (HP/წმ)"
+                          value={selectedBuilding.healHpPerSec ?? 6}
+                          min={0}
+                          max={100}
+                          step={0.5}
+                          onChange={(v) =>
+                            updateDraft((d) => {
+                              d.buildings[selectedBuildingId].healHpPerSec = v;
+                            })
+                          }
+                        />
+                        <label className="flex items-center gap-2 text-xs text-[#D6C9B4] cursor-pointer pb-1.5">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedBuilding.healAllies)}
+                            onChange={(e) =>
+                              updateDraft((d) => {
+                                d.buildings[selectedBuildingId].healAllies =
+                                  e.target.checked;
+                              })
+                            }
+                            className="w-4 h-4 accent-[#C89B3C] cursor-pointer"
+                          />
+                          <span>მოკავშირეების განკურნებაც</span>
+                        </label>
+                      </div>
+                    )}
                   </div>
 
                   {/* Section 1.5: Farm Economy & Sowing Parameters (only for Farm building) */}
@@ -4248,7 +4292,12 @@ export const AdminEditorPanel: React.FC<AdminEditorPanelProps> = ({
                         }
                       />
                       <NumberField
-                        label="დარტყმის ინტერვალი (წმ)"
+                        label={
+                          selectedUnit.branch === 'ranged' ||
+                          selectedUnit.branch === 'artillery'
+                            ? 'გადატენვის დრო (წმ)'
+                            : 'დარტყმის ინტერვალი (წმ)'
+                        }
                         value={selectedUnit.attackCooldownSec}
                         step={0.1}
                         min={0.2}

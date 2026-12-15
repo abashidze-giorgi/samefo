@@ -58,6 +58,7 @@ import {
   checkPrerequisites,
   formatResourceCost,
   formatUpgradeEffectsSummary,
+  getBuildingEffectiveHealing,
   getBuildingFootprint,
   getBuildingLevelEffectTotal,
   getBuildingMaxLevel,
@@ -181,6 +182,7 @@ const ORDERED_BUILDINGS = [
   'market',
   'smithy',
   'academy',
+  'monastery',
   UNIFIED_MINE_BUILD_ID,
   'infantry_barracks',
   'archer_barracks',
@@ -686,7 +688,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
     [],
   );
   const MILITARY_TECH_BUILDING_IDS = useMemo(
-    () => ['smithy', 'academy', 'infantry_barracks', 'archer_barracks', 'cavalry_barracks', 'artillery_foundry'],
+    () => ['smithy', 'academy', 'monastery', 'infantry_barracks', 'archer_barracks', 'cavalry_barracks', 'artillery_foundry'],
     [],
   );
   const FORTIFICATION_BUILDING_IDS = useMemo(
@@ -881,6 +883,11 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
         towerBaseAttack: 0,
         towerRange: 0,
         towerBaseRange: 0,
+        healRadius: 0,
+        healHpPerSec: 0,
+        healAllies: false,
+        isRangedOrArtillery:
+          uParams?.branch === 'ranged' || uParams?.branch === 'artillery',
       };
     }
 
@@ -983,6 +990,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
           )
         : 0;
 
+    const healCfg = bParams
+      ? getBuildingEffectiveHealing(bParams, bLevel, ownerTechs, params)
+      : { healRadius: 0, healHpPerSec: 0, healAllies: false };
+
     return {
       terrain,
       defense: defRes,
@@ -1008,6 +1019,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
       towerBaseAttack,
       towerRange,
       towerBaseRange,
+      healRadius: healCfg.healRadius,
+      healHpPerSec: healCfg.healHpPerSec,
+      healAllies: healCfg.healAllies,
+      isRangedOrArtillery: false,
     };
   }, [primary, snapshot, params]);
 
@@ -1287,8 +1302,10 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                   liveFormulas.trainSpeedPct > 0 ||
                   liveFormulas.farmProdBonusPct > 0 ||
                   liveFormulas.towerAttack > 0 ||
+                  liveFormulas.healHpPerSec > 0 ||
                   (liveFormulas.effectiveRange > liveFormulas.baseRange) ||
                   liveFormulas.minRange > 0 ||
+                  liveFormulas.isRangedOrArtillery ||
                   (liveFormulas.baseReloadSec > 0 &&
                     liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec)) && (
                   <div className="sm:col-span-2 px-2 py-1.5 bg-[#120F0C] border border-[#6B4A27]/60 text-[10px] font-numeric text-[#D6C9B4] flex flex-wrap items-center gap-x-3 gap-y-0.5">
@@ -1324,6 +1341,15 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                         </strong>
                       </span>
                     )}
+                    {liveFormulas.healHpPerSec > 0 && (
+                      <span>
+                        სამკურნალო არეალი:{' '}
+                        <strong className="text-[#4ADE80]">
+                          +{liveFormulas.healHpPerSec} HP/წმ · რადიუსი {liveFormulas.healRadius}
+                          {liveFormulas.healAllies ? ' (საკუთარი + მოკავშირე)' : ' (მხოლოდ საკუთარი)'}
+                        </strong>
+                      </span>
+                    )}
                     {(liveFormulas.effectiveRange > liveFormulas.baseRange ||
                       liveFormulas.minRange > 0) && (
                       <span>
@@ -1342,16 +1368,28 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                         )}
                       </span>
                     )}
-                    {liveFormulas.baseReloadSec > 0 &&
-                      liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec && (
-                        <span>
-                          გადატენვა:{' '}
-                          <strong className="text-[#86EFAC]">
-                            {liveFormulas.effectiveReloadSec}წმ
-                          </strong>{' '}
-                          <span className="text-[#9E907B]">({liveFormulas.baseReloadSec}წმ)</span>
-                        </span>
-                      )}
+                    {(liveFormulas.isRangedOrArtillery ||
+                      (liveFormulas.baseReloadSec > 0 &&
+                        liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec)) && (
+                      <span>
+                        გადატენვა:{' '}
+                        <strong
+                          className={
+                            liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec
+                              ? 'text-[#86EFAC]'
+                              : 'text-[#F8E7B9]'
+                          }
+                        >
+                          {liveFormulas.effectiveReloadSec}წმ
+                        </strong>
+                        {liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec && (
+                          <>
+                            {' '}
+                            <span className="text-[#9E907B]">({liveFormulas.baseReloadSec}წმ)</span>
+                          </>
+                        )}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -1643,6 +1681,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                       !params.units[primary.moduleId]?.canBuild &&
                       (liveFormulas.effectiveRange > 1.5 ||
                         liveFormulas.minRange > 0 ||
+                        liveFormulas.isRangedOrArtillery ||
                         (liveFormulas.baseReloadSec > 0 &&
                           liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec)) && (
                         <div
@@ -1665,13 +1704,20 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                               · მინ. {liveFormulas.minRange}
                             </span>
                           )}
-                          {liveFormulas.baseReloadSec > 0 &&
-                            liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec && (
-                              <span className="text-[#86EFAC]">
-                                {' '}
-                                · {liveFormulas.effectiveReloadSec}წმ
-                              </span>
-                            )}
+                          {(liveFormulas.isRangedOrArtillery ||
+                            (liveFormulas.baseReloadSec > 0 &&
+                              liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec)) && (
+                            <span
+                              className={
+                                liveFormulas.effectiveReloadSec < liveFormulas.baseReloadSec
+                                  ? 'text-[#86EFAC]'
+                                  : 'text-[#F8E7B9]'
+                              }
+                            >
+                              {' '}
+                              · {liveFormulas.effectiveReloadSec}წმ
+                            </span>
+                          )}
                         </div>
                       )}
                     {primary.entityType === 'building' && liveFormulas.productionRateText && (
@@ -1708,6 +1754,14 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                       >
                         <Wheat className="w-3 h-3 shrink-0" />
                         <span>+{liveFormulas.farmProdBonusPct}% მოსავალი</span>
+                      </div>
+                    )}
+                    {primary.entityType === 'building' && liveFormulas.healHpPerSec > 0 && (
+                      <div
+                        className="flex items-center gap-1 text-[#4ADE80] text-[10px] whitespace-nowrap"
+                        title="საკუთარი იუნიტების განკურნების სიჩქარე და რადიუსი"
+                      >
+                        <span>+{liveFormulas.healHpPerSec} HP/წმ · რად. {liveFormulas.healRadius}</span>
                       </div>
                     )}
                   </>
@@ -2102,7 +2156,7 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                       <Swords className="w-6 h-6 text-[#EF4444] group-hover:scale-110 transition-transform" />
                       <span className="text-[11px] font-bold text-[#F2E9D8]">სამხედრო</span>
                       <span className="text-[9px] text-[#B8AA92] text-center leading-tight">
-                        სამჭედლო, სასწავლებელი, ყაზარმები, სახელოსნო
+                        სამჭედლო, სასწავლებელი, მონასტერი, ყაზარმები, სახელოსნო
                       </span>
                     </button>
                     <button
@@ -2255,6 +2309,12 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                       stats.push({
                         label: 'შეტევა',
                         value: `${bParams.attackDamage} (მანძ. ${bParams.attackRange ?? 6})`,
+                      });
+                    }
+                    if ((bParams.healHpPerSec ?? 0) > 0) {
+                      stats.push({
+                        label: 'განკურნება',
+                        value: `+${bParams.healHpPerSec} HP/წმ (რად. ${bParams.healRadius ?? 5.5})`,
                       });
                     }
                     if (bParams.requiredTerrain) {
@@ -3035,6 +3095,16 @@ export const BottomRtsHud: React.FC<BottomRtsHudProps> = ({
                                       },
                                       { label: 'HP', value: String(uParams.maxHp) },
                                       { label: 'დრო', value: `${effectiveTrainSec}წმ` },
+                                      ...((uParams.branch === 'ranged' ||
+                                        uParams.branch === 'artillery') &&
+                                      uParams.attackCooldownSec > 0
+                                        ? [
+                                            {
+                                              label: 'გადატენვა',
+                                              value: `${getUnitEffectiveReloadSec(uParams, myResearchedTechs, params)}წმ`,
+                                            },
+                                          ]
+                                        : []),
                                       ...(upkeepParts.length > 0
                                         ? [{ label: 'შენახვა', value: upkeepParts.join(' · ') }]
                                         : []),

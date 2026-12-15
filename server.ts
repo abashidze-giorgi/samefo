@@ -693,7 +693,62 @@ export async function startFeodalebiServer(
     return delivered;
   }
 
+  function syncExpeditionSuppliesFromRoom(ownerUid: string, targetSectorId: string): boolean {
+    const tRoom = rooms.get(targetSectorId);
+    if (!tRoom) return false;
+    const matching: ExpeditionRecord[] = [];
+    for (const exp of expeditionsById.values()) {
+      if (exp.ownerUid === ownerUid && exp.targetSectorId === targetSectorId && exp.status === 'deployed') {
+        matching.push(exp);
+      }
+    }
+    if (matching.length === 0) return false;
+    const live = tRoom.getExpeditionSupplyResourcesForPlayer(ownerUid);
+    if (matching.length === 1) {
+      const exp = matching[0];
+      const changed =
+        exp.supplies.food !== live.food ||
+        exp.supplies.gold !== live.gold ||
+        exp.supplies.coal !== live.coal;
+      if (changed) {
+        exp.supplies = { ...live };
+      }
+      return changed;
+    }
+
+    let anyChanged = false;
+    for (const resKey of ['food', 'gold', 'coal'] as const) {
+      const totalLive = live[resKey];
+      const prevSum = matching.reduce((s, e) => s + Math.max(0, e.supplies[resKey] ?? 0), 0);
+      const weights = matching.map((e) =>
+        prevSum > 0 ? Math.max(0, e.supplies[resKey] ?? 0) : Math.max(1, e.unitCount || 1),
+      );
+      const weightSum = weights.reduce((s, w) => s + w, 0) || matching.length;
+      let assigned = 0;
+      for (let i = 0; i < matching.length; i++) {
+        const share =
+          i === matching.length - 1
+            ? Math.max(0, totalLive - assigned)
+            : Math.min(totalLive - assigned, Math.floor((totalLive * weights[i]) / weightSum));
+        assigned += share;
+        if (matching[i].supplies[resKey] !== share) {
+          matching[i].supplies = { ...matching[i].supplies, [resKey]: share };
+          anyChanged = true;
+        }
+      }
+    }
+    return anyChanged;
+  }
+
   function sendExpeditionsSyncToUser(uid: string): void {
+    const syncedPairs = new Set<string>();
+    for (const exp of expeditionsById.values()) {
+      if (exp.ownerUid !== uid) continue;
+      if (!syncedPairs.has(exp.targetSectorId)) {
+        syncedPairs.add(exp.targetSectorId);
+        syncExpeditionSuppliesFromRoom(uid, exp.targetSectorId);
+      }
+    }
     const userExps: ExpeditionRecord[] = [];
     for (const exp of expeditionsById.values()) {
       if (exp.ownerUid !== uid) continue;
@@ -1222,6 +1277,7 @@ export async function startFeodalebiServer(
             email: meta.email,
             emailVerified: meta.emailVerified,
             units: extraction.units,
+            supplies: extraction.supplies,
             researchedTechs: extraction.researchedTechs,
             unitUpgrades: extraction.unitUpgrades,
             color: extraction.color,
@@ -1290,6 +1346,7 @@ export async function startFeodalebiServer(
                 allianceId: meta.allianceId,
                 allianceName: meta.allianceName,
                 allianceKingdomName: meta.allianceKingdomName,
+                claimEstate: false,
               },
             );
             sendTo(ws, { type: 'world:init', snapshot: targetRoom.getSnapshot() });
@@ -1355,6 +1412,7 @@ export async function startFeodalebiServer(
               allianceId: meta.allianceId,
               allianceName: meta.allianceName,
               allianceKingdomName: meta.allianceKingdomName,
+              claimEstate: false,
             },
           );
           const snap = targetRoom.getSnapshot();
@@ -1389,24 +1447,41 @@ export async function startFeodalebiServer(
           const returnedSupplies: ExpeditionSupplyBundle = { food: 0, gold: 0, coal: 0 };
 
           if (toRetreat.length > 0) {
+            const syncedTargets = new Set<string>();
+            for (const exp of toRetreat) {
+              if (!syncedTargets.has(exp.targetSectorId)) {
+                syncedTargets.add(exp.targetSectorId);
+                syncExpeditionSuppliesFromRoom(meta.uid, exp.targetSectorId);
+              }
+            }
             for (const exp of toRetreat) {
               const tRoom = rooms.get(exp.targetSectorId);
               if (tRoom) {
+                const taken = tRoom.deductPlayerSupplies(meta.uid, exp.supplies);
+                returnedSupplies.food += taken.food;
+                returnedSupplies.gold += taken.gold;
+                returnedSupplies.coal += taken.coal;
                 const surv = tRoom.collectExpeditionSurvivors(meta.uid, exp.id);
                 allSurvivors.push(...surv);
                 broadcastToRoom(exp.targetSectorId, {
                   type: 'world:delta',
                   snapshot: tRoom.getSnapshot(),
                 });
+              } else {
+                returnedSupplies.food += Math.max(0, Math.floor(exp.supplies.food ?? 0));
+                returnedSupplies.gold += Math.max(0, Math.floor(exp.supplies.gold ?? 0));
+                returnedSupplies.coal += Math.max(0, Math.floor(exp.supplies.coal ?? 0));
               }
-              returnedSupplies.food += Math.max(0, Math.floor(exp.supplies.food ?? 0));
-              returnedSupplies.gold += Math.max(0, Math.floor(exp.supplies.gold ?? 0));
-              returnedSupplies.coal += Math.max(0, Math.floor(exp.supplies.coal ?? 0));
               expeditionsById.delete(exp.id);
             }
           } else if (meta.roomId && meta.roomId !== cmd.homeSectorId) {
             const raidedRoom = rooms.get(meta.roomId);
             if (raidedRoom) {
+              const liveRem = raidedRoom.getExpeditionSupplyResourcesForPlayer(meta.uid);
+              const taken = raidedRoom.deductPlayerSupplies(meta.uid, liveRem);
+              returnedSupplies.food += taken.food;
+              returnedSupplies.gold += taken.gold;
+              returnedSupplies.coal += taken.coal;
               const surv = raidedRoom.collectExpeditionSurvivors(meta.uid);
               allSurvivors.push(...surv);
               broadcastToRoom(meta.roomId, {
@@ -1635,6 +1710,8 @@ export async function startFeodalebiServer(
     }
 
     const uidsNeedingExpeditionSync = new Set<string>();
+    const checkedSupplyPairs = new Set<string>();
+    const shouldSyncSuppliesNow = now - lastAwayHomeSyncMs >= 1500;
     for (const [expId, exp] of Array.from(expeditionsById.entries())) {
       if (!changedRooms.has(exp.targetSectorId)) continue;
       const tRoom = rooms.get(exp.targetSectorId);
@@ -1652,14 +1729,25 @@ export async function startFeodalebiServer(
           message: `ლაშქარი (${exp.targetSectorName}) დაეცა ბრძოლაში.`,
         });
         uidsNeedingExpeditionSync.add(exp.ownerUid);
-      } else if (live.unitCount !== exp.unitCount) {
-        exp.unitCount = live.unitCount;
-        exp.unitCountsByModule = live.unitCountsByModule;
-        uidsNeedingExpeditionSync.add(exp.ownerUid);
+      } else {
+        if (live.unitCount !== exp.unitCount) {
+          exp.unitCount = live.unitCount;
+          exp.unitCountsByModule = live.unitCountsByModule;
+          uidsNeedingExpeditionSync.add(exp.ownerUid);
+        }
+        if (shouldSyncSuppliesNow) {
+          const pairKey = `${exp.ownerUid}:${exp.targetSectorId}`;
+          if (!checkedSupplyPairs.has(pairKey)) {
+            checkedSupplyPairs.add(pairKey);
+            if (syncExpeditionSuppliesFromRoom(exp.ownerUid, exp.targetSectorId)) {
+              uidsNeedingExpeditionSync.add(exp.ownerUid);
+            }
+          }
+        }
       }
     }
 
-    if (now - lastAwayHomeSyncMs >= 1500) {
+    if (shouldSyncSuppliesNow) {
       lastAwayHomeSyncMs = now;
       for (const uid of connectedUids) {
         const homeId = findHomeSectorIdForUser(uid);

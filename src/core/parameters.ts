@@ -526,6 +526,9 @@ export const UPGRADE_EFFECT_LABELS: Record<
   tower_attack_flat: { label: 'კოშკის შეტევა (+)', suffix: '' },
   tower_range_flat: { label: 'კოშკის რადიუსი (+)', suffix: '' },
   tower_cannonballs: { label: 'ზარბაზნის ბირთვების სროლა', suffix: '' },
+  heal_rate_percent: { label: 'მონასტრის მკურნალობის სიჩქარე (+)', suffix: '%' },
+  heal_radius_flat: { label: 'მონასტრის სამკურნალო რადიუსი (+)', suffix: '' },
+  monastery_heal_allies: { label: 'მოკავშირეების მკურნალობის გახსნა', suffix: '' },
 };
 
 export const TECH_EFFECT_LABELS: Record<
@@ -539,6 +542,7 @@ export const TECH_EFFECT_LABELS: Record<
   infantry_ranged_defense_flat: { label: 'ქვეითების დაცვა ისრებისგან (+)', suffix: '' },
   ranged_attack_percent: { label: 'მსროლელების შეტევა', suffix: '%' },
   ranged_range_flat: { label: 'მსროლელების სროლის მანძილი (+)', suffix: '' },
+  ranged_reload_percent: { label: 'მსროლელების გადატენის აჩქარება (-)', suffix: '%' },
   cavalry_speed_percent: { label: 'კავალერიის სიჩქარე', suffix: '%' },
   cavalry_hp_percent: { label: 'კავალერიის სიცოცხლე (HP)', suffix: '%' },
   gather_speed_percent: { label: 'გლეხების ყველა მოპოვება', suffix: '%' },
@@ -554,6 +558,9 @@ export const TECH_EFFECT_LABELS: Record<
   artillery_reload_percent: { label: 'არტილერიის გადატენის აჩქარება (-)', suffix: '%' },
   artillery_close_aoe_percent: { label: 'არტილერიის ახლო AoE გაშლა', suffix: '%' },
   gold_upkeep_reduction_percent: { label: 'ოქროს შენახვის ხარჯის შემცირება (-)', suffix: '%' },
+  heal_rate_percent: { label: 'მონასტრის მკურნალობის სიჩქარე (+)', suffix: '%' },
+  heal_radius_flat: { label: 'მონასტრის სამკურნალო რადიუსი (+)', suffix: '' },
+  monastery_heal_allies: { label: 'მონასტრის მიერ მოკავშირეების მკურნალობა', suffix: '' },
 };
 
 export function synthesizeLegacyUpgradeLevels(
@@ -848,6 +855,7 @@ const BUILDING_WALL_BOUNDS_SPECS: Record<string, CalibratedWallSpec> = {
   archer_barracks:   { refVisualScale: 4.2, minX: -0.72, maxX: 0.84, minY: -0.70, maxY: 0.84 },
   cavalry_barracks:  { refVisualScale: 4.6, minX: -0.64, maxX: 0.98, minY: -0.64, maxY: 1.02 },
   academy:           { refVisualScale: 5.2, minX: -0.58, maxX: 0.86, minY: -0.58, maxY: 0.86 },
+  monastery:         { refVisualScale: 4.8, minX: -0.60, maxX: 0.88, minY: -0.60, maxY: 0.88 },
   artillery_foundry: { refVisualScale: 4.8, minX: -0.62, maxX: 0.96, minY: -0.62, maxY: 0.96 },
   watchtower:        { refVisualScale: 4.5, minX: -0.20, maxX: 0.40, minY: -0.20, maxY: 0.40 },
   coal_mine:         { refVisualScale: 3.6, minX: -0.48, maxX: 0.68, minY: -0.48, maxY: 0.68 },
@@ -1698,8 +1706,60 @@ export function getUnitEffectiveReloadSec(
     if (reductionPct > 0) {
       cd = cd * (1 - reductionPct / 100);
     }
+  } else if (uParams.branch === 'ranged') {
+    const reductionPct = Math.min(
+      75,
+      getTechBonusTotal(researchedTechs, 'ranged_reload_percent', params),
+    );
+    if (reductionPct > 0) {
+      cd = cd * (1 - reductionPct / 100);
+    }
   }
   return Math.max(0.35, Number(cd.toFixed(2)));
+}
+
+export function getBuildingEffectiveHealing(
+  bParams: BuildingParam | undefined,
+  buildingLevel: number,
+  researchedTechs: string[] | undefined,
+  params: GameParameters,
+): { healRadius: number; healHpPerSec: number; healAllies: boolean } {
+  const baseRadius = Math.max(0, Number(bParams?.healRadius ?? 0));
+  const baseRate = Math.max(0, Number(bParams?.healHpPerSec ?? 0));
+  if (baseRadius <= 0 || baseRate <= 0) {
+    return { healRadius: 0, healHpPerSec: 0, healAllies: false };
+  }
+  const lvlRadiusFlat = getBuildingLevelEffectTotal(
+    bParams,
+    buildingLevel,
+    'heal_radius_flat',
+    params.modifiers,
+  );
+  const techRadiusFlat = getTechBonusTotal(researchedTechs, 'heal_radius_flat', params);
+  const lvlRatePct = getBuildingLevelEffectTotal(
+    bParams,
+    buildingLevel,
+    'heal_rate_percent',
+    params.modifiers,
+  );
+  const techRatePct = getTechBonusTotal(researchedTechs, 'heal_rate_percent', params);
+  const lvlHealAllies =
+    getBuildingLevelEffectTotal(
+      bParams,
+      buildingLevel,
+      'monastery_heal_allies',
+      params.modifiers,
+    ) > 0;
+  const techHealAllies =
+    getTechBonusTotal(researchedTechs, 'monastery_heal_allies', params) > 0;
+
+  return {
+    healRadius: Number(Math.max(0, baseRadius + lvlRadiusFlat + techRadiusFlat).toFixed(2)),
+    healHpPerSec: Number(
+      Math.max(0, baseRate * (1 + (lvlRatePct + techRatePct) / 100)).toFixed(2),
+    ),
+    healAllies: Boolean(bParams?.healAllies || lvlHealAllies || techHealAllies),
+  };
 }
 
 export function getPlayerUpkeepPerSec(
@@ -2266,6 +2326,9 @@ export function sanitizeParameters(
     'tower_attack_flat',
     'tower_range_flat',
     'tower_cannonballs',
+    'heal_rate_percent',
+    'heal_radius_flat',
+    'monastery_heal_allies',
   ];
   const validTechEffectKinds: readonly TechnologyEffectKind[] = [
     'attack_percent',
@@ -2275,6 +2338,7 @@ export function sanitizeParameters(
     'infantry_ranged_defense_flat',
     'ranged_attack_percent',
     'ranged_range_flat',
+    'ranged_reload_percent',
     'cavalry_speed_percent',
     'cavalry_hp_percent',
     'gather_speed_percent',
@@ -2290,6 +2354,9 @@ export function sanitizeParameters(
     'artillery_reload_percent',
     'artillery_close_aoe_percent',
     'gold_upkeep_reduction_percent',
+    'heal_rate_percent',
+    'heal_radius_flat',
+    'monastery_heal_allies',
   ];
 
   const sanitizePrerequisiteRules = (rawRules: unknown): PrerequisiteRule[] => {
@@ -2407,6 +2474,15 @@ export function sanitizeParameters(
           100,
           base.buildings[bKey].populationBonus,
         ),
+        healRadius:
+          incomingB.healRadius !== undefined
+            ? clampNumber(incomingB.healRadius, 0, 20, base.buildings[bKey].healRadius ?? 0)
+            : base.buildings[bKey].healRadius,
+        healHpPerSec:
+          incomingB.healHpPerSec !== undefined
+            ? clampNumber(incomingB.healHpPerSec, 0, 100, base.buildings[bKey].healHpPerSec ?? 0)
+            : base.buildings[bKey].healHpPerSec,
+        healAllies: incomingB.healAllies ?? base.buildings[bKey].healAllies,
         isFortification: incomingB.isFortification ?? base.buildings[bKey].isFortification,
         isGate: incomingB.isGate ?? base.buildings[bKey].isGate,
         allowAdjacentWall: incomingB.allowAdjacentWall ?? base.buildings[bKey].allowAdjacentWall,

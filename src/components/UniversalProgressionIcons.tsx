@@ -142,6 +142,7 @@ function resolveTechFallbackId(effectKind?: TechnologyEffectKind): string {
     case 'infantry_attack_percent':
       return 'tech_infantry_drill';
     case 'ranged_attack_percent':
+    case 'ranged_reload_percent':
       return 'tech_fletching';
     case 'cavalry_speed_percent':
       return 'tech_stirrups';
@@ -153,6 +154,9 @@ function resolveTechFallbackId(effectKind?: TechnologyEffectKind): string {
       return 'tech_deep_shafts';
     case 'build_speed_percent':
     case 'building_hp_percent':
+    case 'heal_rate_percent':
+    case 'heal_radius_flat':
+    case 'monastery_heal_allies':
       return 'tech_architecture';
     case 'stone_bridges':
       return 'tech_stone_bridges';
@@ -836,6 +840,24 @@ export const UniversalBuildingUpgradeIcon: React.FC<BuildingUpgradeIconProps> = 
           </g>
         )}
 
+        {/* 12b. MONASTERY */}
+        {buildingId === 'monastery' && (
+          <g>
+            {/* Cross-domed Georgian limestone sanctuary */}
+            <rect x="11" y="24" width="26" height="16" fill={`url(#${uid}-stone)`} stroke="#334155" strokeWidth="1.2" />
+            {/* Central drum & conical dome */}
+            <rect x="19" y="16" width="10" height="9" fill={`url(#${uid}-stone)`} stroke="#334155" strokeWidth="1" />
+            <polygon points="17.5,16.5 24,9.5 30.5,16.5" fill={isLv3 ? `url(#${uid}-gold)` : '#9A4B31'} stroke="#3A1D12" strokeWidth="1" />
+            {/* Cross finial */}
+            <path d="M24 5.5 V9.5 M22 7.2 H26" stroke={`url(#${uid}-gold)`} strokeWidth="1.5" strokeLinecap="round" />
+            {/* Arched doorway */}
+            <path d="M21 40 V31 C21 28.5 27 28.5 27 31 V40 Z" fill="#472911" stroke="#334155" strokeWidth="0.9" />
+            {/* Subtle emerald healing cross badge */}
+            <circle cx="35.5" cy="14" r="4.5" fill="#14532D" stroke="#4ADE80" strokeWidth="1" />
+            <path d="M35.5 11.7 V16.3 M33.2 14 H37.8" stroke="#86EFAC" strokeWidth="1.6" strokeLinecap="round" />
+          </g>
+        )}
+
         {/* 13. ARTILLERY FOUNDRY */}
         {buildingId === 'artillery_foundry' && (
           <g>
@@ -925,6 +947,7 @@ export const UniversalBuildingUpgradeIcon: React.FC<BuildingUpgradeIconProps> = 
           'archer_barracks',
           'cavalry_barracks',
           'academy',
+          'monastery',
           'artillery_foundry',
           'palisade',
           'wood_gate',

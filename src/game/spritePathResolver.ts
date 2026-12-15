@@ -207,6 +207,7 @@ export type BuildingSpriteElementId =
   | 'archer_barracks'
   | 'cavalry_barracks'
   | 'academy'
+  | 'monastery'
   | 'artillery_foundry'
   | 'palisade'
   | 'stone_wall'

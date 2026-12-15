@@ -18,8 +18,14 @@ export const AVAILABLE_SPRITE_PATHS: Record<string, string> = {
     '/assets/sprites/adjara/buildings/farm/active/sprite.jpg',
   'adjara/buildings/gate/active':
     '/assets/sprites/adjara/buildings/gate/active/sprite.jpg',
+  'adjara/buildings/gate/active/horiz':
+    '/assets/sprites/adjara/buildings/gate/active/horiz/sprite.jpg',
+  'adjara/buildings/gate/active/vert':
+    '/assets/sprites/adjara/buildings/gate/active/vert/sprite.jpg',
   'adjara/buildings/gate/working':
     '/assets/sprites/adjara/buildings/gate/working/sprite.jpg',
+  'adjara/buildings/gate/working/horiz':
+    '/assets/sprites/adjara/buildings/gate/working/horiz/sprite.jpg',
   'adjara/buildings/gold_mine/active':
     '/assets/sprites/adjara/buildings/gold_mine/active/sprite.jpg',
   'adjara/buildings/house/active':
@@ -30,10 +36,28 @@ export const AVAILABLE_SPRITE_PATHS: Record<string, string> = {
     '/assets/sprites/adjara/buildings/iron_mine/active/sprite.jpg',
   'adjara/buildings/market/active':
     '/assets/sprites/adjara/buildings/market/active/sprite.jpg',
+  'adjara/buildings/monastery/active':
+    '/assets/sprites/adjara/buildings/monastery/active/sprite.jpg',
+  'adjara/buildings/palisade/horiz':
+    '/assets/sprites/adjara/buildings/palisade/horiz/sprite.jpg',
+  'adjara/buildings/palisade/iso':
+    '/assets/sprites/adjara/buildings/palisade/iso/sprite.jpg',
+  'adjara/buildings/palisade/post':
+    '/assets/sprites/adjara/buildings/palisade/post/sprite.jpg',
+  'adjara/buildings/palisade/vert':
+    '/assets/sprites/adjara/buildings/palisade/vert/sprite.jpg',
   'adjara/buildings/samamasakhliso/active':
     '/assets/sprites/adjara/buildings/samamasakhliso/active/sprite.jpg',
   'adjara/buildings/smithy/active':
     '/assets/sprites/adjara/buildings/smithy/active/sprite.jpg',
+  'adjara/buildings/stone_wall/horiz':
+    '/assets/sprites/adjara/buildings/stone_wall/horiz/sprite.jpg',
+  'adjara/buildings/stone_wall/iso':
+    '/assets/sprites/adjara/buildings/stone_wall/iso/sprite.jpg',
+  'adjara/buildings/stone_wall/post':
+    '/assets/sprites/adjara/buildings/stone_wall/post/sprite.jpg',
+  'adjara/buildings/stone_wall/vert':
+    '/assets/sprites/adjara/buildings/stone_wall/vert/sprite.jpg',
   'adjara/buildings/warehouse/active':
     '/assets/sprites/adjara/buildings/warehouse/active/sprite.jpg',
   'adjara/buildings/watchtower/active':
@@ -42,8 +66,26 @@ export const AVAILABLE_SPRITE_PATHS: Record<string, string> = {
     '/assets/sprites/adjara/buildings/watchtower/working/sprite.jpg',
   'adjara/buildings/wood_gate/active':
     '/assets/sprites/adjara/buildings/wood_gate/active/sprite.jpg',
+  'adjara/buildings/wood_gate/active/horiz':
+    '/assets/sprites/adjara/buildings/wood_gate/active/horiz/sprite.jpg',
+  'adjara/buildings/wood_gate/active/vert':
+    '/assets/sprites/adjara/buildings/wood_gate/active/vert/sprite.jpg',
   'adjara/buildings/wood_gate/working':
     '/assets/sprites/adjara/buildings/wood_gate/working/sprite.jpg',
+  'adjara/buildings/wood_gate/working/horiz':
+    '/assets/sprites/adjara/buildings/wood_gate/working/horiz/sprite.jpg',
+  'adjara/resources/grass_meadow/active':
+    '/assets/sprites/adjara/resources/grass_meadow/active/sprite.jpg',
+  'adjara/resources/grass_pasture/active':
+    '/assets/sprites/adjara/resources/grass_pasture/active/sprite.jpg',
+  'adjara/resources/tree_beech/active':
+    '/assets/sprites/adjara/resources/tree_beech/active/sprite.jpg',
+  'adjara/resources/tree_grove/active':
+    '/assets/sprites/adjara/resources/tree_grove/active/sprite.jpg',
+  'adjara/resources/tree_oak/active':
+    '/assets/sprites/adjara/resources/tree_oak/active/sprite.jpg',
+  'adjara/resources/tree_spruce/active':
+    '/assets/sprites/adjara/resources/tree_spruce/active/sprite.jpg',
   'adjara/units/archer/idle':
     '/assets/sprites/adjara/units/archer/idle/sprite.jpg',
   'adjara/units/cavalry/idle':
@@ -76,6 +118,22 @@ export const AVAILABLE_SPRITE_PATHS: Record<string, string> = {
     '/assets/sprites/adjara/units/worker_female/walk/w/sprite.png',
   'adjara/units/worker_female/work/harvest':
     '/assets/sprites/adjara/units/worker_female/work/harvest/sprite.png',
+  'adjara/units/worker_female/work/mine_stone/e':
+    '/assets/sprites/adjara/units/worker_female/work/mine_stone/e/sprite.png',
+  'adjara/units/worker_female/work/mine_stone/n':
+    '/assets/sprites/adjara/units/worker_female/work/mine_stone/n/sprite.png',
+  'adjara/units/worker_female/work/mine_stone/ne':
+    '/assets/sprites/adjara/units/worker_female/work/mine_stone/ne/sprite.png',
+  'adjara/units/worker_female/work/mine_stone/nw':
+    '/assets/sprites/adjara/units/worker_female/work/mine_stone/nw/sprite.png',
+  'adjara/units/worker_female/work/mine_stone/s':
+    '/assets/sprites/adjara/units/worker_female/work/mine_stone/s/sprite.png',
+  'adjara/units/worker_female/work/mine_stone/se':
+    '/assets/sprites/adjara/units/worker_female/work/mine_stone/se/sprite.png',
+  'adjara/units/worker_female/work/mine_stone/sw':
+    '/assets/sprites/adjara/units/worker_female/work/mine_stone/sw/sprite.png',
+  'adjara/units/worker_female/work/mine_stone/w':
+    '/assets/sprites/adjara/units/worker_female/work/mine_stone/w/sprite.png',
   'adjara/units/worker_female/work/seed':
     '/assets/sprites/adjara/units/worker_female/work/seed/sprite.png',
   'adjara/units/worker_male/idle':
@@ -98,6 +156,22 @@ export const AVAILABLE_SPRITE_PATHS: Record<string, string> = {
     '/assets/sprites/adjara/units/worker_male/walk/w/sprite.png',
   'adjara/units/worker_male/work/harvest':
     '/assets/sprites/adjara/units/worker_male/work/harvest/sprite.png',
+  'adjara/units/worker_male/work/mine_stone/e':
+    '/assets/sprites/adjara/units/worker_male/work/mine_stone/e/sprite.png',
+  'adjara/units/worker_male/work/mine_stone/n':
+    '/assets/sprites/adjara/units/worker_male/work/mine_stone/n/sprite.png',
+  'adjara/units/worker_male/work/mine_stone/ne':
+    '/assets/sprites/adjara/units/worker_male/work/mine_stone/ne/sprite.png',
+  'adjara/units/worker_male/work/mine_stone/nw':
+    '/assets/sprites/adjara/units/worker_male/work/mine_stone/nw/sprite.png',
+  'adjara/units/worker_male/work/mine_stone/s':
+    '/assets/sprites/adjara/units/worker_male/work/mine_stone/s/sprite.png',
+  'adjara/units/worker_male/work/mine_stone/se':
+    '/assets/sprites/adjara/units/worker_male/work/mine_stone/se/sprite.png',
+  'adjara/units/worker_male/work/mine_stone/sw':
+    '/assets/sprites/adjara/units/worker_male/work/mine_stone/sw/sprite.png',
+  'adjara/units/worker_male/work/mine_stone/w':
+    '/assets/sprites/adjara/units/worker_male/work/mine_stone/w/sprite.png',
   'adjara/units/worker_male/work/seed':
     '/assets/sprites/adjara/units/worker_male/work/seed/sprite.png',
 };

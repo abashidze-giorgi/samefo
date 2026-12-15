@@ -1,5 +1,5 @@
 {
-  "version": 27,
+  "version": 28,
   "general": {
     "gameTitle": "ფეოდალები / შუასაუკუნეების საქართველო RTS",
     "gameSubtitle": "შუასაუკუნეების საქართველოს 2.5D სტრატეგია",
@@ -106,6 +106,7 @@
       "archer_barracks": 2,
       "cavalry_barracks": 2,
       "academy": 1,
+      "monastery": 2,
       "artillery_foundry": 2,
       "mine": 18,
       "palisade": 200,
@@ -1797,6 +1798,70 @@
           "requirements": []
         }
       ]
+    },
+    "monastery": {
+      "id": "monastery",
+      "name": "მონასტერი",
+      "shortName": "მონასტერი",
+      "description": "სამკურნალო და სასულიერო სავანე (მაქს. 2). რადიუსში თანდათან კურნავს საკუთარ დაჭრილ იუნიტებს (+6 HP/წმ, 5.5 უჯრა). მზად არის შემდგომი აპგრეიდებისა და აკადემიის გამოგონებებისთვის.",
+      "requiresBuildings": [
+        "samamasakhliso"
+      ],
+      "requirements": [
+        {
+          "kind": "building",
+          "buildingId": "samamasakhliso",
+          "minLevel": 1
+        }
+      ],
+      "isDropoff": false,
+      "demolishable": true,
+      "demolishRefundRatio": 0.5,
+      "costMultiplierPerExisting": 1.5,
+      "footprintW": 2,
+      "footprintH": 2,
+      "visualScale": 4.8,
+      "maxLevel": 1,
+      "upgradeTimeSec": 25,
+      "upgradeBaseCost": {
+        "food": 0,
+        "wood": 250,
+        "stone": 300,
+        "iron": 0,
+        "gold": 120,
+        "coal": 0
+      },
+      "upgradeCostMultiplier": 1.6,
+      "hpBonusPerLevelPercent": 25,
+      "populationBonus": 0,
+      "healRadius": 5.5,
+      "healHpPerSec": 6,
+      "healAllies": false,
+      "mineOreVisual": null,
+      "requiredTerrain": null,
+      "maxHp": 1400,
+      "baseDefense": 8,
+      "buildTimeSec": 18,
+      "cost": {
+        "food": 0,
+        "wood": 140,
+        "stone": 180,
+        "iron": 0,
+        "gold": 40,
+        "coal": 0
+      },
+      "productionPerCycle": {
+        "food": 0,
+        "wood": 0,
+        "stone": 0,
+        "iron": 0,
+        "gold": 0,
+        "coal": 0
+      },
+      "productionCycleSec": 10,
+      "extractsResources": [],
+      "trainsUnits": [],
+      "upgradeLevels": []
     },
     "artillery_foundry": {
       "id": "artillery_foundry",

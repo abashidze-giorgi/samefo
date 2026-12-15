@@ -414,6 +414,7 @@ export type TechnologyEffectKind =
   | 'infantry_ranged_defense_flat'
   | 'ranged_attack_percent'
   | 'ranged_range_flat'
+  | 'ranged_reload_percent'
   | 'cavalry_speed_percent'
   | 'cavalry_hp_percent'
   | 'gather_speed_percent'
@@ -428,7 +429,10 @@ export type TechnologyEffectKind =
   | 'artillery_attack_percent'
   | 'artillery_reload_percent'
   | 'artillery_close_aoe_percent'
-  | 'gold_upkeep_reduction_percent';
+  | 'gold_upkeep_reduction_percent'
+  | 'heal_rate_percent'
+  | 'heal_radius_flat'
+  | 'monastery_heal_allies';
 
 export type PrerequisiteRule =
   | {
@@ -451,7 +455,10 @@ export type UpgradeEffectKind =
   | 'dropoff_bonus_percent'
   | 'tower_attack_flat'
   | 'tower_range_flat'
-  | 'tower_cannonballs';
+  | 'tower_cannonballs'
+  | 'heal_rate_percent'
+  | 'heal_radius_flat'
+  | 'monastery_heal_allies';
 
 export interface UpgradeLevelEffect {
   kind: UpgradeEffectKind;
@@ -519,6 +526,12 @@ export interface BuildingParam {
   upgradeCostMultiplier: number;
   hpBonusPerLevelPercent: number;
   populationBonus: number;
+  /** Optional passive healing radius in grid tiles (e.g. Monastery) */
+  healRadius?: number;
+  /** Optional passive HP restored per second to wounded units in radius */
+  healHpPerSec?: number;
+  /** Whether passive healing also applies to allied units (future upgrade/tech foundation) */
+  healAllies?: boolean;
   upgradeLevels?: BuildingUpgradeLevelParam[];
   mineOreVisual?: MineOreVisual | null;
   requiredTerrain?: OreDepositTerrain | null;
@@ -776,6 +789,8 @@ export interface EntityInstance {
   carriedResource?: ResourceId | null;
   carriedAmount?: number;
   attackCooldown: number;
+  /** Simulation tick when this unit was most recently healed by a Monastery */
+  healedAtTick?: number;
   productionTimer: number;
   gatherTimer: number;
   trainingQueue: Array<{
