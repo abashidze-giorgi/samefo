@@ -928,6 +928,7 @@ export interface PermanentMapElement {
   gender: 'male' | 'female' | 'none';
   gridX: number;
   gridY: number;
+  orientation?: GateOrientation;
   createdBy: string;
 }
 

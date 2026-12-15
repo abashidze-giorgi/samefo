@@ -17,6 +17,7 @@ import {
 import {
   DEFAULT_UNIT_UPGRADE_CONFIG,
   isUnitEligibleForStatUpgrades,
+  normalizeGateOrientation,
 } from '../core/parameters.ts';
 import { DEFAULT_SECTOR_ID, getSectorById } from '../core/map/georgiaGlobalMap.ts';
 import { resolveHierarchyContextForSector } from '../core/map/georgiaHierarchy.ts';
@@ -151,6 +152,20 @@ function normalizeEntityForSave(ent: EntityInstance): EntityInstance {
       ? Math.max(0, round2(ent.carriedAmount, 0))
       : 0;
 
+  const validGateOrientation = isBuilding
+    ? normalizeGateOrientation(ent.orientation)
+    : undefined;
+  const gateLocked =
+    isBuilding && ent.gateLocked !== undefined
+      ? Boolean(ent.gateLocked)
+      : undefined;
+  const gateOpen =
+    isBuilding && ent.gateOpen !== undefined
+      ? gateLocked
+        ? false
+        : Boolean(ent.gateOpen)
+      : undefined;
+
   return {
     id: ent.id,
     moduleId: ent.moduleId,
@@ -238,6 +253,9 @@ function normalizeEntityForSave(ent: EntityInstance): EntityInstance {
           },
         }
       : {}),
+    ...(validGateOrientation ? { orientation: validGateOrientation } : {}),
+    ...(gateOpen !== undefined ? { gateOpen } : {}),
+    ...(gateLocked !== undefined ? { gateLocked } : {}),
     ...(isBuilding &&
     ent.rallyPoint &&
     Number.isFinite(ent.rallyPoint.x) &&
@@ -405,6 +423,8 @@ function canonicalizeEstatePayloadForHmac(
           totalSec: q.totalSec,
         })),
         perm: Boolean(norm.isPermanentEditorElement),
+        ...(norm.orientation ? { orientation: norm.orientation } : {}),
+        ...(norm.gateLocked ? { gateLocked: true } : {}),
       };
     })
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -805,6 +825,20 @@ export function sanitizeRecoveredOwnerEstate(
       ...(isBuilding && raw.moduleId === 'farm' && typeof raw.farmFoodRemaining === 'number'
         ? { farmFoodRemaining: Math.max(0, Math.min(50_000, Math.round(raw.farmFoodRemaining))) }
         : {}),
+      orientation: bParam?.isGate
+        ? normalizeGateOrientation(raw.orientation)
+        : undefined,
+      gateLocked:
+        bParam?.isGate && raw.gateLocked !== undefined
+          ? Boolean(raw.gateLocked)
+          : undefined,
+      gateOpen: bParam?.isGate
+        ? raw.gateLocked
+          ? false
+          : raw.gateOpen !== undefined
+            ? Boolean(raw.gateOpen)
+            : false
+        : undefined,
       ...(isUnit && typeof raw.carriedAmount === 'number'
         ? { carriedAmount: Math.max(0, Math.min(500, raw.carriedAmount)) }
         : {}),

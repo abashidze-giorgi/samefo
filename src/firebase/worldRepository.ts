@@ -43,7 +43,10 @@ import type {
   WorldMapMeta,
   WorldSnapshot,
 } from '../core/types.ts';
-import { sanitizeParameters } from '../core/parameters.ts';
+import {
+  normalizeGateOrientation,
+  sanitizeParameters,
+} from '../core/parameters.ts';
 import {
   DEFAULT_REGION_ID,
   DEFAULT_SECTOR_ID,
@@ -1667,6 +1670,9 @@ function serializeEstateCompactPayload(estate: SavedEstateSnapshot): {
     if (ent.buildRoadTargetId) compact.buildRoadTargetId = ent.buildRoadTargetId;
     if (ent.repairTargetId) compact.repairTargetId = ent.repairTargetId;
     if (ent.gateOpen !== undefined) compact.gateOpen = Boolean(ent.gateOpen);
+    if (ent.gateLocked !== undefined) compact.gateLocked = Boolean(ent.gateLocked);
+    const validOrient = normalizeGateOrientation(ent.orientation);
+    if (validOrient) compact.orientation = validOrient;
     if (ent.gatherTile) compact.gatherTile = ent.gatherTile;
     if (ent.gatherFarmId) compact.gatherFarmId = ent.gatherFarmId;
     if (ent.sowFarmTargetId) {
@@ -1800,10 +1806,14 @@ function parseEstateFromFirestoreData(
       return !(isLegacyPerm && raw.faction === 'enemy');
     })
     .map((raw: Record<string, unknown>) => {
+      const { orientation: rawOrient, ...restRaw } = raw;
       const maxHp = Number(raw.maxHp ?? raw.hp ?? 100);
       const completed = Boolean(raw.completed);
+      const validOrientation = normalizeGateOrientation(rawOrient);
+      const hasLocked = raw.gateLocked !== undefined;
+      const gateLocked = hasLocked ? Boolean(raw.gateLocked) : undefined;
       return {
-        ...raw,
+        ...restRaw,
         hp: raw.hp !== undefined ? Number(raw.hp) : maxHp,
         maxHp,
         level: raw.level !== undefined ? Number(raw.level) : 1,
@@ -1821,8 +1831,10 @@ function parseEstateFromFirestoreData(
         ...(raw.farmDepleted !== undefined
           ? { farmDepleted: Boolean(raw.farmDepleted) }
           : {}),
+        ...(validOrientation ? { orientation: validOrientation } : {}),
+        ...(gateLocked !== undefined ? { gateLocked } : {}),
         ...(raw.gateOpen !== undefined
-          ? { gateOpen: Boolean(raw.gateOpen) }
+          ? { gateOpen: gateLocked ? false : Boolean(raw.gateOpen) }
           : {}),
         attackCooldown: 0,
         productionTimer: 0,
@@ -2180,6 +2192,7 @@ export async function loadPermanentWorldFromFirestore(
     const snap = await withCloudTimeout(getDocs(q));
     snap.forEach((docSnap) => {
       const d = docSnap.data();
+      const validOrient = normalizeGateOrientation(d.orientation);
       elements.push({
         id: String(d.id ?? docSnap.id),
         moduleId: String(d.moduleId ?? 'samamasakhliso'),
@@ -2192,6 +2205,7 @@ export async function loadPermanentWorldFromFirestore(
           d.gender === 'male' || d.gender === 'female' ? d.gender : 'none',
         gridX: Number(d.gridX ?? 0),
         gridY: Number(d.gridY ?? 0),
+        ...(validOrient ? { orientation: validOrient } : {}),
         createdBy: String(d.createdBy ?? ''),
       });
     });
@@ -2260,6 +2274,7 @@ export async function savePermanentElementToFirestore(
   const path = `worldMaps/${MAIN_MAP_ID}/elements/${safeId}`;
   const ref = doc(db, 'worldMaps', MAIN_MAP_ID, 'elements', safeId);
 
+  const validOrient = normalizeGateOrientation(element.orientation);
   try {
     const existing = await withCloudTimeout(getDoc(ref));
     if (isFirestoreWriteQuotaExhausted()) return;
@@ -2273,6 +2288,7 @@ export async function savePermanentElementToFirestore(
           gender: element.gender,
           gridX: Math.round(element.gridX),
           gridY: Math.round(element.gridY),
+          ...(validOrient ? { orientation: validOrient } : {}),
           createdBy: adminUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -2288,6 +2304,7 @@ export async function savePermanentElementToFirestore(
           gender: element.gender,
           gridX: Math.round(element.gridX),
           gridY: Math.round(element.gridY),
+          ...(validOrient ? { orientation: validOrient } : {}),
           updatedAt: serverTimestamp(),
         }),
         CLOUD_WRITE_TIMEOUT_MS,

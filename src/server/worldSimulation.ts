@@ -61,8 +61,10 @@ import {
   hasTightBuildingWallBounds,
   isUnitEligibleForStatUpgrades,
   MARKET_TRADE_QUANTITIES,
+  normalizeGateOrientation,
   resolveAutoGateOrientation,
   resolveDiplomaticRelation,
+  resolveLegacyGateOrientation,
   sanitizeParameters,
   subtractResources,
   UNIT_STANCE_LABELS,
@@ -524,11 +526,25 @@ export class WorldSimulationEngine {
       if (!isValidModule) continue;
 
       const isFarm = isBuilding && rawEnt.moduleId === 'farm';
+      const bParams = isBuilding
+        ? this.parameters.buildings[rawEnt.moduleId]
+        : undefined;
+      const isGate = Boolean(bParams?.isGate);
       const uParams = !isBuilding ? this.parameters.units[rawEnt.moduleId] : undefined;
       const clampedX = clamp(rawEnt.x, 0, maxW);
       const clampedY = clamp(rawEnt.y, 0, maxH);
       const lvl = Math.max(1, Math.round(Number(rawEnt.level ?? 1) || 1));
       const farmMax = getFarmMaxFoodReserve(lvl, this.parameters);
+      const gateLocked = isGate ? Boolean(rawEnt.gateLocked) : undefined;
+      const gateOpen = isGate
+        ? gateLocked
+          ? false
+          : Boolean(rawEnt.gateOpen)
+        : undefined;
+      const validGateOrientation = isGate
+        ? normalizeGateOrientation(rawEnt.orientation)
+        : undefined;
+
       this.entities[rawEnt.id] = {
         ...rawEnt,
         x: clampedX,
@@ -549,6 +565,10 @@ export class WorldSimulationEngine {
           ? (rawEnt.farmFoodRemaining ?? farmMax)
           : rawEnt.farmFoodRemaining,
         farmDepleted: isFarm ? Boolean(rawEnt.farmDepleted) : rawEnt.farmDepleted,
+        gateOpen,
+        gateLocked,
+        gateHoldTimer: isGate ? 0 : undefined,
+        orientation: validGateOrientation,
         upgrading: rawEnt.upgrading ?? null,
         researching: rawEnt.researching ?? null,
         reseeding: rawEnt.reseeding ?? null,
@@ -556,6 +576,23 @@ export class WorldSimulationEngine {
         rallyPoint: rawEnt.rallyPoint ?? null,
         trainingQueue: Array.isArray(rawEnt.trainingQueue) ? rawEnt.trainingQueue : [],
       };
+    }
+
+    // Legacy migration: auto-align any saved gate that lost its orientation prior to persistence
+    for (const ent of Object.values(this.entities)) {
+      if (ent.entityType !== 'building' || ent.hp <= 0) continue;
+      const bParams = this.parameters.buildings[ent.moduleId];
+      if (!bParams?.isGate || ent.orientation) continue;
+      ent.orientation = resolveLegacyGateOrientation(
+        Math.round(ent.x),
+        Math.round(ent.y),
+        this.entities,
+        this.parameters,
+        bParams.footprintW ?? 3,
+        bParams.footprintH ?? 1,
+        ent.id,
+        (tx, ty) => this.terrainAt(tx, ty),
+      );
     }
 
     // Sanitize cross-entity references after hydrating all saved entities & bridges
@@ -660,6 +697,7 @@ export class WorldSimulationEngine {
     }
 
     this.migrateEntitiesOffChangedTerrain(saved.ownerUid);
+    this.invalidateNavCache();
     this.hydratedFromSave = true;
     return true;
   }
@@ -2427,6 +2465,16 @@ export class WorldSimulationEngine {
 
     const clampedX = clamp(element.gridX, 0, this.parameters.general.mapWidth - 1);
     const clampedY = clamp(element.gridY, 0, this.parameters.general.mapHeight - 1);
+    const permGateOrientation = bParams?.isGate
+      ? normalizeGateOrientation(element.orientation) ??
+        resolveAutoGateOrientation(
+          clampedX,
+          clampedY,
+          this.entities,
+          this.parameters,
+          bParams.footprintW ?? 3,
+        )
+      : undefined;
     this.entities[entityId] = {
       id: entityId,
       moduleId: element.moduleId,
@@ -2450,6 +2498,10 @@ export class WorldSimulationEngine {
       level: 1,
       completed: true,
       buildProgress: 1,
+      gateOpen: bParams?.isGate ? false : undefined,
+      gateLocked: bParams?.isGate ? false : undefined,
+      gateHoldTimer: bParams?.isGate ? 0 : undefined,
+      orientation: permGateOrientation,
       stance: uParams ? getDefaultUnitStance(uParams.branch) : undefined,
       stanceAnchor: uParams ? { x: clampedX, y: clampedY } : undefined,
       upgrading: null,

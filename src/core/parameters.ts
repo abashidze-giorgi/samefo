@@ -957,6 +957,15 @@ export function getEntityFootprintCells(
   return getFootprintCells(cx, cy, fp.w, fp.h);
 }
 
+export function normalizeGateOrientation(
+  raw: unknown,
+): GateOrientation | undefined {
+  if (raw === 'ew' || raw === 'ns' || raw === 'horiz' || raw === 'vert') {
+    return raw;
+  }
+  return undefined;
+}
+
 /**
  * Automatically chooses gate orientation ('ew', 'ns', 'horiz' SW-NE, or 'vert' NW-SE)
  * for any gate width (3×1 wooden gate OR 4×1 stone gate) by inspecting
@@ -1026,6 +1035,130 @@ export function resolveAutoGateOrientation(
           score += 0.5;
           break;
         }
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestOrient = cand.orient;
+    }
+  }
+
+  return bestScore > 0 ? bestOrient : 'ew';
+}
+
+const isRoadTerrain = (t: TerrainType | undefined): boolean =>
+  t === 'road_dirt' || t === 'road_cobble' || t === 'road_royal';
+
+/**
+ * Legacy-save auto-alignment helper for gates saved prior to orientation persistence.
+ * Inspects surrounding walls/towers (including 1–2 tile corner gaps) AND perpendicular
+ * entrance roads while ignoring un-oriented gates so legacy gates align cleanly on load.
+ */
+export function resolveLegacyGateOrientation(
+  gx: number,
+  gy: number,
+  entities: Record<string, EntityInstance>,
+  params: GameParameters,
+  footprintW = 3,
+  footprintH = 1,
+  ignoreEntityId?: string,
+  terrainAt?: (x: number, y: number) => TerrainType,
+): GateOrientation {
+  const wallSet = new Set<string>();
+  for (const ent of Object.values(entities)) {
+    if (ent.entityType !== 'building' || ent.hp <= 0) continue;
+    if (ignoreEntityId && ent.id === ignoreEntityId) continue;
+    const bp = params.buildings[ent.moduleId];
+    if (!bp?.allowAdjacentWall) continue;
+    // Skip other gates that do not yet have an orientation so they do not bias alignment
+    if (bp.isGate && !normalizeGateOrientation(ent.orientation)) continue;
+    for (const c of getEntityFootprintCells(Math.round(ent.x), Math.round(ent.y), bp, ent.orientation)) {
+      wallSet.add(`${c.x},${c.y}`);
+    }
+  }
+
+  const span = Math.max(2, Math.round(footprintW));
+  const minOff = -Math.floor((span - 1) / 2);
+  const maxOff = minOff + span - 1;
+
+  const candidates: Array<{ orient: GateOrientation; stepX: number; stepY: number }> = [
+    { orient: 'ew', stepX: 1, stepY: 0 },
+    { orient: 'ns', stepX: 0, stepY: 1 },
+    { orient: 'horiz', stepX: 1, stepY: -1 },
+    { orient: 'vert', stepX: 1, stepY: 1 },
+  ];
+
+  let bestOrient: GateOrientation = 'ew';
+  let bestScore = -1;
+
+  for (const cand of candidates) {
+    let score = 0;
+    for (let k = minOff; k <= maxOff; k++) {
+      if (k === 0) continue;
+      if (wallSet.has(`${gx + k * cand.stepX},${gy + k * cand.stepY}`)) {
+        score += 4;
+      }
+    }
+
+    const endBeforeX = gx + (minOff - 1) * cand.stepX;
+    const endBeforeY = gy + (minOff - 1) * cand.stepY;
+    const endAfterX = gx + (maxOff + 1) * cand.stepX;
+    const endAfterY = gy + (maxOff + 1) * cand.stepY;
+    if (wallSet.has(`${endBeforeX},${endBeforeY}`)) score += 3;
+    if (wallSet.has(`${endAfterX},${endAfterY}`)) score += 3;
+
+    // 1–2 tile gap collinear extension (e.g. gate between corner watchtowers)
+    for (let gap = 1; gap <= 2; gap++) {
+      const bonus = gap === 1 ? 1.8 : 0.9;
+      if (wallSet.has(`${endBeforeX - gap * cand.stepX},${endBeforeY - gap * cand.stepY}`)) {
+        score += bonus;
+      }
+      if (wallSet.has(`${endAfterX + gap * cand.stepX},${endAfterY + gap * cand.stepY}`)) {
+        score += bonus;
+      }
+    }
+
+    // Secondary corner turn cues beside outer ends
+    let hasBeforeTurn = false;
+    for (let oy = -1; oy <= 1 && !hasBeforeTurn; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        if (ox === 0 && oy === 0) continue;
+        if (wallSet.has(`${endBeforeX + ox},${endBeforeY + oy}`)) {
+          hasBeforeTurn = true;
+          score += 0.5;
+          break;
+        }
+      }
+    }
+    let hasAfterTurn = false;
+    for (let oy = -1; oy <= 1 && !hasAfterTurn; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        if (ox === 0 && oy === 0) continue;
+        if (wallSet.has(`${endAfterX + ox},${endAfterY + oy}`)) {
+          hasAfterTurn = true;
+          score += 0.5;
+          break;
+        }
+      }
+    }
+
+    // Road passage alignment: roads should run perpendicularly into the gate entrances,
+    // NOT collinearly into the gate piers.
+    if (terrainAt) {
+      const { entrances } = getGateEntranceRoadCells(gx, gy, cand.orient, span, footprintH);
+      const halfEnt = Math.ceil(entrances.length / 2);
+      let frontHits = 0;
+      let backHits = 0;
+      entrances.forEach((cell, idx) => {
+        if (isRoadTerrain(terrainAt(cell.x, cell.y))) {
+          if (idx < halfEnt) frontHits += 1;
+          else backHits += 1;
+        }
+      });
+      score += (frontHits + backHits) * 1.1;
+      if (frontHits > 0 && backHits > 0) {
+        score += 1.6;
       }
     }
 
