@@ -15,18 +15,22 @@ import {
   Users,
   Waves,
 } from 'lucide-react';
-import type {
-  ExpeditionRecord,
-  ExpeditionSupplyBundle,
-  GeorgiaHierarchyVillage,
-  GlobalRegionId,
-  GlobalSectorDef,
-  GlobalSectorRecord,
-  RoadTier,
-  UnitParam,
-  UserProfileDoc,
-  VillageRegistryDoc,
+import {
+  RESOURCE_IDS,
+  type ExpeditionRecord,
+  type ExpeditionSupplyBundle,
+  type GeorgiaHierarchyVillage,
+  type GlobalRegionId,
+  type GlobalSectorDef,
+  type GlobalSectorRecord,
+  type ResourceId,
+  type ResourceParam,
+  type RoadTier,
+  type UnitParam,
+  type UserProfileDoc,
+  type VillageRegistryDoc,
 } from '../core/types.ts';
+import { createEmptyResources } from '../core/parameters.ts';
 import { getRegionById } from '../core/map/georgiaGlobalMap.ts';
 import {
   getContinuousVillageLayout,
@@ -71,6 +75,7 @@ interface GeorgiaGlobalMapViewProps {
   homeUnitCounts: Record<string, number>;
   homeResources: ExpeditionSupplyBundle;
   unitDefinitions: Record<string, UnitParam>;
+  resourceDefinitions?: Record<ResourceId, ResourceParam>;
   onRefreshSectors: () => void;
   onOpenIdentityModal: () => void;
   onRandomStart: () => void;
@@ -92,6 +97,24 @@ const ROAD_TIER_LABELS: Record<RoadTier, string> = {
   1: 'გრუნტის ვიწრო გზა',
   2: 'ქვაფენილის გზა',
   3: 'სამეფო შარაგზა',
+};
+
+const FALLBACK_RESOURCE_LABELS: Record<ResourceId, string> = {
+  food: 'საჭმელი',
+  wood: 'ხე',
+  stone: 'ქვა',
+  iron: 'რკინა',
+  gold: 'ოქრო',
+  coal: 'ნახშირი',
+};
+
+const FALLBACK_RESOURCE_COLORS: Record<ResourceId, string> = {
+  food: '#86EFAC',
+  wood: '#B47B44',
+  stone: '#94A3B8',
+  iron: '#CBD5E1',
+  gold: '#FACC15',
+  coal: '#64748B',
 };
 
 function buildSectorDefFromSlot(
@@ -383,6 +406,7 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
   homeUnitCounts,
   homeResources,
   unitDefinitions,
+  resourceDefinitions,
   onRefreshSectors,
   onOpenIdentityModal,
   onRandomStart,
@@ -414,11 +438,9 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
   );
   const [searchTerm, setSearchTerm] = useState('');
   const [draftUnits, setDraftUnits] = useState<Record<string, number>>({});
-  const [draftSupplies, setDraftSupplies] = useState<ExpeditionSupplyBundle>({
-    food: 0,
-    gold: 0,
-    coal: 0,
-  });
+  const [draftSupplies, setDraftSupplies] = useState<ExpeditionSupplyBundle>(() =>
+    createEmptyResources(),
+  );
 
   useEffect(() => {
     void loadGeorgiaCountryBlueprint();
@@ -451,14 +473,15 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
     return out;
   }, [availableUnitEntries, draftUnits]);
 
-  const clampedDraftSupplies = useMemo<ExpeditionSupplyBundle>(
-    () => ({
-      food: Math.min(Math.max(0, Math.floor(homeResources.food ?? 0)), Math.max(0, Math.floor(draftSupplies.food || 0))),
-      gold: Math.min(Math.max(0, Math.floor(homeResources.gold ?? 0)), Math.max(0, Math.floor(draftSupplies.gold || 0))),
-      coal: Math.min(Math.max(0, Math.floor(homeResources.coal ?? 0)), Math.max(0, Math.floor(draftSupplies.coal || 0))),
-    }),
-    [homeResources, draftSupplies],
-  );
+  const clampedDraftSupplies = useMemo<ExpeditionSupplyBundle>(() => {
+    const next = createEmptyResources();
+    for (const rId of RESOURCE_IDS) {
+      const avail = Math.max(0, Math.floor(homeResources[rId] ?? 0));
+      const wanted = Math.max(0, Math.floor(draftSupplies[rId] ?? 0));
+      next[rId] = Math.min(avail, wanted);
+    }
+    return next;
+  }, [homeResources, draftSupplies]);
 
   const selectedRaidForce = useMemo(
     () =>
@@ -1396,9 +1419,15 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                     <div className="space-y-1.5">
                       {activeExpeditions.map((exp) => {
                         const supplyParts: string[] = [];
-                        if (exp.supplies.food > 0) supplyParts.push(`საჭმელი ${exp.supplies.food}`);
-                        if (exp.supplies.gold > 0) supplyParts.push(`ოქრო ${exp.supplies.gold}`);
-                        if (exp.supplies.coal > 0) supplyParts.push(`ნახშირი ${exp.supplies.coal}`);
+                        for (const rId of RESOURCE_IDS) {
+                          const amt = Math.floor(exp.supplies?.[rId] ?? 0);
+                          if (amt > 0) {
+                            const label =
+                              resourceDefinitions?.[rId]?.name ??
+                              FALLBACK_RESOURCE_LABELS[rId];
+                            supplyParts.push(`${label} ${amt}`);
+                          }
+                        }
                         return (
                           <div
                             key={exp.id}
@@ -1696,28 +1725,32 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                               </div>
                             )}
 
-                            {/* Attached Supplies (Food, Gold, Coal) */}
+                            {/* Attached Supplies (All 6 Resources) */}
                             <div className="pt-1 border-t border-[#DAC8A8]/12 space-y-1.5">
                               <div className="text-[11px] font-semibold text-[#D7CCB6]">
                                 მარაგის მიბმა ლაშქარზე
                               </div>
-                              {(
-                                [
-                                  { key: 'food', label: 'საჭმელი', max: homeResources.food },
-                                  { key: 'gold', label: 'ოქრო', max: homeResources.gold },
-                                  { key: 'coal', label: 'ნახშირი', max: homeResources.coal },
-                                ] as const
-                              ).map((resItem) => {
-                                const val = clampedDraftSupplies[resItem.key];
-                                const maxVal = Math.max(0, Math.floor(resItem.max ?? 0));
+                              {RESOURCE_IDS.map((rId) => {
+                                const val = clampedDraftSupplies[rId];
+                                const maxVal = Math.max(0, Math.floor(homeResources[rId] ?? 0));
+                                const label =
+                                  resourceDefinitions?.[rId]?.name ??
+                                  FALLBACK_RESOURCE_LABELS[rId];
+                                const dotColor =
+                                  resourceDefinitions?.[rId]?.color ??
+                                  FALLBACK_RESOURCE_COLORS[rId];
                                 return (
                                   <div
-                                    key={resItem.key}
+                                    key={rId}
                                     className="flex items-center justify-between gap-2 text-[11px] font-numeric tabular-nums"
                                   >
-                                    <span className="text-[#CFC3AB] min-w-0 truncate">
-                                      {resItem.label}{' '}
-                                      <span className="text-[#9C8F78]">({maxVal})</span>
+                                    <span className="text-[#CFC3AB] min-w-0 truncate flex items-center gap-1.5">
+                                      <span
+                                        className="w-2 h-2 rounded-full shrink-0"
+                                        style={{ backgroundColor: dotColor }}
+                                      />
+                                      <span className="truncate">{label}</span>
+                                      <span className="text-[#9C8F78] shrink-0">({maxVal})</span>
                                     </span>
                                     <div className="flex items-center gap-1 shrink-0">
                                       <button
@@ -1726,12 +1759,12 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                                         onClick={() =>
                                           setDraftSupplies((prev) => ({
                                             ...prev,
-                                            [resItem.key]: Math.min(maxVal, val + 50),
+                                            [rId]: Math.min(maxVal, val + 1000),
                                           }))
                                         }
-                                        className="px-1.5 h-7 rounded bg-[#2B251E] hover:bg-[#3A3229] border border-[#DAC8A8]/20 text-[10px] text-[#E5D3A6] disabled:opacity-40 cursor-pointer"
+                                        className="px-1.5 h-7 rounded bg-[#2B251E] hover:bg-[#3A3229] border border-[#DAC8A8]/20 text-[10px] text-[#E5D3A6] disabled:opacity-40 cursor-pointer whitespace-nowrap"
                                       >
-                                        +50
+                                        +1000
                                       </button>
                                       <input
                                         type="number"
@@ -1748,7 +1781,7 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                                           );
                                           setDraftSupplies((prev) => ({
                                             ...prev,
-                                            [resItem.key]: n,
+                                            [rId]: n,
                                           }));
                                         }}
                                         className="w-16 h-7 text-center rounded bg-[#14110D] border border-[#DAC8A8]/20 text-xs text-[#F7E7B8] font-bold"
@@ -1759,10 +1792,10 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                                         onClick={() =>
                                           setDraftSupplies((prev) => ({
                                             ...prev,
-                                            [resItem.key]: maxVal,
+                                            [rId]: maxVal,
                                           }))
                                         }
-                                        className="px-1.5 h-7 rounded bg-[#2B251E] hover:bg-[#3A3229] border border-[#C89B3C]/35 text-[10px] text-[#E5D3A6] disabled:opacity-40 cursor-pointer"
+                                        className="px-1.5 h-7 rounded bg-[#2B251E] hover:bg-[#3A3229] border border-[#C89B3C]/35 text-[10px] text-[#E5D3A6] disabled:opacity-40 cursor-pointer whitespace-nowrap"
                                       >
                                         მაქს
                                       </button>
@@ -1771,7 +1804,7 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                                 );
                               })}
                               <div className="text-[10px] text-[#9C8F78]">
-                                არჩეული იუნიტები და მარაგი გამოაკლდება ბაზას და დაბრუნდება უკან გაწვევისას.
+                                არჩეული იუნიტები და მარაგი გამოაკლდება ბაზას და დაბრუნდება უკან გაწვევისას; ბრძოლაში სრულად დამარცხებისას დაუხარჯავი მარაგი იკარგება.
                               </div>
                             </div>
 
@@ -1788,7 +1821,7 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                                     true,
                                   );
                                   setDraftUnits({});
-                                  setDraftSupplies({ food: 0, gold: 0, coal: 0 });
+                                  setDraftSupplies(createEmptyResources());
                                 }}
                                 className="w-full min-h-[44px] py-2 px-3 rounded bg-[#9E2A2B] hover:bg-[#B83234] text-[#F2E9D8] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 font-numeric tabular-nums"
                               >
@@ -1809,7 +1842,7 @@ export const GeorgiaGlobalMapView: React.FC<GeorgiaGlobalMapViewProps> = ({
                                     false,
                                   );
                                   setDraftUnits({});
-                                  setDraftSupplies({ food: 0, gold: 0, coal: 0 });
+                                  setDraftSupplies(createEmptyResources());
                                 }}
                                 className="w-full min-h-[40px] py-1.5 px-3 rounded bg-[#2E2923] hover:bg-[#3C352D] border border-[#C89B3C]/45 text-[#F7E7B8] font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 font-numeric tabular-nums"
                               >

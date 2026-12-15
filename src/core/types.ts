@@ -862,11 +862,7 @@ export interface WorldProjectile {
   startedAtMs: number;
 }
 
-export interface ExpeditionSupplyBundle {
-  food: number;
-  gold: number;
-  coal: number;
-}
+export type ExpeditionSupplyBundle = ResourceBundle;
 
 export interface ExpeditionUnitSnapshot {
   sourceEntityId: string;
@@ -1103,7 +1099,7 @@ export type ClientCommand =
       homeRegionId?: GlobalRegionId;
       homeEstate?: SavedEstateSnapshot | null;
       raidForce?: Array<{ moduleId: string; count: number }>;
-      supplies?: ExpeditionSupplyBundle;
+      supplies?: Partial<ExpeditionSupplyBundle>;
       enterAfterDispatch?: boolean;
     }
   | {

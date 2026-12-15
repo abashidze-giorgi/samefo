@@ -1,12 +1,12 @@
 {
-  "version": "2.1.29-e93c24bd",
-  "buildId": "2.1.29-5b2864fe",
-  "baseVersion": "2.1.29",
-  "buildTimestamp": 1797322676654,
+  "version": "2.2.0-377384d7",
+  "buildId": "2.2.0-33301a36",
+  "baseVersion": "2.2.0",
+  "buildTimestamp": 1797335108077,
   "minClientVersion": "1.0.0",
   "githubBaseUrl": "https://raw.githubusercontent.com/abashidze-giorgi/samefo/main",
-  "totalBytes": 80585076,
-  "assetCount": 148,
+  "totalBytes": 81892210,
+  "assetCount": 150,
   "assets": [
     {
       "id": "sprite:adjara/buildings/academy/active/sprite.jpg",
@@ -135,6 +135,14 @@
       "githubPath": "public/assets/sprites/adjara/buildings/market/active/sprite.jpg",
       "size": 688494,
       "hash": "bfa6fb7035462d5c"
+    },
+    {
+      "id": "sprite:adjara/buildings/monastery/active/sprite.jpg",
+      "category": "image",
+      "url": "/assets/sprites/adjara/buildings/monastery/active/sprite.jpg",
+      "githubPath": "public/assets/sprites/adjara/buildings/monastery/active/sprite.jpg",
+      "size": 651565,
+      "hash": "f6e2d477e08eef7a"
     },
     {
       "id": "sprite:adjara/buildings/palisade/horiz/sprite.jpg",
@@ -857,6 +865,14 @@
       "hash": "c77a8a25c9bbbd5c"
     },
     {
+      "id": "image:adjara_monastery_building_1797333418241.jpg",
+      "category": "image",
+      "url": "/src/assets/images/adjara_monastery_building_1797333418241.jpg",
+      "githubPath": "src/assets/images/adjara_monastery_building_1797333418241.jpg",
+      "size": 651565,
+      "hash": "f6e2d477e08eef7a"
+    },
+    {
       "id": "image:adjara_palisade_horiz_1797163066377.jpg",
       "category": "image",
       "url": "/src/assets/images/adjara_palisade_horiz_1797163066377.jpg",
@@ -1189,8 +1205,8 @@
       "category": "config",
       "url": "/config/game-parameters.json",
       "githubPath": "config/game-parameters.json",
-      "size": 90078,
-      "hash": "a2f4c640a18c5b26"
+      "size": 94082,
+      "hash": "90acd402ca3c0dfc"
     }
   ]
 }

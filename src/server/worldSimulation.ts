@@ -64,6 +64,7 @@ import {
   hasTightBuildingWallBounds,
   isUnitEligibleForStatUpgrades,
   MARKET_TRADE_QUANTITIES,
+  normalizeExpeditionSupplies,
   normalizeGateOrientation,
   resolveAutoGateOrientation,
   resolveDiplomaticRelation,
@@ -338,12 +339,7 @@ export class WorldSimulationEngine {
   }
 
   public getExpeditionSupplyResourcesForPlayer(uid: string): ExpeditionSupplyBundle {
-    const res = this.players[uid]?.resources;
-    return {
-      food: Math.max(0, Math.floor(res?.food ?? 0)),
-      gold: Math.max(0, Math.floor(res?.gold ?? 0)),
-      coal: Math.max(0, Math.floor(res?.coal ?? 0)),
-    };
+    return normalizeExpeditionSupplies(this.players[uid]?.resources);
   }
 
   public deductPlayerSupplies(
@@ -351,26 +347,18 @@ export class WorldSimulationEngine {
     supplies: Partial<ExpeditionSupplyBundle>,
   ): ExpeditionSupplyBundle {
     const player = this.players[uid];
-    if (!player) return { food: 0, gold: 0, coal: 0 };
-    const takeFood = Math.min(
-      Math.max(0, Math.floor(player.resources.food ?? 0)),
-      Math.max(0, Math.floor(Number(supplies.food ?? 0) || 0)),
-    );
-    const takeGold = Math.min(
-      Math.max(0, Math.floor(player.resources.gold ?? 0)),
-      Math.max(0, Math.floor(Number(supplies.gold ?? 0) || 0)),
-    );
-    const takeCoal = Math.min(
-      Math.max(0, Math.floor(player.resources.coal ?? 0)),
-      Math.max(0, Math.floor(Number(supplies.coal ?? 0) || 0)),
-    );
-    player.resources = {
-      ...player.resources,
-      food: Math.max(0, (player.resources.food ?? 0) - takeFood),
-      gold: Math.max(0, (player.resources.gold ?? 0) - takeGold),
-      coal: Math.max(0, (player.resources.coal ?? 0) - takeCoal),
-    };
-    return { food: takeFood, gold: takeGold, coal: takeCoal };
+    if (!player) return createEmptyResources();
+    const taken = createEmptyResources();
+    const nextResources = { ...createEmptyResources(), ...(player.resources ?? {}) };
+    for (const rId of RESOURCE_IDS) {
+      const avail = Math.max(0, Math.floor(nextResources[rId] ?? 0));
+      const wanted = Math.max(0, Math.floor(Number(supplies[rId] ?? 0) || 0));
+      const amt = Math.min(avail, wanted);
+      taken[rId] = amt;
+      nextResources[rId] = Math.max(0, (nextResources[rId] ?? 0) - amt);
+    }
+    player.resources = nextResources;
+    return taken;
   }
 
   public getExpeditionLiveStats(
@@ -1145,27 +1133,14 @@ export class WorldSimulationEngine {
       };
     }
 
-    const supplies: ExpeditionSupplyBundle = {
-      food: Math.min(
-        Math.max(0, Math.floor(player.resources.food ?? 0)),
-        Math.max(0, Math.floor(Number(requestedSupplies?.food ?? 0) || 0)),
-      ),
-      gold: Math.min(
-        Math.max(0, Math.floor(player.resources.gold ?? 0)),
-        Math.max(0, Math.floor(Number(requestedSupplies?.gold ?? 0) || 0)),
-      ),
-      coal: Math.min(
-        Math.max(0, Math.floor(player.resources.coal ?? 0)),
-        Math.max(0, Math.floor(Number(requestedSupplies?.coal ?? 0) || 0)),
-      ),
-    };
+    const supplies = createEmptyResources();
+    for (const rId of RESOURCE_IDS) {
+      const avail = Math.max(0, Math.floor(player.resources[rId] ?? 0));
+      const wanted = Math.max(0, Math.floor(Number(requestedSupplies?.[rId] ?? 0) || 0));
+      supplies[rId] = Math.min(avail, wanted);
+    }
 
-    player.resources = {
-      ...player.resources,
-      food: Math.max(0, (player.resources.food ?? 0) - supplies.food),
-      gold: Math.max(0, (player.resources.gold ?? 0) - supplies.gold),
-      coal: Math.max(0, (player.resources.coal ?? 0) - supplies.coal),
-    };
+    player.resources = subtractResources(player.resources, supplies);
 
     return {
       ok: true,
@@ -1211,9 +1186,7 @@ export class WorldSimulationEngine {
       this.sectorId,
     );
     const hCtx = resolveHierarchyContextForSector(this.sectorId);
-    const addFood = Math.max(0, Math.floor(Number(supplies?.food ?? 0) || 0));
-    const addGold = Math.max(0, Math.floor(Number(supplies?.gold ?? 0) || 0));
-    const addCoal = Math.max(0, Math.floor(Number(supplies?.coal ?? 0) || 0));
+    const normalizedSupplies = normalizeExpeditionSupplies(supplies);
 
     const existing = this.players[attackerUid];
     if (existing) {
@@ -1222,22 +1195,16 @@ export class WorldSimulationEngine {
       existing.isAdmin = isAdmin;
       existing.spawnX = entry.x;
       existing.spawnY = entry.y;
-      existing.resources = {
-        ...existing.resources,
-        food: (existing.resources?.food ?? 0) + addFood,
-        gold: (existing.resources?.gold ?? 0) + addGold,
-        coal: (existing.resources?.coal ?? 0) + addCoal,
-      };
-      if (addFood > 0) existing.isStarving = false;
-      if (addGold > 0) existing.isBankrupt = false;
+      existing.resources = addResources(
+        existing.resources ?? createEmptyResources(),
+        normalizedSupplies,
+      );
+      if (normalizedSupplies.food > 0) existing.isStarving = false;
+      if (normalizedSupplies.gold > 0) existing.isBankrupt = false;
       if (color) existing.color = color;
       if (researchedTechs) existing.researchedTechs = [...researchedTechs];
       if (unitUpgrades) existing.unitUpgrades = JSON.parse(JSON.stringify(unitUpgrades));
     } else {
-      const initResources = createEmptyResources();
-      initResources.food = addFood;
-      initResources.gold = addGold;
-      initResources.coal = addCoal;
       this.players[attackerUid] = {
         uid: attackerUid,
         displayName: attackerName || 'ლაშქარი',
@@ -1245,7 +1212,7 @@ export class WorldSimulationEngine {
         regionalStyle: normalizePrincipalityId(hCtx.village.styleId || this.regionId),
         isAdmin,
         connected: true,
-        resources: initResources,
+        resources: normalizedSupplies,
         marketRates: createDefaultMarketRates(),
         researchedTechs: researchedTechs ? [...researchedTechs] : [],
         unitUpgrades: unitUpgrades ? JSON.parse(JSON.stringify(unitUpgrades)) : {},
@@ -1374,12 +1341,10 @@ export class WorldSimulationEngine {
     if (!player) return;
 
     if (supplies) {
-      player.resources = {
-        ...player.resources,
-        food: (player.resources.food ?? 0) + Math.max(0, Math.floor(supplies.food ?? 0)),
-        gold: (player.resources.gold ?? 0) + Math.max(0, Math.floor(supplies.gold ?? 0)),
-        coal: (player.resources.coal ?? 0) + Math.max(0, Math.floor(supplies.coal ?? 0)),
-      };
+      player.resources = addResources(
+        player.resources ?? createEmptyResources(),
+        normalizeExpeditionSupplies(supplies),
+      );
     }
 
     const homeSpawn = getSpawnCenter(

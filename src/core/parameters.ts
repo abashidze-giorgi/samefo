@@ -195,6 +195,17 @@ export function createEmptyResources(): ResourceBundle {
   };
 }
 
+export function normalizeExpeditionSupplies(
+  raw?: Partial<ResourceBundle> | null,
+): ResourceBundle {
+  const out = createEmptyResources();
+  if (!raw) return out;
+  for (const id of RESOURCE_IDS) {
+    out[id] = Math.max(0, Math.floor(Number(raw[id] ?? 0) || 0));
+  }
+  return out;
+}
+
 export function createStartingResources(params: GameParameters): ResourceBundle {
   const bundle = createEmptyResources();
   for (const id of RESOURCE_IDS) {

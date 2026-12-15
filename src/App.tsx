@@ -94,11 +94,13 @@ import type {
 import {
   canAfford,
   checkPrerequisites,
+  createEmptyResources,
   formatResourceCost,
   getBuildingFootprint,
   getDefaultParameters,
   getEntityFootprintCells,
   getRoadBuildConfig,
+  normalizeExpeditionSupplies,
   resolveDiplomaticRelation,
   sanitizeParameters,
   UNIFIED_MINE_BUILD_ID,
@@ -323,11 +325,9 @@ export default function App() {
   isRaidingRef.current = isRaiding;
   const [activeExpeditions, setActiveExpeditions] = useState<ExpeditionRecord[]>([]);
   const [syncedHomeUnitCounts, setSyncedHomeUnitCounts] = useState<Record<string, number>>({});
-  const [syncedHomeResources, setSyncedHomeResources] = useState<ExpeditionSupplyBundle>({
-    food: 0,
-    gold: 0,
-    coal: 0,
-  });
+  const [syncedHomeResources, setSyncedHomeResources] = useState<ExpeditionSupplyBundle>(() =>
+    createEmptyResources(),
+  );
   const [raidAlert, setRaidAlert] = useState<{
     sectorId: string;
     attackerName: string;
@@ -1564,7 +1564,7 @@ export default function App() {
               setSyncedHomeUnitCounts(msg.homeUnitCounts);
             }
             if (msg.homeResources) {
-              setSyncedHomeResources(msg.homeResources);
+              setSyncedHomeResources(normalizeExpeditionSupplies(msg.homeResources));
             }
             return;
           }
@@ -1881,12 +1881,10 @@ export default function App() {
   }, [isViewingHomeBase, user, snapshot.entities, syncedHomeUnitCounts]);
 
   const effectiveHomeResources = useMemo<ExpeditionSupplyBundle>(() => {
-    if (!isViewingHomeBase || !currentPlayer) return syncedHomeResources;
-    return {
-      food: Math.max(0, Math.floor(currentPlayer.resources.food ?? 0)),
-      gold: Math.max(0, Math.floor(currentPlayer.resources.gold ?? 0)),
-      coal: Math.max(0, Math.floor(currentPlayer.resources.coal ?? 0)),
-    };
+    if (!isViewingHomeBase || !currentPlayer) {
+      return normalizeExpeditionSupplies(syncedHomeResources);
+    }
+    return normalizeExpeditionSupplies(currentPlayer.resources);
   }, [isViewingHomeBase, currentPlayer, syncedHomeResources]);
 
   const selectedEntities = useMemo(() => {
@@ -2555,7 +2553,7 @@ export default function App() {
     setIsRaiding(false);
     setActiveExpeditions([]);
     setSyncedHomeUnitCounts({});
-    setSyncedHomeResources({ food: 0, gold: 0, coal: 0 });
+    setSyncedHomeResources(createEmptyResources());
     setRaidAlert(null);
     setScreen('title');
   };
@@ -3815,6 +3813,7 @@ export default function App() {
           homeUnitCounts={effectiveHomeUnitCounts}
           homeResources={effectiveHomeResources}
           unitDefinitions={snapshot.parameters.units}
+          resourceDefinitions={snapshot.parameters.resources}
           onRefreshSectors={() => void refreshGlobalSectors(true)}
           onOpenIdentityModal={handleOpenIdentityModal}
           onRandomStart={() => void handleRandomStart()}

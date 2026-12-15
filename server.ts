@@ -4,19 +4,25 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
-import type {
-  ClientCommand,
-  ExpeditionRecord,
-  ExpeditionSupplyBundle,
-  ExpeditionUnitSnapshot,
-  GameParameters,
-  GlobalRegionId,
-  SavedEstateSnapshot,
-  ServerMessage,
-  WorldDeltaSnapshot,
-  WorldSnapshot,
+import {
+  RESOURCE_IDS,
+  type ClientCommand,
+  type ExpeditionRecord,
+  type ExpeditionSupplyBundle,
+  type ExpeditionUnitSnapshot,
+  type GameParameters,
+  type GlobalRegionId,
+  type SavedEstateSnapshot,
+  type ServerMessage,
+  type WorldDeltaSnapshot,
+  type WorldSnapshot,
 } from './src/core/types.ts';
-import { getDefaultParameters, sanitizeParameters } from './src/core/parameters.ts';
+import {
+  createEmptyResources,
+  getDefaultParameters,
+  hasNonZeroResources,
+  sanitizeParameters,
+} from './src/core/parameters.ts';
 import {
   DEFAULT_REGION_ID,
   DEFAULT_SECTOR_ID,
@@ -706,10 +712,9 @@ export async function startFeodalebiServer(
     const live = tRoom.getExpeditionSupplyResourcesForPlayer(ownerUid);
     if (matching.length === 1) {
       const exp = matching[0];
-      const changed =
-        exp.supplies.food !== live.food ||
-        exp.supplies.gold !== live.gold ||
-        exp.supplies.coal !== live.coal;
+      const changed = RESOURCE_IDS.some(
+        (resKey) => (exp.supplies[resKey] ?? 0) !== live[resKey],
+      );
       if (changed) {
         exp.supplies = { ...live };
       }
@@ -717,7 +722,7 @@ export async function startFeodalebiServer(
     }
 
     let anyChanged = false;
-    for (const resKey of ['food', 'gold', 'coal'] as const) {
+    for (const resKey of RESOURCE_IDS) {
       const totalLive = live[resKey];
       const prevSum = matching.reduce((s, e) => s + Math.max(0, e.supplies[resKey] ?? 0), 0);
       const weights = matching.map((e) =>
@@ -1444,7 +1449,7 @@ export async function startFeodalebiServer(
           }
 
           const allSurvivors: ExpeditionUnitSnapshot[] = [];
-          const returnedSupplies: ExpeditionSupplyBundle = { food: 0, gold: 0, coal: 0 };
+          const returnedSupplies: ExpeditionSupplyBundle = createEmptyResources();
 
           if (toRetreat.length > 0) {
             const syncedTargets = new Set<string>();
@@ -1458,19 +1463,21 @@ export async function startFeodalebiServer(
               const tRoom = rooms.get(exp.targetSectorId);
               if (tRoom) {
                 const taken = tRoom.deductPlayerSupplies(meta.uid, exp.supplies);
-                returnedSupplies.food += taken.food;
-                returnedSupplies.gold += taken.gold;
-                returnedSupplies.coal += taken.coal;
                 const surv = tRoom.collectExpeditionSurvivors(meta.uid, exp.id);
+                if (surv.length > 0) {
+                  for (const rId of RESOURCE_IDS) {
+                    returnedSupplies[rId] += taken[rId];
+                  }
+                }
                 allSurvivors.push(...surv);
                 broadcastToRoom(exp.targetSectorId, {
                   type: 'world:delta',
                   snapshot: tRoom.getSnapshot(),
                 });
               } else {
-                returnedSupplies.food += Math.max(0, Math.floor(exp.supplies.food ?? 0));
-                returnedSupplies.gold += Math.max(0, Math.floor(exp.supplies.gold ?? 0));
-                returnedSupplies.coal += Math.max(0, Math.floor(exp.supplies.coal ?? 0));
+                for (const rId of RESOURCE_IDS) {
+                  returnedSupplies[rId] += Math.max(0, Math.floor(exp.supplies[rId] ?? 0));
+                }
               }
               expeditionsById.delete(exp.id);
             }
@@ -1479,10 +1486,12 @@ export async function startFeodalebiServer(
             if (raidedRoom) {
               const liveRem = raidedRoom.getExpeditionSupplyResourcesForPlayer(meta.uid);
               const taken = raidedRoom.deductPlayerSupplies(meta.uid, liveRem);
-              returnedSupplies.food += taken.food;
-              returnedSupplies.gold += taken.gold;
-              returnedSupplies.coal += taken.coal;
               const surv = raidedRoom.collectExpeditionSurvivors(meta.uid);
+              if (surv.length > 0) {
+                for (const rId of RESOURCE_IDS) {
+                  returnedSupplies[rId] += taken[rId];
+                }
+              }
               allSurvivors.push(...surv);
               broadcastToRoom(meta.roomId, {
                 type: 'world:delta',
@@ -1554,9 +1563,7 @@ export async function startFeodalebiServer(
               sendSignedHomeSnapshotForExpedition(meta.uid, homeRoom, meta.displayName);
             } else if (
               allSurvivors.length > 0 ||
-              returnedSupplies.food > 0 ||
-              returnedSupplies.gold > 0 ||
-              returnedSupplies.coal > 0
+              hasNonZeroResources(returnedSupplies)
             ) {
               const q = pendingHomeReturnsByUid.get(meta.uid) ?? [];
               q.push({
@@ -1719,6 +1726,7 @@ export async function startFeodalebiServer(
       const live = tRoom.getExpeditionLiveStats(exp.ownerUid, expId);
       if (live.unitCount === 0) {
         expeditionsById.delete(expId);
+        tRoom.deductPlayerSupplies(exp.ownerUid, exp.supplies);
         tRoom.collectExpeditionSurvivors(exp.ownerUid, expId);
         broadcastToRoom(exp.targetSectorId, {
           type: 'world:delta',
