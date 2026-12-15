@@ -178,7 +178,7 @@ import {
 } from './components/StorageManagerModal.tsx';
 import { GameMenuModal } from './components/GameMenuModal.tsx';
 import { EstateRecoveryModal } from './components/EstateRecoveryModal.tsx';
-import { getDesktopBridge, loadHardwareSettings } from './desktop/desktopBridge.ts';
+import { getDesktopBridge, isDesktopApp, loadHardwareSettings } from './desktop/desktopBridge.ts';
 import { checkServerBuildVersion } from './game/appUpdater.ts';
 import {
   checkAndDownloadAssets,
@@ -1307,8 +1307,10 @@ export default function App() {
 
     const connectSocket = () => {
       if (cancelled) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      const CENTRAL_MULTIPLAYER_HOST = 'samefo-448980144596.europe-west1.run.app';
+      const targetHost = isDesktopApp() ? CENTRAL_MULTIPLAYER_HOST : window.location.host;
+      const protocol = targetHost.includes('localhost') || targetHost.includes('127.0.0.1') ? 'ws:' : 'wss:';
+      const ws = new WebSocket(`${protocol}//${targetHost}/ws`);
       wsRef.current = ws;
 
       ws.onopen = () => {
